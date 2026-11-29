@@ -112,7 +112,7 @@ Tauri uses the `com.tradequill.desktop` identifier to determine the application 
 
 The directory contains `tradequill.sqlite3` and `attachments/`. Schema 4 preserves customers, inquiries, quotes, sample progress, follow-up tasks, and daily reminder records, and adds product records and the lightweight knowledge library. Original document copies, extracted text, and versions are stored in SQLite; deletion clears managed content transactionally. Migrations use transactions and `PRAGMA user_version`; data with a schema version newer than the application supports is rejected rather than overwritten or downgraded. Restarting the application does not clear existing data. The database currently has no application-level encryption.
 
-Theme preferences are stored in the local WebView's localStorage. Business data is accessed in SQLite only through Rust. For a temporary manual backup, fully exit the application and then copy the entire application data directory. Future CSV/Excel exports will not replace a full backup that includes attachments.
+Theme preferences are stored in the local WebView's localStorage. Business data is accessed in SQLite only through Rust. For a temporary manual backup, fully exit the application and then copy the entire application data directory. Future CSV/Excel exports will not replace a full backup that includes attachments. The planned full backup and restore design is in the [implementation spec](docs/backup-restore.md) (Chinese); it is not implemented yet.
 
 ## Security and extension boundaries
 
