@@ -1,7 +1,14 @@
 use chrono::{NaiveDate, NaiveDateTime};
-use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{
+    backup::Backup, params, Connection, OpenFlags, OptionalExtension, Transaction,
+    TransactionBehavior,
+};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 pub mod commerce;
 
@@ -341,6 +348,80 @@ fn configured_connection(path: &PathBuf) -> rusqlite::Result<Connection> {
     connection.busy_timeout(Duration::from_secs(5))?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
     Ok(connection)
+}
+
+/// Removes the import staging folder on every exit path, so a failed import leaves no copy behind.
+struct StagingDir(PathBuf);
+
+impl Drop for StagingDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Replace the application database with a validated copy of a user-selected file.
+/// The selected file is opened read-only and only copied; it is never kept in use or written.
+/// Returns the path of the backup taken from the previous database.
+pub fn import_database(data_dir: PathBuf, source: &Path) -> Result<String, String> {
+    initialize(data_dir.clone())?;
+    let import = || -> Result<String, String> {
+        let source = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|_| "无法读取所选文件。".to_string())?;
+        let integrity: Option<String> = source
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .ok();
+        if integrity.as_deref() != Some("ok") {
+            return Err("所选文件不是完整的数据库，可能已损坏或还在同步中，请稍后重试。".into());
+        }
+        let product: Option<String> = source
+            .query_row(
+                "SELECT value FROM app_metadata WHERE key = 'product'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        if product.as_deref() != Some("TradeQuill") {
+            return Err("所选文件不是 TradeQuill 数据库。".into());
+        }
+        let version: i64 = source
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|error| error.to_string())?;
+        if version > SCHEMA_VERSION {
+            return Err("所选数据库由更新版本的 TradeQuill 创建，请升级应用后再加载。".into());
+        }
+
+        // Copy and migrate in a staging folder first, so a failure leaves the current data untouched.
+        let staging = StagingDir(data_dir.join("import-staging"));
+        let _ = fs::remove_dir_all(&staging.0);
+        fs::create_dir_all(&staging.0).map_err(|error| error.to_string())?;
+        let staged = staging.0.join("tradequill.sqlite3");
+        source
+            .execute("VACUUM INTO ?1", [staged.to_string_lossy()])
+            .map_err(|error| format!("无法复制所选数据库：{error}"))?;
+        drop(source);
+        initialize(staging.0.clone()).map_err(|_| "所选数据库无法升级到当前版本。".to_string())?;
+
+        let backups_dir = data_dir.join("backups");
+        fs::create_dir_all(&backups_dir).map_err(|error| error.to_string())?;
+        let backup = backups_dir.join(format!(
+            "tradequill-{}.sqlite3",
+            chrono::Local::now().format("%Y%m%d-%H%M%S-%3f")
+        ));
+        let replace = || -> rusqlite::Result<()> {
+            let mut live = configured_connection(&data_dir.join("tradequill.sqlite3"))?;
+            live.execute("VACUUM INTO ?1", [backup.to_string_lossy()])?;
+            // The online backup API writes through SQLite's own locking and journal, so other
+            // connections never see a half-replaced file and Windows file sharing rules don't apply.
+            let staged = Connection::open_with_flags(&staged, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let result =
+                Backup::new(&staged, &mut live)?.run_to_completion(256, Duration::ZERO, None);
+            result
+        };
+        replace().map_err(|error| format!("无法替换本机数据库，本机数据未改动：{error}"))?;
+        Ok(backup.to_string_lossy().into_owned())
+    };
+    import().map_err(|error| format!("加载数据库失败：{error}"))
 }
 
 pub(crate) fn open(data_dir: PathBuf) -> Result<Connection, String> {

@@ -1,7 +1,7 @@
 mod catalog;
 mod quote_pdf;
 mod storage;
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use storage::commerce;
 use tauri::Manager;
@@ -278,6 +278,45 @@ async fn order_report(
 }
 
 #[tauri::command]
+async fn import_database(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let data_dir = app_data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        // Parent both dialogs to the main window so it stays blocked while they are open.
+        let window = app.get_webview_window("main");
+        let mut picker = app
+            .dialog()
+            .file()
+            .set_title("加载数据库文件")
+            .add_filter("TradeQuill 数据库", &["sqlite3", "db"]);
+        if let Some(window) = &window {
+            picker = picker.set_parent(window);
+        }
+        let Some(selected) = picker.blocking_pick_file() else {
+            return Ok(None);
+        };
+        let path = selected.into_path().map_err(|error| error.to_string())?;
+        let mut confirm = app
+            .dialog()
+            .message("加载后，本机当前数据会被所选文件的数据替换（替换前自动备份）。所选文件只读取，不会被修改或同步。")
+            .title("确认加载数据库")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "加载".into(),
+                "取消".into(),
+            ));
+        if let Some(window) = &window {
+            confirm = confirm.parent(window);
+        }
+        if !confirm.blocking_show() {
+            return Ok(None);
+        }
+        storage::import_database(data_dir, &path).map(Some)
+    })
+    .await
+    .map_err(|error| format!("加载数据库任务失败：{error}"))?
+}
+
+#[tauri::command]
 async fn export_quote_pdf(app: tauri::AppHandle, quote_id: i64) -> Result<Option<String>, String> {
     let data_dir = app_data_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -420,6 +459,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             workspace_status,
+            import_database,
             export_quote_pdf,
             business_snapshot,
             save_customer,

@@ -14,3 +14,8 @@ export async function getWorkspaceStatus(): Promise<WorkspaceStatus> {
   }
   return invoke<WorkspaceStatus>("workspace_status");
 }
+
+/** Opens a native file picker and confirmation, then replaces local data. Returns the backup path, or null if cancelled. */
+export async function importDatabase(): Promise<string | null> {
+  return invoke<string | null>("import_database");
+}

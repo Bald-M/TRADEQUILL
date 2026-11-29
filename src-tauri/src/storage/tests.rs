@@ -555,4 +555,108 @@ fn failed_migration_rolls_back_schema_and_allows_retry() {
     );
 }
 
+fn customer_names(root: &TempData) -> Vec<String> {
+    business_snapshot(root.0.clone())
+        .expect("snapshot")
+        .customers
+        .into_iter()
+        .map(|customer| customer.name)
+        .collect()
+}
+
+#[test]
+fn imports_and_migrates_selected_database_after_backup() {
+    let source = TempData::new();
+    drop(legacy_schema2(&source));
+    let source_file = source.0.join("tradequill.sqlite3");
+    let source_bytes = fs::read(&source_file).expect("source bytes");
+    let source_modified = fs::metadata(&source_file).unwrap().modified().unwrap();
+    let target = TempData::new();
+    save_customer(target.0.clone(), customer("Local contact")).expect("local customer");
+
+    let backup = import_database(target.0.clone(), &source_file).expect("import");
+
+    assert_eq!(customer_names(&target), vec!["Legacy contact"]);
+    assert_eq!(
+        initialize(target.0.clone()).unwrap().schema_version,
+        SCHEMA_VERSION
+    );
+    assert_eq!(
+        fs::read(&source_file).unwrap(),
+        source_bytes,
+        "source untouched"
+    );
+    assert_eq!(
+        fs::metadata(&source_file).unwrap().modified().unwrap(),
+        source_modified
+    );
+    let backup_names: Vec<String> = Connection::open(&backup)
+        .unwrap()
+        .prepare("SELECT name FROM customers")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(backup_names, vec!["Local contact"]);
+    assert!(!target.0.join("import-staging").exists());
+}
+
+#[test]
+fn rejects_invalid_databases_without_touching_local_data() {
+    let target = TempData::new();
+    save_customer(target.0.clone(), customer("Local contact")).expect("local customer");
+    let other = TempData::new();
+    fs::create_dir_all(&other.0).unwrap();
+
+    let foreign = other.0.join("foreign.sqlite3");
+    Connection::open(&foreign)
+        .unwrap()
+        .execute_batch("CREATE TABLE notes (body TEXT);")
+        .unwrap();
+    let garbage = other.0.join("garbage.sqlite3");
+    fs::write(&garbage, b"not a database at all, just text").unwrap();
+    let newer = TempData::new();
+    initialize(newer.0.clone()).unwrap();
+    let newer_file = newer.0.join("tradequill.sqlite3");
+    Connection::open(&newer_file)
+        .unwrap()
+        .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+        .unwrap();
+
+    for (file, expected) in [
+        (&foreign, "不是 TradeQuill 数据库"),
+        (&garbage, "不是完整的数据库"),
+        (&newer_file, "更新版本"),
+    ] {
+        let error = import_database(target.0.clone(), file).expect_err("must reject");
+        assert!(error.contains(expected), "{error}");
+        assert_eq!(customer_names(&target), vec!["Local contact"]);
+    }
+    assert!(
+        !target.0.join("backups").exists(),
+        "no backup before validation passes"
+    );
+}
+
+#[test]
+fn migration_failure_keeps_local_data_and_removes_staging() {
+    let source = TempData::new();
+    let connection = legacy_schema2(&source);
+    connection
+        .execute("CREATE TABLE knowledge_pages (conflict TEXT)", [])
+        .expect("simulate incompatible table");
+    drop(connection);
+    let target = TempData::new();
+    save_customer(target.0.clone(), customer("Local contact")).expect("local customer");
+
+    let error = import_database(target.0.clone(), &source.0.join("tradequill.sqlite3"))
+        .expect_err("migration must fail");
+
+    assert!(error.contains("无法升级到当前版本"), "{error}");
+    assert_eq!(customer_names(&target), vec!["Local contact"]);
+    assert!(!target.0.join("import-staging").exists());
+    assert!(!target.0.join("backups").exists());
+}
+
 mod commerce;

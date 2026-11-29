@@ -110,9 +110,11 @@ Tauri 按 `com.tradequill.desktop` 标识确定应用数据目录，设置页显
 - macOS：`~/Library/Application Support/com.tradequill.desktop/`。
 - Windows：`%APPDATA%/com.tradequill.desktop/`。
 
-目录内包含 `tradequill.sqlite3` 和 `attachments/`。schema 4 保留客户、询盘、报价、样品进度、跟进任务和每日提醒去重记录，包含产品档案、轻量知识库、供应商、报价版本、订单及成本历史。知识资料原件、解析文本与版本保存在 SQLite 中，资料删除与内容清除通过事务完成。迁移通过事务和 `PRAGMA user_version` 控制；高于当前支持版本的数据会被拒绝，不做降级覆盖。再次启动不会清空数据。当前数据库没有应用层加密。
+目录内包含 `tradequill.sqlite3`、`attachments/`，以及加载数据库时生成的 `backups/`（完整明文副本，不会自动清理）。schema 4 保留客户、询盘、报价、样品进度、跟进任务和每日提醒去重记录，包含产品档案、轻量知识库、供应商、报价版本、订单及成本历史。知识资料原件、解析文本与版本保存在 SQLite 中，资料删除与内容清除通过事务完成。迁移通过事务和 `PRAGMA user_version` 控制；高于当前支持版本的数据会被拒绝，不做降级覆盖。再次启动不会清空数据。当前数据库没有应用层加密。
 
 主题偏好存于本机 WebView localStorage，业务数据只经 Rust 访问 SQLite。暂时手动备份时先完全退出应用，再复制整个应用数据目录；以后实现的 CSV/Excel 导出不会替代包含附件的完整备份。
+
+交出数据的一方先完全退出 TradeQuill，再把 `tradequill.sqlite3` 复制到项目根目录或 NAS，避免复制到写了一半的文件。接收方在设置页「加载数据库文件」选择这个文件。应用只读校验所选文件（完整性、TradeQuill 标识、schema 版本），复制并迁移后替换本机数据库，原数据备份到应用数据目录的 `backups/`。所选文件不会被修改，也不会自动同步；对方之后的改动需要重新加载。
 
 ## 安全与扩展边界
 

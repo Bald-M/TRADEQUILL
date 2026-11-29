@@ -5,8 +5,11 @@ import {
   BriefcaseBusiness,
   Check,
   ChevronRight,
+  CircleAlert,
+  CircleCheck,
   Database,
   Feather,
+  FileUp,
   FolderArchive,
   LayoutDashboard,
   LoaderCircle,
@@ -38,7 +41,11 @@ import {
   localDateValue,
   type BusinessSnapshot,
 } from "@/lib/business";
-import { getWorkspaceStatus, type WorkspaceStatus } from "@/lib/workspace";
+import {
+  getWorkspaceStatus,
+  importDatabase,
+  type WorkspaceStatus,
+} from "@/lib/workspace";
 import { CommerceWorkspace } from "@/components/commerce/CommerceWorkspace";
 import {
   getCommerceSnapshot,
@@ -60,6 +67,8 @@ type StorageState =
   | { kind: "loading" }
   | { kind: "ready"; data: WorkspaceStatus }
   | { kind: "error"; message: string };
+type ImportState =
+  { kind: "idle" | "busy" } | { kind: "done" | "error"; message: string };
 type BusinessState =
   | { kind: "idle" | "loading" }
   | { kind: "ready"; data: BusinessSnapshot }
@@ -70,6 +79,9 @@ function App() {
   const [storage, setStorage] = useState<StorageState>({ kind: "loading" });
   const [business, setBusiness] = useState<BusinessState>({ kind: "idle" });
   const [attempt, setAttempt] = useState(0);
+  const [importState, setImportState] = useState<ImportState>({
+    kind: "idle",
+  });
   const [businessSection, setBusinessSection] = useState<
     "followups" | "commerce"
   >("followups");
@@ -158,6 +170,10 @@ function App() {
     void refreshCommerce().catch(() => undefined);
   }, [storage.kind, refreshCommerce, page]);
 
+  useEffect(() => {
+    if (page !== "settings") setImportState({ kind: "idle" });
+  }, [page]);
+
   const refreshAll = async () => {
     await Promise.all([refreshBusiness(), refreshCommerce()]);
   };
@@ -165,6 +181,27 @@ function App() {
   const retry = () => {
     setStorage({ kind: "loading" });
     setAttempt((value) => value + 1);
+  };
+
+  const loadDatabase = async () => {
+    setImportState({ kind: "busy" });
+    try {
+      const backup = await importDatabase();
+      if (backup === null) {
+        setImportState({ kind: "idle" });
+        return;
+      }
+      setImportState({
+        kind: "done",
+        message: `已加载所选数据库，原数据已备份为 ${backup}。`,
+      });
+      retry();
+    } catch (error) {
+      setImportState({
+        kind: "error",
+        message: `${error instanceof Error ? error.message : String(error)} 本机数据未改动。`,
+      });
+    }
   };
 
   return (
@@ -616,9 +653,68 @@ function App() {
                   </p>
                 )}
                 <Separator />
+                <section
+                  className="space-y-3"
+                  aria-labelledby="import-database"
+                >
+                  <div className="flex items-start justify-between gap-6">
+                    <div>
+                      <h3 id="import-database" className="text-sm font-medium">
+                        加载数据库文件
+                      </h3>
+                      <p className="mt-1 text-sm leading-6 text-muted-foreground">
+                        从项目根目录或 NAS 选择 TradeQuill
+                        数据库文件（tradequill.sqlite3），用它替换本机数据。只读取一次，不会同步，也不修改所选文件；替换前自动备份本机数据。
+                      </p>
+                    </div>
+                    <Button
+                      variant="outline"
+                      className="shrink-0"
+                      disabled={
+                        storage.kind !== "ready" || importState.kind === "busy"
+                      }
+                      aria-busy={importState.kind === "busy"}
+                      onClick={() => void loadDatabase()}
+                    >
+                      {importState.kind === "busy" ? (
+                        <LoaderCircle
+                          className="animate-spin motion-reduce:animate-none"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <FileUp aria-hidden="true" />
+                      )}
+                      选择文件…
+                    </Button>
+                  </div>
+                  <div role="status">
+                    {importState.kind === "done" && (
+                      <p className="flex items-start gap-2 break-all rounded-lg border bg-muted/40 p-3 text-sm">
+                        <CircleCheck
+                          className="mt-0.5 size-4 shrink-0"
+                          aria-hidden="true"
+                        />
+                        {importState.message}
+                      </p>
+                    )}
+                  </div>
+                  {importState.kind === "error" && (
+                    <p
+                      role="alert"
+                      className="flex items-start gap-2 break-words rounded-lg border bg-destructive/10 p-3 text-sm"
+                    >
+                      <CircleAlert
+                        className="mt-0.5 size-4 shrink-0"
+                        aria-hidden="true"
+                      />
+                      {importState.message}
+                    </p>
+                  )}
+                </section>
+                <Separator />
                 <p className="text-sm leading-6 text-muted-foreground">
                   本版本不接入在线
-                  AI、云端同步或遥测。请妥善保管本机数据；完整备份功能尚在规划中。
+                  AI、云端同步或遥测。数据库文件只能手动加载，不会自动同步；完整备份功能尚在规划中。
                 </p>
               </CardContent>
             </Card>
