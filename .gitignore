@@ -36,3 +36,8 @@ release/
 
 # Local private materials (manuals, supplier quotes, product research data)
 /local/
+
+# Team workflow rules synced from the shared drive (contain company finance data)
+/跨境电商工作流_*/
+# Syncthing config
+.stignore
