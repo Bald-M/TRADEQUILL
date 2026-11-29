@@ -36,4 +36,4 @@ Closes #
 - [ ] README / DESIGN / CONTRIBUTING / docs 已按需更新
 - [ ] `CHANGELOG.md` 的 `Unreleased` 已更新，或本次不适用
 - [ ] 业务数据仅通过明确的 Rust IPC 访问，未开放任意 SQL 或路径访问
-- [ ] 保持个人单机、本地优先、无 AI、无云同步和无遥测边界
+- [ ] 符合 `AGENTS.md` 的数据边界：个人业务数据只存本机，仅亚马逊运营团队数据同步；AI 不自行计算关键数字；密钥只存系统钥匙串；无遥测
