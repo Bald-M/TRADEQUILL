@@ -2,7 +2,9 @@
 
 ## 自动开发与交付
 
-代码项目的代码、配置或项目文档修改任务开始前，读取并遵循 `/Users/zhangzihan/.codex/skills/automatic-dev-delivery/SKILL.md`，先建立任务分支，再完成实现、验证、本地审查、PR、CI、获授权合并及本地同步清理。该技能记录用户的默认交付授权；当次用户限制优先。纯问答、只读审查、技能安装和临时产物生成不触发发布。
+代码项目的代码、配置或项目文档修改任务开始前，读取并遵循 `~/.codex/skills/automatic-dev-delivery/SKILL.md`，先建立任务分支，再完成实现、验证、本地审查、PR、CI、获授权合并及本地同步清理。该技能记录用户的默认交付授权；当次用户限制优先。纯问答、只读审查、技能安装和临时产物生成不触发发布。
+
+本仓库目录由 Windows 和 Mac 通过同步软件共享。文档和配置中写仓库相对路径，个人工具写 `~/` 开头的路径，不写盘符或用户名路径。
 
 开始时检查工作区、分支和远端；没有远端时完成本地验证与提交，明确报告远端交付不可用，不自行创建远端。保留用户已有修改和其他任务提交。
 
@@ -23,7 +25,7 @@
 
 ## 技能与需求记录
 
-- 用户调用 ask-matt 时读取 `/Users/zhangzihan/.codex/skills/ask-matt/SKILL.md`，按任务选择其中的流程；修改本文件时读取 `/Users/zhangzihan/.codex/skills/writing-for-agents/SKILL.md`。
+- 用户调用 ask-matt 时读取 `~/.codex/skills/ask-matt/SKILL.md`，按任务选择其中的流程；修改本文件时读取 `~/.codex/skills/writing-for-agents/SKILL.md`。
 - 需求来源优先使用当次用户指令及明确关联的规格。需要引入 issue tracker、`CONTEXT.md` 或 ADR 布局时，按 `setup-matt-pocock-skills` 完成配置；配置前不假定这些文件或服务存在。
 - 交付说明包含变更、实际验证结果和未完成项；远端交付适用时附 PR 与合并结果。
 
