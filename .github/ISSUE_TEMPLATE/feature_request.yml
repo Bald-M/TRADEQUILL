@@ -7,7 +7,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        请先搜索已有 Issue。TradeQuill 第一版是 Windows/macOS 本地优先的个人外贸桌面应用，不包含 AI、云同步或遥测；较大的业务模型或架构调整需要先明确范围和验收条件。
+        请先搜索已有 Issue。TradeQuill 是 Windows/macOS 本地优先的外贸桌面应用，数据边界、云同步和 AI 接入范围以 `AGENTS.md` 为准；较大的业务模型或架构调整需要先明确范围和验收条件。
 
   - type: textarea
     id: problem
@@ -61,5 +61,5 @@ body:
           required: true
         - label: 我已区分浏览器预览与真实桌面验收，不会用前者替代后者。
           required: true
-        - label: 建议保持个人单机、本地优先、无 AI、无云同步和无遥测边界，或已明确说明需要讨论的例外。
+        - label: 建议符合 `AGENTS.md` 的数据边界（个人业务数据只存本机，仅亚马逊运营团队数据同步；AI 不自行计算关键数字；密钥只存系统钥匙串；无遥测），或已明确说明需要讨论的例外。
           required: true
