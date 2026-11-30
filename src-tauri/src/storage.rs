@@ -39,6 +39,8 @@ pub struct WorkspaceStatus {
     attachments_path: String,
     schema_version: i64,
     interrupted_restore: bool,
+    safety_backups_path: String,
+    has_restore_previous: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -439,6 +441,11 @@ fn initialize_database(data_dir: &Path) -> Result<WorkspaceStatus, String> {
             attachments_path: attachments_path.to_string_lossy().into_owned(),
             schema_version: SCHEMA_VERSION,
             interrupted_restore: restore::ROLLED_BACK.load(Ordering::Relaxed),
+            safety_backups_path: data_dir
+                .join(backup::SAFETY_BACKUPS)
+                .to_string_lossy()
+                .into_owned(),
+            has_restore_previous: restore::has_restore_previous(data_dir),
         })
     };
     initialize().map_err(|error| format!("无法打开本地工作区：{error}"))

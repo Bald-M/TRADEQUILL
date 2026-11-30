@@ -536,10 +536,15 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(ai::AiRuntime::default())
+        .manage(storage::restore::RestoreRuntime::default())
         .invoke_handler(tauri::generate_handler![
             workspace_status,
             backup_commands::create_backup,
             backup_commands::verify_backup,
+            backup_commands::prepare_restore,
+            backup_commands::confirm_restore,
+            backup_commands::cancel_restore,
+            backup_commands::cleanup_restore_previous,
             import_database,
             export_quote_pdf,
             business_snapshot,
