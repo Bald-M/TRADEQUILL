@@ -10,6 +10,7 @@ import {
   saveInquiry,
   saveQuote,
   saveSample,
+  updateSampleShipment,
   type CustomerRecord,
   type FollowUpTaskRecord,
   type InquiryRecord,
@@ -23,6 +24,7 @@ import {
   QuoteForm,
   SampleForm,
   SampleProgressForm,
+  ShipmentForm,
   TaskForm,
 } from "./BusinessForms";
 
@@ -36,6 +38,7 @@ vi.mock("@/lib/business", async (importOriginal) => {
     saveInquiry: vi.fn(),
     saveQuote: vi.fn(),
     saveSample: vi.fn(),
+    updateSampleShipment: vi.fn(),
   };
 });
 
@@ -386,4 +389,130 @@ describe("SampleProgressForm select", () => {
       expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     },
   );
+});
+
+describe("ShipmentForm", () => {
+  const sentSample: SampleRecord = { ...sample, currentStage: "sent" };
+
+  function deferred() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+
+  async function fillShipment(
+    user: ReturnType<typeof userEvent.setup>,
+    carrier: string,
+    trackingNumber: string,
+  ) {
+    const carrierInput = screen.getByRole("textbox", { name: "承运方" });
+    const trackingInput = screen.getByRole("textbox", { name: "物流单号" });
+    await user.clear(carrierInput);
+    if (carrier) await user.type(carrierInput, carrier);
+    await user.clear(trackingInput);
+    if (trackingNumber) await user.type(trackingInput, trackingNumber);
+  }
+
+  it("saves consecutive corrections on the same sample", async () => {
+    const user = userEvent.setup();
+    vi.mocked(updateSampleShipment).mockResolvedValue();
+    const onSaved = vi.fn();
+    render(<ShipmentForm sample={sentSample} onSaved={onSaved} />);
+
+    await fillShipment(user, "DHL", "TRACK-1");
+    await user.click(screen.getByRole("button", { name: "保存物流信息" }));
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "物流信息已保存。",
+    );
+
+    await fillShipment(user, "UPS", "TRACK-2");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "保存物流信息" }));
+
+    expect(await screen.findByRole("status")).toHaveFocus();
+    expect(updateSampleShipment).toHaveBeenCalledTimes(2);
+    expect(updateSampleShipment).toHaveBeenLastCalledWith({
+      sampleId: sentSample.id,
+      carrier: "UPS",
+      trackingNumber: "TRACK-2",
+    });
+    expect(onSaved).toHaveBeenCalledTimes(2);
+  });
+
+  it("blocks empty fields and disables the form while writing", async () => {
+    const user = userEvent.setup();
+    const write = deferred();
+    vi.mocked(updateSampleShipment).mockReturnValue(write.promise);
+    render(<ShipmentForm sample={sentSample} onSaved={vi.fn()} />);
+
+    await user.click(screen.getByRole("button", { name: "保存物流信息" }));
+    expect(screen.getByText("请输入物流承运方。")).toBeInTheDocument();
+    expect(updateSampleShipment).not.toHaveBeenCalled();
+
+    await fillShipment(user, "DHL", "TRACK-1");
+    await user.click(screen.getByRole("button", { name: "保存物流信息" }));
+    const pending = screen.getByRole("button", { name: "保存中…" });
+    expect(pending).toBeDisabled();
+    expect(screen.getByRole("textbox", { name: "承运方" })).toBeDisabled();
+    await user.click(pending);
+    expect(updateSampleShipment).toHaveBeenCalledTimes(1);
+
+    write.resolve();
+    expect(
+      await screen.findByRole("button", { name: "保存物流信息" }),
+    ).toBeEnabled();
+  });
+
+  it("keeps input after a failed write and retries it", async () => {
+    const user = userEvent.setup();
+    vi.mocked(updateSampleShipment)
+      .mockRejectedValueOnce(new Error("物流写入失败"))
+      .mockResolvedValue();
+    render(<ShipmentForm sample={sentSample} onSaved={vi.fn()} />);
+
+    await fillShipment(user, "DHL", "TRACK-1");
+    await user.click(screen.getByRole("button", { name: "保存物流信息" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("物流写入失败");
+    expect(screen.getByRole("textbox", { name: "物流单号" })).toHaveValue(
+      "TRACK-1",
+    );
+
+    await user.click(screen.getByRole("button", { name: "保存物流信息" }));
+    expect(updateSampleShipment).toHaveBeenCalledTimes(2);
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "物流信息已保存。",
+    );
+  });
+
+  it("retries only the refresh when the write succeeded", async () => {
+    const user = userEvent.setup();
+    vi.mocked(updateSampleShipment).mockResolvedValue();
+    const onSaved = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("读取失败"))
+      .mockRejectedValueOnce(new Error("读取失败"))
+      .mockResolvedValue(undefined);
+    render(<ShipmentForm sample={sentSample} onSaved={onSaved} />);
+
+    await fillShipment(user, "DHL", "TRACK-1");
+    await user.click(screen.getByRole("button", { name: "保存物流信息" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "物流信息已保存，但界面刷新失败：读取失败",
+    );
+    expect(
+      screen.queryByRole("button", { name: "保存物流信息" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "承运方" })).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: "重新读取" }));
+    expect(await screen.findByRole("alert")).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "重新读取" }));
+    expect(await screen.findByRole("status")).toHaveFocus();
+    expect(onSaved).toHaveBeenCalledTimes(3);
+    expect(updateSampleShipment).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "保存物流信息" })).toBeEnabled();
+  });
 });
