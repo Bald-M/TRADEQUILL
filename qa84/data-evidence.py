@@ -1,5 +1,6 @@
 """Disposable synthetic QA data operations; no application IPC or origin rewriting."""
 from pathlib import Path, PurePosixPath
+from contextlib import closing
 import argparse
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -34,7 +35,7 @@ def rows_hash(rows):
 
 def fingerprint(root, projection=False):
     result = {"tables": {}, "attachments": {}}
-    with sqlite3.connect((root / "tradequill.sqlite3").as_uri() + "?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect((root / "tradequill.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
         result["schemaVersion"] = db.execute("PRAGMA user_version").fetchone()[0]
         result["integrity"] = db.execute("PRAGMA integrity_check").fetchall()
         result["foreignKeys"] = db.execute("PRAGMA foreign_key_check").fetchall()
@@ -99,7 +100,7 @@ def owned_data(path, write=False):
 
 def prepare_backup_noise(root):
     owned_data(root, write=True)
-    with sqlite3.connect(root / "tradequill.sqlite3") as db:
+    with closing(sqlite3.connect(root / "tradequill.sqlite3")) as db, db:
         db.execute("PRAGMA secure_delete=OFF")
         db.execute("INSERT INTO knowledge_import_previews(token,file_name,format,digest,file_bytes,pages_json,expires_at) VALUES(?,?,?,?,?,?,?)",
                    ("qa84-pending-preview", "qa84-preview.txt", "txt", sha(PREVIEW_MARKER), PREVIEW_MARKER, "[]", (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat().replace("+00:00", "Z")))
@@ -111,7 +112,7 @@ def prepare_backup_noise(root):
 
 def mutate(root):
     owned_data(root, write=True)
-    with sqlite3.connect(root / "tradequill.sqlite3") as db:
+    with closing(sqlite3.connect(root / "tradequill.sqlite3")) as db, db:
         customer_id, original_name = db.execute("SELECT id,name FROM customers ORDER BY id LIMIT 1").fetchone()
         db.execute("UPDATE customers SET name=?,notes=? WHERE id=?", ("QA84 Mutated Buyer", "Synthetic offline mutation before GUI restore", customer_id))
         db.execute("UPDATE knowledge_contents SET file_bytes=? WHERE id=(SELECT min(id) FROM knowledge_contents)", (b"QA84 altered synthetic BLOB",))
@@ -128,7 +129,7 @@ def legacy_preserved(archive_path, current):
         manifest = extract_valid_archive(archive_path, root)
         source_state = fingerprint(root)
         target_state = fingerprint(current)
-        with sqlite3.connect(root / "tradequill.sqlite3") as old, sqlite3.connect((current / "tradequill.sqlite3").as_uri() + "?mode=ro", uri=True) as new:
+        with closing(sqlite3.connect(root / "tradequill.sqlite3")) as old, closing(sqlite3.connect((current / "tradequill.sqlite3").as_uri() + "?mode=ro", uri=True)) as new:
             failures = []
             checked = []
             for (table,) in old.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"):

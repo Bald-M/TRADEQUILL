@@ -31,6 +31,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
+      - name: Verify archive helper and temporary-file cleanup on Windows
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          New-Item -ItemType Directory qa84/evidence -Force | Out-Null
+          python qa84/data-evidence.py archive qa84/input/mac-native-55e.tqbackup > qa84/evidence/helper-preflight.json 2> qa84/evidence/helper-preflight.stderr.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Archive helper preflight failed' }
       - uses: microsoft/setup-WinAppCli@9288bd0729bd3f71e2ed1b9eb247dc91470b824e
         with:
           version: v0.8.0
