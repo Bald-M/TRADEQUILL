@@ -309,6 +309,15 @@ Windows 实际 WebView 交互、字体、安装及系统窗口行为仍未执行
 
 截图仅含合成资料（Retina 像素尺寸为逻辑窗口的两倍）：[单份浅色](assets/validation/issue39/single-light-min.jpg)、[键盘焦点](assets/validation/issue39/keyboard-light-min.jpg)、[多份深色](assets/validation/issue39/multiple-dark-min.jpg)、[归档后的结果](assets/validation/issue39/archived-dark-min.jpg)、[真实 IPC 失败](assets/validation/issue39/ipc-failure-dark-min.jpg)、[组合筛选空状态](assets/validation/issue39/empty-dark-min.jpg)、[放大窗口与 v2](assets/validation/issue39/expanded-dark.jpg)。
 
+### 主分支统一控件整合复验
+
+整合 `9851124`（PR #79）后的受测实现为 `23b95eb`。保留双方验收记录，知识检索的输入框与全部资料复选框沿用主分支共用 Input/Checkbox；业务检索逻辑未变。Rust 文件与首轮受测内容完全相同，沿用上述 Rust 测试、格式与 Clippy 结果。
+
+- `pnpm build`、`pnpm test --testTimeout=15000 --maxWorkers=1`、`pnpm format:check`、`git diff --check` 再次通过：17 个文件、115 项测试。
+- 使用相同隔离配置重新构建并启动 macOS 调试 `.app`，核对嵌入本次前端资源。重启后仍显示已保存的 v2 和 300 ml 正文。
+- 900 × 600 浅/深主题复验单份返回 1 条、多份返回 2 条；共用复选框的标签点击、Tab/空格切换、停用产品条件及结果即时清除正常。搜索后可用 Tab/Enter 打开原文，焦点进入“第 1 页 · v2”。合成的连续英文长标题在资料选择区换行，无横向溢出。
+- Standards 与 Spec 增量静态审查均 PASS；本轮截图：[整合浅色](assets/validation/issue39/integrated-light-min.jpg)、[整合深色与长标题](assets/validation/issue39/integrated-dark-min.jpg)。前述七张截图保留首轮实际业务行为证据。
+
 ### 未验证平台与边界
 
 Windows 实机 UI、macOS Intel 实机、正式安装包安装、签名与公证未执行；双平台 release 原生编译以 PR 最新 head 的 CI 为准。未主动发布或部署。schema 和持久化结构未改变，删除与迟到响应的边界另由本次自动回归覆盖；撤回本票可回滚检索行为，无需数据降级。
