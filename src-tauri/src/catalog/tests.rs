@@ -660,3 +660,112 @@ fn aggregate_capacity_includes_versions_text_and_previews_without_partial_writes
     delete_knowledge(root.0.clone(), first.id).unwrap();
     assert!(list_catalog(root.0.clone()).unwrap().documents.is_empty());
 }
+
+#[test]
+fn selected_documents_define_scope_and_reject_archived_or_deleted_selection() {
+    let root = TempData::new();
+    let a = save_product(root.0.clone(), product("A")).unwrap();
+    let b = save_product(root.0.clone(), product("B")).unwrap();
+    let manual = save_knowledge(root.0.clone(), document(Some(a.id), "steel manual A")).unwrap();
+    let other = save_knowledge(root.0.clone(), document(Some(a.id), "steel notes A")).unwrap();
+    let general = save_knowledge(root.0.clone(), document(None, "steel general")).unwrap();
+    save_knowledge(root.0.clone(), document(Some(b.id), "steel manual B")).unwrap();
+    let only = |ids: Vec<i64>| KnowledgeSearchInput {
+        document_ids: ids,
+        ..search("steel", vec![])
+    };
+    let ids = |found: Vec<KnowledgeSnippet>| {
+        let mut ids: Vec<i64> = found.iter().map(|s| s.document_id).collect();
+        ids.sort();
+        ids
+    };
+
+    // Single and multiple selections ignore product/general switches and never leak other documents.
+    assert_eq!(
+        ids(search_knowledge(root.0.clone(), only(vec![manual.id])).unwrap()),
+        vec![manual.id]
+    );
+    assert_eq!(
+        ids(search_knowledge(root.0.clone(), only(vec![general.id, manual.id])).unwrap()),
+        vec![manual.id, general.id]
+    );
+    for inactive_ids in [vec![999_999], vec![999_999; 101]] {
+        let mut inactive_product_scope = only(vec![manual.id]);
+        inactive_product_scope.product_ids = inactive_ids;
+        assert_eq!(
+            ids(search_knowledge(root.0.clone(), inactive_product_scope).unwrap()),
+            vec![manual.id]
+        );
+    }
+    // Other filters still narrow the selection.
+    let mut tagged = only(vec![manual.id]);
+    tagged.tags.push("missing-tag".into());
+    assert!(search_knowledge(root.0.clone(), tagged).unwrap().is_empty());
+    let mut no_match = only(vec![manual.id]);
+    no_match.query = "nothing-here".into();
+    assert!(search_knowledge(root.0.clone(), no_match)
+        .unwrap()
+        .is_empty());
+    // An empty selection keeps the product scope rules.
+    assert_eq!(
+        ids(search_knowledge(root.0.clone(), search("steel", vec![a.id])).unwrap()),
+        vec![manual.id, other.id]
+    );
+
+    set_knowledge_archived(root.0.clone(), manual.id, true).unwrap();
+    assert!(
+        search_knowledge(root.0.clone(), only(vec![manual.id, other.id]))
+            .unwrap_err()
+            .contains("已删除或归档")
+    );
+    set_knowledge_archived(root.0.clone(), manual.id, false).unwrap();
+    delete_knowledge(root.0.clone(), other.id).unwrap();
+    for stale in [other.id, 999_999] {
+        assert!(search_knowledge(root.0.clone(), only(vec![stale]))
+            .unwrap_err()
+            .contains("已删除或归档"));
+    }
+}
+
+#[test]
+fn selected_documents_obey_metadata_filters_and_search_only_the_current_revision() {
+    let root = TempData::new();
+    let confirmed = save_knowledge(root.0.clone(), document(None, "steel public")).unwrap();
+    let mut draft_input = document(None, "steel draft");
+    draft_input.status = "draft".into();
+    let draft = save_knowledge(root.0.clone(), draft_input).unwrap();
+    let mut internal_input = document(None, "steel internal");
+    internal_input.visibility = "internal".into();
+    let internal = save_knowledge(root.0.clone(), internal_input).unwrap();
+    let only = || KnowledgeSearchInput {
+        document_ids: vec![confirmed.id, draft.id, internal.id],
+        tags: vec!["specification".into()],
+        ..search("steel", vec![])
+    };
+    let found = search_knowledge(root.0.clone(), only()).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].document_id, confirmed.id);
+    let mut unrestricted = only();
+    unrestricted.confirmed_only = false;
+    unrestricted.public_only = false;
+    assert_eq!(
+        search_knowledge(root.0.clone(), unrestricted)
+            .unwrap()
+            .len(),
+        3
+    );
+
+    let mut revision = document(None, "aluminium updated");
+    revision.id = Some(confirmed.id);
+    revision.expected_version = Some(confirmed.version);
+    let current = save_knowledge(root.0.clone(), revision).unwrap();
+    assert!(search_knowledge(root.0.clone(), only()).unwrap().is_empty());
+    let mut updated_search = only();
+    updated_search.query = "aluminium".into();
+    let updated = search_knowledge(root.0.clone(), updated_search).unwrap();
+    assert_eq!(updated.len(), 1);
+    assert_eq!(updated[0].version, current.version);
+    let opened = get_knowledge_document(root.0.clone(), updated[0].document_id).unwrap();
+    assert_eq!(opened.document.version, updated[0].version);
+    assert_eq!(opened.pages[0].text, "aluminium updated");
+}
