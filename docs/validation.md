@@ -284,3 +284,31 @@ Windows 实际 WebView 交互、字体、安装及系统窗口行为仍未执行
 - 未用真实 Anthropic 或远端 OpenAI 兼容服务实测（需用户自备 Key）；限流、额度不足等状态仅有单元测试覆盖。
 - 未在桌面界面中保存/清除真实 Key（钥匙串读写由上面的 ignored 测试验证）；900 × 600 窗口未单独检查。
 - Windows 编译、运行和凭据管理器读写未在 Windows 环境验证。
+
+## 资料限定本地检索（Issue #39）
+
+2026-11-30，macOS Apple Silicon。基点 `c18dea7`，最终受测实现 `b99a7d7`；独立应用标识 `com.tradequill.validation.issue39`，隔离库仅含 2 个合成产品和 4 份合成资料，未使用正式业务数据。最终调试应用已核对嵌入本次前端构建资源。
+
+### 自动检查与审查
+
+- `pnpm install --frozen-lockfile`、`pnpm build`（含 TypeScript）、`pnpm format:check`、`git diff --check` 通过。构建仍提示既有主 JS chunk 超过 500 kB，此项为提示而非失败，本票未扩大为打包拆分。
+- `pnpm test --testTimeout=15000 --maxWorkers=1`：16 个文件、108 项通过。随后增加停用范围参数规范化断言并修正请求，再以 `pnpm exec vitest run src/components/catalog/KnowledgeWorkspace.test.tsx --testTimeout=15000 --maxWorkers=1` 运行最终 15 项定向回归通过。本机同时有其他任务编译，首轮默认并行有旧用例超时；单进程复跑保留全部断言，未修改仓库默认测试超时。
+- 前端覆盖单份/多份/清除范围、无结果、加载、失败保留与重试、键盘打开来源，以及选择变化和资料更新/归档/删除期间的迟到响应隔离。IPC 在自动前端测试中模拟，不能替代下述真实桌面检查。
+- `cargo fmt --manifest-path src-tauri/Cargo.toml --check`、`cargo test --manifest-path src-tauri/Cargo.toml --locked`、`cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings` 通过（本机设置 `CARGO_BUILD_JOBS=2`）。Rust 共 53 项通过，1 项既有系统钥匙串实测按原设置忽略；本票未修改 AI 服务。新增 2 项资料范围测试通过，覆盖当前版本、元数据过滤、归档/删除拒绝和停用产品 ID 校验。
+- 回归先复现“具体资料模式仍校验已停用的产品 ID，错误返回产品不存在”，修正后通过。独立 Spec 审查又发现超过 100 个残留产品 ID 会触发无效上限；现已同时规范化前端请求及后端长度/存在性校验，回归含 101 个残留 ID。Standards 与 Spec 两项独立审查在修复后均 PASS。
+- `pnpm tauri build --debug --bundles app --config <临时隔离配置>` 通过并实际启动最终 macOS Apple Silicon 调试 `.app`；配置仅覆盖应用名称、标识和初始 900 × 600 窗口。不代表正式发行包、安装、签名或公证验收。
+
+### macOS 真实 WebView 与 Rust IPC
+
+- 通过界面搜索“容量”：仅选手册 A 返回 1 条；再选通用保养返回 2 条，范围外手册和已归档资料不进入结果。选择后产品/通用条件禁用并显示原因，实际范围与两份标题可见。
+- Tab 到达资料复选框，空格取消/勾选会立即清除旧结果；可继续 Tab 到搜索按钮并按 Enter 搜索。结果可用 Tab/Enter 打开，焦点进入原文页标题，资料 ID、版本和正文一致，键盘焦点可见。
+- 在真实界面将手册 A 的容量从 250 ml 更正为 300 ml，保存 v2 后旧结果立即清除；重新检索返回 v2，打开显示当前原文与 v1/v2 历史。归档 A 后旧结果清除、选择自动收窄至通用资料，新检索仅返回通用资料；恢复 A 后不会自动重新勾选。
+- 临时对隔离 SQLite 持有排他锁，真实搜索显示“搜索中…”并禁用重复提交，随后显示 `database is locked`；关键词和已选通用资料保留。释放锁后重试成功，旧错误消失并返回 1 条。锁已释放。
+- 添加不存在的标签后已有结果立即清除，重新搜索显示无匹配状态和范围条件。清除资料范围恢复原产品/通用条件；清空标签后搜索返回 3 份未归档资料。
+- 900 × 600 浅/深主题以及系统放大窗口（1710 × 1068）检查了范围摘要、选择、结果、空状态和失败反馈；长范围摘要换行后清除按钮可达，页面无横向溢出。只读检查 schema 为 4、`integrity_check=ok`，手册 A 保留 v2 且已恢复。
+
+截图仅含合成资料（Retina 像素尺寸为逻辑窗口的两倍）：[单份浅色](assets/validation/issue39/single-light-min.jpg)、[键盘焦点](assets/validation/issue39/keyboard-light-min.jpg)、[多份深色](assets/validation/issue39/multiple-dark-min.jpg)、[归档后的结果](assets/validation/issue39/archived-dark-min.jpg)、[真实 IPC 失败](assets/validation/issue39/ipc-failure-dark-min.jpg)、[组合筛选空状态](assets/validation/issue39/empty-dark-min.jpg)、[放大窗口与 v2](assets/validation/issue39/expanded-dark.jpg)。
+
+### 未验证平台与边界
+
+Windows 实机 UI、macOS Intel 实机、正式安装包安装、签名与公证未执行；双平台 release 原生编译以 PR 最新 head 的 CI 为准。未主动发布或部署。schema 和持久化结构未改变，删除与迟到响应的边界另由本次自动回归覆盖；撤回本票可回滚检索行为，无需数据降级。
