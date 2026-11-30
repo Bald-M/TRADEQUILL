@@ -156,7 +156,7 @@ export function FollowUpWorkspace({
         >
           <div className="min-w-0 flex-1 space-y-1">
             {completion.errors.map((error) => (
-              <p key={error}>{error}</p>
+              <p key={error.id}>{error.message}</p>
             ))}
           </div>
           {completion.refreshFailed && (

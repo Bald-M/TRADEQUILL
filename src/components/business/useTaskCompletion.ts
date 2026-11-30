@@ -27,8 +27,10 @@ export function useTaskCompletion(
   const [committed, setCommitted] = useState<ReadonlyMap<number, boolean>>(
     new Map(),
   );
-  const [errors, setErrors] = useState<ReadonlyMap<number, string>>(new Map());
-  const [refreshFailed, setRefreshFailed] = useState(false);
+  const [errors, setErrors] = useState<
+    ReadonlyMap<number, { message: string; refresh: boolean }>
+  >(new Map());
+  const refreshFailed = [...errors.values()].some((error) => error.refresh);
   const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
@@ -44,16 +46,23 @@ export function useTaskCompletion(
       for (const [id] of shown) remaining.delete(id);
       return remaining;
     });
-    if (!next.size) setRefreshFailed(false);
   }, [committed, tasks]);
 
-  function setError(id: number, value: string | null) {
+  function setError(id: number, message: string | null, refresh = false) {
     setErrors((previous) => {
       const next = new Map(previous);
-      if (value === null) next.delete(id);
-      else next.set(id, value);
+      if (message === null) next.delete(id);
+      else next.set(id, { message, refresh });
       return next;
     });
+  }
+
+  // A successful refresh supersedes every earlier refresh failure.
+  function clearRefreshErrors() {
+    setErrors(
+      (previous) =>
+        new Map([...previous].filter(([, error]) => !error.refresh)),
+    );
   }
 
   function setWritingTask(id: number, active: boolean) {
@@ -79,22 +88,28 @@ export function useTaskCompletion(
     try {
       await refresh();
     } catch (error) {
-      setRefreshFailed(true);
-      setError(task.id, refreshFailedMessage(task.content, error));
+      setError(task.id, refreshFailedMessage(task.content, error), true);
+      return;
     }
+    clearRefreshErrors();
   }
 
   async function retryRefresh() {
     setRefreshing(true);
     try {
       await refresh();
+      clearRefreshErrors();
     } catch (error) {
       setErrors((previous) => {
         const next = new Map(previous);
-        for (const id of committed.keys()) {
+        for (const [id, failure] of previous) {
+          if (!failure.refresh) continue;
           const content =
             tasks.find((task) => task.id === id)?.content ?? "未知任务";
-          next.set(id, refreshFailedMessage(content, error));
+          next.set(id, {
+            message: refreshFailedMessage(content, error),
+            refresh: true,
+          });
         }
         return next;
       });
@@ -104,7 +119,7 @@ export function useTaskCompletion(
   }
 
   return {
-    errors: [...errors.values()],
+    errors: [...errors].map(([id, error]) => ({ id, message: error.message })),
     refreshFailed,
     refreshing,
     retryRefresh,

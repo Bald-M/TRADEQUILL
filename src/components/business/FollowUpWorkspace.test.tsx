@@ -176,6 +176,49 @@ describe("FollowUpWorkspace", () => {
     );
   });
 
+  it("recovers when a late refresh fails after another refresh already succeeded", async () => {
+    mockedSetFollowUpTaskCompleted.mockResolvedValue();
+    const refreshA = deferred();
+    const refreshB = deferred();
+    const refresh = vi
+      .fn()
+      .mockReturnValueOnce(refreshA.promise)
+      .mockReturnValueOnce(refreshB.promise)
+      .mockResolvedValue(undefined);
+    const props = { refresh, reminderMessage: "", openCustomers: vi.fn() };
+    const bothCompleted = {
+      ...twoTaskSnapshot,
+      tasks: twoTaskSnapshot.tasks.map((task) => ({
+        ...task,
+        completed: true,
+      })),
+    };
+    const view = render(
+      <FollowUpWorkspace snapshot={twoTaskSnapshot} {...props} />,
+    );
+
+    await act(async () => fireEvent.click(taskToggle("Task A")));
+    await act(async () => fireEvent.click(taskToggle("Task B")));
+    await act(async () => refreshB.resolve());
+    view.rerender(<FollowUpWorkspace snapshot={bothCompleted} {...props} />);
+    expect(taskToggle("Task A")).toBeEnabled();
+
+    await act(async () => refreshA.reject(new Error("io")));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "「Task A」任务状态已更新，但界面刷新失败：io",
+    );
+    expect(taskToggle("Task B")).toBeDisabled();
+
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", { name: "重试刷新" })),
+    );
+    expect(refresh).toHaveBeenCalledTimes(3);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(taskToggle("Task A")).toBeEnabled();
+    expect(taskToggle("Task B")).toBeEnabled();
+    expect(mockedSetFollowUpTaskCompleted).toHaveBeenCalledTimes(2);
+  });
+
   it("shares a task's in-progress state between its group and the calendar", () => {
     const write = deferred();
     mockedSetFollowUpTaskCompleted.mockReturnValue(write.promise);
