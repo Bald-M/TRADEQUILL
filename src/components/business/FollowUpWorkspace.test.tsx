@@ -62,6 +62,29 @@ const snapshot: BusinessSnapshot = {
   ],
 };
 
+function deferred() {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+const twoTaskSnapshot: BusinessSnapshot = {
+  ...snapshot,
+  tasks: [
+    { ...snapshot.tasks[0], id: 1, content: "Task A" },
+    { ...snapshot.tasks[0], id: 2, content: "Task B" },
+  ],
+};
+
+function taskToggle(content: string, index = 0) {
+  const row = screen.getAllByText(content)[index].closest("article")!;
+  return within(row).getByRole("button", { name: /标记为/ });
+}
+
 describe("FollowUpWorkspace", () => {
   it("reclassifies tasks when an open app crosses the local date boundary", () => {
     vi.useFakeTimers();
@@ -89,6 +112,96 @@ describe("FollowUpWorkspace", () => {
     expect(
       within(todayCard!).getByText("Cross-day follow-up"),
     ).toBeInTheDocument();
+  });
+
+  it("keeps each task locked until its own write finishes (A→B→A)", async () => {
+    const writes = new Map([
+      [1, deferred()],
+      [2, deferred()],
+    ]);
+    mockedSetFollowUpTaskCompleted.mockImplementation(
+      (id) => writes.get(id)!.promise,
+    );
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    const view = render(
+      <FollowUpWorkspace
+        snapshot={twoTaskSnapshot}
+        refresh={refresh}
+        reminderMessage=""
+        openCustomers={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(taskToggle("Task A"));
+    fireEvent.click(taskToggle("Task B"));
+    fireEvent.click(taskToggle("Task A"));
+    expect(mockedSetFollowUpTaskCompleted.mock.calls).toEqual([
+      [1, true],
+      [2, true],
+    ]);
+
+    await act(async () => writes.get(2)!.reject(new Error("disk busy")));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "「Task B」：disk busy",
+    );
+    expect(taskToggle("Task A")).toBeDisabled();
+    expect(taskToggle("Task B")).toBeEnabled();
+    fireEvent.click(taskToggle("Task A"));
+    expect(mockedSetFollowUpTaskCompleted).toHaveBeenCalledTimes(2);
+
+    await act(async () => writes.get(1)!.resolve());
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(taskToggle("Task A")).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "「Task B」：disk busy",
+    );
+
+    view.rerender(
+      <FollowUpWorkspace
+        snapshot={{
+          ...twoTaskSnapshot,
+          tasks: [
+            { ...twoTaskSnapshot.tasks[0], completed: true },
+            twoTaskSnapshot.tasks[1],
+          ],
+        }}
+        refresh={refresh}
+        reminderMessage=""
+        openCustomers={vi.fn()}
+      />,
+    );
+    expect(taskToggle("Task A")).toBeEnabled();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "「Task B」：disk busy",
+    );
+  });
+
+  it("shares a task's in-progress state between its group and the calendar", () => {
+    const write = deferred();
+    mockedSetFollowUpTaskCompleted.mockReturnValue(write.promise);
+    render(
+      <FollowUpWorkspace
+        snapshot={twoTaskSnapshot}
+        refresh={vi.fn()}
+        reminderMessage=""
+        openCustomers={vi.fn()}
+      />,
+    );
+    const calendar = screen
+      .getByText("按日期查看")
+      .closest<HTMLElement>('[data-slot="card"]')!;
+    fireEvent.change(
+      within(calendar).getByRole("textbox", { name: "日历日期" }),
+      { target: { value: "2026-09-28" } },
+    );
+    expect(screen.getAllByText("Task A")).toHaveLength(2);
+
+    fireEvent.click(taskToggle("Task A", 1));
+    expect(taskToggle("Task A", 0)).toBeDisabled();
+    expect(taskToggle("Task A", 1)).toBeDisabled();
+    expect(taskToggle("Task B", 0)).toBeEnabled();
+    fireEvent.click(taskToggle("Task A", 0));
+    expect(mockedSetFollowUpTaskCompleted).toHaveBeenCalledOnce();
   });
 
   it("offers refresh recovery after a task status write commits", async () => {

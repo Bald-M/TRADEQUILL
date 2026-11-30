@@ -31,11 +31,11 @@ import {
   ShipmentForm,
   TaskForm,
 } from "@/components/business/BusinessForms";
+import { useTaskCompletion } from "@/components/business/useTaskCompletion";
 import {
   filterInquiries,
   followUpStages,
   sampleStageLabel,
-  setFollowUpTaskCompleted,
   stageLabel,
   type BusinessSnapshot,
   type InquiryFilters,
@@ -88,14 +88,7 @@ export function CustomerWorkspace({
   );
   const [section, setSection] = useState<Section>("inquiries");
   const [editor, setEditor] = useState<Editor>(null);
-  const [actionError, setActionError] = useState("");
-  const [busyTask, setBusyTask] = useState<number | null>(null);
-  const [committedTask, setCommittedTask] = useState<{
-    id: number;
-    completed: boolean;
-  } | null>(null);
-  const [refreshFailed, setRefreshFailed] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
+  const completion = useTaskCompletion(snapshot.tasks, refresh);
   const [expandedSamples, setExpandedSamples] = useState(new Set<number>());
   const sampleEditor = useRef<HTMLDivElement>(null);
   const sampleEditButtons = useRef(new Map<number, HTMLButtonElement>());
@@ -136,21 +129,6 @@ export function CustomerWorkspace({
     editedSampleId.current = null;
   }, [editor]);
 
-  useEffect(() => {
-    if (
-      committedTask &&
-      snapshot.tasks.some(
-        (task) =>
-          task.id === committedTask.id &&
-          task.completed === committedTask.completed,
-      )
-    ) {
-      setCommittedTask(null);
-      setRefreshFailed(false);
-      setActionError("");
-    }
-  }, [committedTask, snapshot.tasks]);
-
   const customer = snapshot.customers.find((item) => item.id === selectedId);
   const allCustomerInquiries = snapshot.inquiries.filter(
     (item) => item.customerId === selectedId,
@@ -175,43 +153,6 @@ export function CustomerWorkspace({
   async function saved() {
     await refresh();
     setEditor(null);
-  }
-
-  async function toggleTask(taskId: number, completed: boolean) {
-    setBusyTask(taskId);
-    setActionError("");
-    setRefreshFailed(false);
-    try {
-      await setFollowUpTaskCompleted(taskId, completed);
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : String(error));
-      setBusyTask(null);
-      return;
-    }
-    setCommittedTask({ id: taskId, completed });
-    try {
-      await refresh();
-    } catch (error) {
-      setRefreshFailed(true);
-      setActionError(
-        `任务状态已更新，但界面刷新失败：${error instanceof Error ? error.message : String(error)}。`,
-      );
-    } finally {
-      setBusyTask(null);
-    }
-  }
-
-  async function retryRefresh() {
-    setRefreshing(true);
-    try {
-      await refresh();
-    } catch (error) {
-      setActionError(
-        `任务状态已更新，但界面刷新失败：${error instanceof Error ? error.message : String(error)}。`,
-      );
-    } finally {
-      setRefreshing(false);
-    }
   }
 
   return (
@@ -802,21 +743,25 @@ export function CustomerWorkspace({
 
                   {section === "tasks" && (
                     <>
-                      {actionError && (
+                      {completion.errors.length > 0 && (
                         <div
                           role="alert"
                           className="flex items-center gap-3 rounded-md bg-destructive/10 p-3 text-sm"
                         >
-                          <p className="min-w-0 flex-1">{actionError}</p>
-                          {refreshFailed && (
+                          <div className="min-w-0 flex-1 space-y-1">
+                            {completion.errors.map((error) => (
+                              <p key={error}>{error}</p>
+                            ))}
+                          </div>
+                          {completion.refreshFailed && (
                             <Button
                               type="button"
                               variant="outline"
                               size="sm"
-                              disabled={refreshing}
-                              onClick={() => void retryRefresh()}
+                              disabled={completion.refreshing}
+                              onClick={() => void completion.retryRefresh()}
                             >
-                              {refreshing ? "刷新中…" : "重试刷新"}
+                              {completion.refreshing ? "刷新中…" : "重试刷新"}
                             </Button>
                           )}
                         </div>
@@ -833,15 +778,8 @@ export function CustomerWorkspace({
                               aria-label={
                                 task.completed ? "标记为未完成" : "标记为已完成"
                               }
-                              disabled={
-                                busyTask === task.id ||
-                                refreshing ||
-                                refreshFailed ||
-                                committedTask?.id === task.id
-                              }
-                              onClick={() =>
-                                toggleTask(task.id, !task.completed)
-                              }
+                              disabled={completion.isLocked(task.id)}
+                              onClick={() => void completion.toggle(task)}
                             >
                               <CheckCircle2 aria-hidden="true" />
                             </Button>
