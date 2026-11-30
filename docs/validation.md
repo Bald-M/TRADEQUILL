@@ -2,6 +2,8 @@
 
 环境：macOS Apple Silicon；Node 22.22.2、pnpm 11.19.0、Rust 1.98.0。
 
+增量记录：[Issue #24 本地取材与人工问答草稿](validation/issue24.md)（不代表模型生成已完成）。
+
 ## 已通过
 
 - `pnpm install --frozen-lockfile`：锁定依赖安装。
