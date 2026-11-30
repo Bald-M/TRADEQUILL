@@ -1,6 +1,8 @@
 # 完整本地备份与恢复：实施规格
 
-需求来源：[#40](https://github.com/Bald-M/TRADEQUILL/issues/40)。本文是设计规格，备份与恢复**尚未实现**；其中读写门、恢复前安全备份（第 3.1–3.3、4.3 节，不含剩余空间检查与 NFC 规范化）、日志化替换与回滚（第 4.4 节）和启动遗留处理（第 4.5 节，`.restore-previous/` 的设置页提示除外）已随 [#75](https://github.com/Bald-M/TRADEQUILL/issues/75) 的「加载数据库文件」实现，代码在 `src-tauri/src/storage/backup.rs` 与 `restore.rs`，#81、#82 复用。与本规格的已知差异：安全备份在独占锁内完成打包（第 3.1 节第 5 步要求锁外打包，替换前不允许写入，故保留）；加载和重新连接期间前端禁用业务导航，其他并发 IPC 由后端提示稍后重试；确认用系统原生确认框，不含第 4.3 节的确认页和数量对比；加载单个数据库文件时附件目录替换为空目录（当前没有代码写入附件）；在实施切分逐项验收前，界面继续显示占位，README 中“退出应用后复制整个应用数据目录”的临时方式保持有效。
+需求来源：[#40](https://github.com/Bald-M/TRADEQUILL/issues/40)。本文记录已确认的实施规格；备份核心（#81）、恢复核心（#82）和数据管理界面（#83）已接入，完整安装包验收仍按 [验收记录](validation.md) 逐项执行，未执行的场景不能视为通过。Windows 运行和双向跨平台恢复仍待实际验证。
+
+“加载数据库文件”（#75）与完整恢复共用读写门、恢复前安全备份、日志化替换和启动恢复管线。单独加载数据库仍把附件替换为空目录；完整备份恢复则保留归档中的附件。
 
 规格最初以 schema 4 为基线；当前 `SCHEMA_VERSION` 为 5，知识内容复用结构见 [内容存储方案](knowledge-content-storage.md)，备份仍完整复制同一个数据库。第 9 节的设计决定已于 2026-11-30 确认。
 
@@ -8,7 +10,7 @@
 
 - 应用数据目录由 Tauri 按 `com.tradequill.desktop` 决定（macOS `~/Library/Application Support/com.tradequill.desktop/`，Windows `%APPDATA%/com.tradequill.desktop/`），内含 `tradequill.sqlite3` 和 `attachments/`。
 - 所有业务数据在一个 SQLite 文件中：客户、询盘、报价、样品、跟进、提醒去重、产品、供应商、报价版本、订单与成本，以及知识资料。资料原件（`knowledge_contents.file_bytes`）、解析文本（`knowledge_content_pages`）和历史版本引用（`knowledge_versions.content_id`）都存于 SQLite，去重后的资料内容与待确认预览合计上限 500 MiB。
-- `attachments/` 在启动时创建，当前没有任何代码写入，目录为空。
+- `attachments/` 在启动时创建，尚无独立业务附件录入界面；完整备份与恢复保留并替换其中的全部文件。
 - 数据库使用默认回滚日志模式（未启用 WAL），每个 IPC 命令单独打开连接、执行后关闭，没有常驻连接；`busy_timeout` 为 5 秒，`foreign_keys` 开启，资料连接开启 `secure_delete`。
 - 迁移在一个 `IMMEDIATE` 事务中按 `PRAGMA user_version` 逐级执行，高于当前支持版本时拒绝打开。
 - 主题偏好存于 WebView localStorage 的 `tradequill-theme`，不经过 Rust。
@@ -213,7 +215,7 @@ Rust 单元/集成测试覆盖第 4.2 节每条拒绝规则、第 4.4 节每个�
 
 ## 10. 实施切分
 
-按以下顺序拆成独立 issue，每项单独验收：
+以下切分对应 #81–#84，每项单独验收。前三项代码已整合，平台验收按实际执行结果记录：
 
 1. **备份核心（Rust）**：读写门、`VACUUM INTO` 快照、`.tqbackup` 打包与校验、`create_backup`/`verify_backup` 命令及测试。不含界面。
 2. **恢复核心（Rust）**：第 4.2 节校验与暂存迁移、安全备份、日志化替换与回滚、启动时遗留状态处理、`prepare_restore`/`confirm_restore`/`cancel_restore` 命令，以及故障注入测试。依赖 1。
