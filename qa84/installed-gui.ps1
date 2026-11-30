@@ -257,7 +257,17 @@ public static class Qa84Window {
         $ledger.scope = 'Installed Windows core section 8 scenes; each requires screenshot review; advanced scenes separate'
         Invoke-CoreScenes $data $exe.FullName $mainHwnd
     }
-    $ledger.result = if ($config.suite -eq 'core') { 'CORE_OBSERVED_PENDING_SCREENSHOT_REVIEW' } else { 'SMOKE_OBSERVED_PENDING_SCREENSHOT_REVIEW' }
+    if ($config.suite -eq 'expiry') {
+        . (Join-Path $PSScriptRoot 'core-scenes.ps1')
+        . (Join-Path $PSScriptRoot 'expiry-scenes.ps1')
+        $ledger.scope = 'Real 15-minute installed-GUI token expiry only; other advanced scenes separate'
+        Invoke-ExpiryScenes $data $exe.FullName $mainHwnd
+    }
+    $ledger.result = switch ([string]$config.suite) {
+        'core' { 'CORE_OBSERVED_PENDING_SCREENSHOT_REVIEW' }
+        'expiry' { 'EXPIRY_OBSERVED_PENDING_SCREENSHOT_REVIEW' }
+        default { 'SMOKE_OBSERVED_PENDING_SCREENSHOT_REVIEW' }
+    }
 } catch {
     $ledger.error = $_.Exception.Message
     Write-Error $_ -ErrorAction Continue
@@ -275,4 +285,4 @@ public static class Qa84Window {
         Set-Content -LiteralPath $file.FullName -Value $content -Encoding utf8
     }
 }
-if ($ledger.result -notin @('SMOKE_OBSERVED_PENDING_SCREENSHOT_REVIEW', 'CORE_OBSERVED_PENDING_SCREENSHOT_REVIEW')) { exit 1 }
+if ($ledger.result -notin @('SMOKE_OBSERVED_PENDING_SCREENSHOT_REVIEW', 'CORE_OBSERVED_PENDING_SCREENSHOT_REVIEW', 'EXPIRY_OBSERVED_PENDING_SCREENSHOT_REVIEW')) { exit 1 }
