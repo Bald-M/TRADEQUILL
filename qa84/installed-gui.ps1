@@ -107,7 +107,13 @@ function Capture([string]$Name, [long]$Window) {
 function Stop-OwnedApp {
     if ($script:ownedApp -and -not $script:ownedApp.HasExited) {
         $script:ownedApp.CloseMainWindow() | Out-Null
-        if (-not $script:ownedApp.WaitForExit(5000)) { Stop-Process -Id $script:appPid -ErrorAction SilentlyContinue }
+        if (-not $script:ownedApp.WaitForExit(5000)) {
+            Stop-Process -Id $script:appPid -ErrorAction Stop
+            if (-not $script:ownedApp.WaitForExit(10000)) { throw 'Owned app did not exit after bounded termination' }
+        }
+        $script:ownedApp.Refresh()
+        if (-not $script:ownedApp.HasExited) { throw 'Owned app exit is not confirmed; offline data writes prohibited' }
+        $ledger.observations += @{ scene = 'owned-app-exit-confirmed'; processId = $script:appPid; exitCode = $script:ownedApp.ExitCode }
     }
 }
 
@@ -121,6 +127,7 @@ function Launch-OwnedApp([string]$Exe) {
         if ($script:ownedApp.HasExited) { throw 'Installed application exited before its window appeared' }
     } until ($script:ownedApp.MainWindowHandle -ne 0 -or [DateTime]::UtcNow -gt $deadline)
     if ($script:ownedApp.MainWindowHandle -eq 0) { throw 'No owned top-level app window' }
+    $ledger.observations += @{ scene = 'installed-app-launched'; processId = $script:appPid; hwnd = [long]$script:ownedApp.MainWindowHandle }
     Start-Sleep -Seconds 4
     return [long]$script:ownedApp.MainWindowHandle
 }
@@ -246,7 +253,7 @@ public static class Qa84Window {
     $ledger.error = $_.Exception.Message
     Write-Error $_ -ErrorAction Continue
 } finally {
-    Stop-OwnedApp
+    try { Stop-OwnedApp } catch { $ledger.cleanupError = $_.Exception.Message; $ledger.result = 'UNVERIFIED' }
     $ledger.finishedAt = [DateTime]::UtcNow.ToString('o')
     Save-Json 'smoke-ledger' $ledger
 }

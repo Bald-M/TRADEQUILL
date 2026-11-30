@@ -152,6 +152,11 @@ function Invoke-CoreScenes([string]$DataDir, [string]$Exe, [long]$MainHwnd) {
     $env:TQ84_DATA_DIR = $DataDir; $env:TQ84_TASK_ROOT = $script:taskRoot; $env:TQ84_APP_STOPPED = 'false'
     $script:coreLedger = [ordered]@{ candidateSha = $ledger.candidateSha; packageRun = $ledger.packageRun; harnessRun = $env:GITHUB_RUN_ID; scenes = @(); fixtureOrigin = 'synthetic test inputs, not GUI/cross-platform origin proof' }
     $fixtures = Join-Path $PSScriptRoot 'fixtures'
+    $fixtureProvenance = Get-Content (Join-Path $fixtures 'provenance.json') -Raw | ConvertFrom-Json
+    foreach ($property in $fixtureProvenance.files.PSObject.Properties) {
+        $fixture = Join-Path $fixtures $property.Name
+        if ((Get-FileHash $fixture).Hash.ToLowerInvariant() -ne $property.Value.sha256) { throw "Synthetic fixture hash mismatch: $($property.Name)" }
+    }
     $portable = Join-Path $evidence 'portable'
     New-Item -ItemType Directory -Path $portable -Force | Out-Null
     $script:windowsArchive = Join-Path $portable 'windows-generated.tqbackup'
@@ -267,6 +272,46 @@ function Invoke-CoreScenes([string]$DataDir, [string]$Exe, [long]$MainHwnd) {
     $failures = @($script:coreLedger.scenes | Where-Object { $_.result -eq 'UNVERIFIED' })
     $ledger.coreSceneFailures = $failures.Count
     if ($failures.Count) { throw "$($failures.Count) core scenes remain unverified; inspect core-ledger.json" }
+    }
+    Core-Scene 'themes-minimum-window-and-scrollable-confirmation' {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public struct Qa84Rect { public int Left, Top, Right, Bottom; }
+public static class Qa84Size {
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Qa84Rect rect);
+    [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hwnd, int x, int y, int width, int height, bool repaint);
+}
+'@
+        $original = [Qa84Rect]::new()
+        if (-not [Qa84Size]::GetWindowRect([IntPtr]$script:qaMainHwnd, [ref]$original)) { throw 'Could not read owned app window bounds' }
+        try {
+            if (-not [Qa84Size]::MoveWindow([IntPtr]$script:qaMainHwnd, 10, 10, 900, 600, $true)) { throw 'Could not resize owned app window' }
+            Start-Sleep -Milliseconds 700
+            $minimum = [Qa84Rect]::new()
+            [Qa84Size]::GetWindowRect([IntPtr]$script:qaMainHwnd, [ref]$minimum) | Out-Null
+            Save-Json 'minimum-window-bounds' @{ width = $minimum.Right - $minimum.Left; height = $minimum.Bottom - $minimum.Top }
+            if ($minimum.Right - $minimum.Left -ne 900 -or $minimum.Bottom - $minimum.Top -ne 600) { throw 'Actual minimum window was not 900x600' }
+            Core-InvokeButton '切换到深色主题' 'switch-dark-theme'
+            Core-WaitText '切换到浅色主题' 'dark-theme-tree' | Out-Null
+            Capture 'minimum-dark-data-management' $script:qaMainHwnd
+            $tree = Core-PrepareRestore $script:windowsArchive 'minimum-dark-confirmation'
+            $confirm = @(Flatten-Elements $tree.windows.elements | Where-Object { $_.name -eq '替换为此备份' -and $_.type -eq 'Button' -and $_.isEnabled })
+            if ($confirm.Count -ne 1) { throw 'Confirmation action not exposed at minimum size' }
+            Ui @('scroll-into-view', $confirm[0].selector, '-a', [string]$script:appPid) 'minimum-confirmation-scroll-to-actions' | Out-Null
+            $tree = Get-Tree 'minimum-confirmation-visible-actions'
+            Unique-Button $tree '替换为此备份' | Out-Null
+            Unique-Button $tree '取消' | Out-Null
+            Capture 'minimum-dark-confirmation-actions' $script:qaMainHwnd
+            Ui @('send-keys', 'escape', '-a', [string]$script:appPid, '--via', 'send-input') 'minimum-confirmation-escape' | Out-Null
+            Start-Sleep -Milliseconds 700
+            Core-InvokeButton '切换到浅色主题' 'switch-light-theme'
+            Core-WaitText '切换到深色主题' 'light-theme-tree' | Out-Null
+            Capture 'minimum-light-data-management' $script:qaMainHwnd
+            Core-AssertClean (Core-Residue 'minimum-confirmation-cancel-residue')
+        } finally {
+            [Qa84Size]::MoveWindow([IntPtr]$script:qaMainHwnd, $original.Left, $original.Top, ($original.Right - $original.Left), ($original.Bottom - $original.Top), $true) | Out-Null
+        }
     }
     Save-Json 'core-ledger' $script:coreLedger
     $failed = @($script:coreLedger.scenes | Where-Object { $_.result -ne 'OBSERVED_PENDING_SCREENSHOT_REVIEW' })

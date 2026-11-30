@@ -126,6 +126,8 @@ def legacy_preserved(archive_path, current):
     with tempfile.TemporaryDirectory(prefix="qa84-legacy-", dir=os.environ.get("RUNNER_TEMP")) as scratch:
         root = Path(scratch)
         manifest = extract_valid_archive(archive_path, root)
+        source_state = fingerprint(root)
+        target_state = fingerprint(current)
         with sqlite3.connect(root / "tradequill.sqlite3") as old, sqlite3.connect((current / "tradequill.sqlite3").as_uri() + "?mode=ro", uri=True) as new:
             failures = []
             checked = []
@@ -150,7 +152,12 @@ def legacy_preserved(archive_path, current):
                     failures.append("knowledge_pages including historical parsed text")
             if new.execute("PRAGMA user_version").fetchone()[0] != 5:
                 failures.append("target schema must be 5")
-        return {"sourceSchema": manifest["schemaVersion"], "targetSchema": 5, "failures": failures, "checkedLegacyTables": checked, "sourceArchiveSha256": sha(archive_path.read_bytes())}
+        if not target_state["healthy"]:
+            failures.append("target integrity/foreign keys")
+        if source_state["attachments"] != target_state["attachments"]:
+            failures.append("attachment paths/bytes")
+        return {"sourceSchema": manifest["schemaVersion"], "targetSchema": 5, "failures": failures, "checkedLegacyTables": checked,
+                "targetHealthy": target_state["healthy"], "attachments": target_state["attachments"], "sourceArchiveSha256": sha(archive_path.read_bytes())}
 
 
 parser = argparse.ArgumentParser()
