@@ -54,21 +54,44 @@ pub(in crate::storage) fn legacy_schema_four_data() -> tempfile::TempDir {
     root
 }
 
+/// Apply the historical 4→5 migration without opening through today's initializer.
+/// content.rs is byte-identical to schema 5 integration 55e95e5 (blob 0261c960).
+pub(in crate::storage) fn legacy_schema_five_data() -> tempfile::TempDir {
+    let root = legacy_schema_four_data();
+    let mut db = configured_connection(&root.path().join(DATABASE)).unwrap();
+    let transaction = db.transaction().unwrap();
+    crate::catalog::content::migrate(&transaction).unwrap();
+    transaction.pragma_update(None, "user_version", 5).unwrap();
+    transaction.commit().unwrap();
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        5
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='knowledge_answers'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT value FROM app_metadata WHERE key='product'",
+            [],
+            |row| row.get::<_, String>(0)
+        )
+        .unwrap(),
+        "TradeQuill"
+    );
+    root
+}
+
 pub(in crate::storage) fn synthetic_data() -> tempfile::TempDir {
     let root = legacy_schema_four_data();
     super::super::initialize_database(root.path()).unwrap();
-    let db = configured_connection(&root.path().join(DATABASE)).unwrap();
-    // Seed residue after migration so the snapshot, rather than migration, must remove it.
-    db.execute_batch(
-        "INSERT INTO knowledge_import_previews(token,file_name,format,digest,file_bytes,pages_json)
-         VALUES('preview','pending.pdf','pdf','fixture',X'50454E44494E472D534543524554','[]');
-         PRAGMA secure_delete=OFF;
-         CREATE TABLE deleted_content(data BLOB);
-         INSERT INTO deleted_content(data) VALUES(CAST('DELETED-CONTENT-MUST-NOT-SURVIVE' AS BLOB));
-         DELETE FROM deleted_content;",
-    )
-    .unwrap();
-    drop(db);
     use crate::storage::commerce::*;
     let product = Product {
         code: "SYN-01".into(),
@@ -142,6 +165,52 @@ pub(in crate::storage) fn synthetic_data() -> tempfile::TempDir {
         },
     )
     .unwrap();
+    use crate::catalog::answers::{self, FindInput, Reference, SaveInput, Scope, Selection};
+    let scope = Scope {
+        product_ids: vec![product_id],
+        ..Scope::default()
+    };
+    let source = answers::find_sources(
+        root.path().into(),
+        FindInput {
+            question: "SYN-01".into(),
+            scope: scope.clone(),
+        },
+    )
+    .unwrap()
+    .sources
+    .into_iter()
+    .find(|source| matches!(&source.reference, Reference::Product { field, .. } if field == "sku"))
+    .unwrap();
+    answers::save_answer(
+        root.path().into(),
+        SaveInput {
+            id: None,
+            expected_revision: None,
+            request_key: "synthetic-backup-answer-0001".into(),
+            question: "What is the product code?".into(),
+            body: "Manual fixture answer: product code SYN-01.".into(),
+            scope,
+            citations: vec![Selection {
+                reference: source.reference,
+                fingerprint: source.fingerprint,
+                quote: source.text,
+            }],
+        },
+    )
+    .unwrap();
+    let db = configured_connection(&root.path().join(DATABASE)).unwrap();
+    // Seed residue after migration so the snapshot, rather than migration, must remove it.
+    db.execute_batch(
+        "INSERT INTO knowledge_import_previews(token,file_name,format,digest,file_bytes,pages_json)
+         VALUES('preview','pending.pdf','pdf','fixture',X'50454E44494E472D534543524554','[]');
+         PRAGMA secure_delete=OFF;
+         CREATE TABLE deleted_content(data BLOB);
+         INSERT INTO deleted_content(data) VALUES(CAST('DELETED-CONTENT-MUST-NOT-SURVIVE' AS BLOB));
+         DELETE FROM deleted_content;",
+    )
+    .unwrap();
+    drop(db);
     fs::create_dir_all(root.path().join(ATTACHMENTS).join("nested")).unwrap();
     fs::write(
         root.path().join(ATTACHMENTS).join("nested/sample.bin"),
@@ -230,6 +299,30 @@ fn assert_knowledge_history(db: &Connection) {
 fn creates_a_complete_compact_snapshot_without_mutating_live_data() {
     let _serial = crate::storage::tests::gate_serial();
     let data = synthetic_data();
+    let expected_answers = crate::catalog::answers::list_answers(data.path().into()).unwrap();
+    assert_eq!(
+        expected_answers.len(),
+        1,
+        "the full backup fixture must contain a saved manual answer"
+    );
+    assert_eq!(expected_answers[0].revision, 1);
+    assert_eq!(
+        expected_answers[0].draft.body,
+        "Manual fixture answer: product code SYN-01."
+    );
+    assert_eq!(
+        expected_answers[0].draft.citations[0].selection.quote,
+        "产品编号：SYN-01"
+    );
+    assert_eq!(
+        expected_answers[0].reference_states,
+        vec![crate::catalog::answers::ReferenceState::Current]
+    );
+    assert!(matches!(
+        expected_answers[0].draft.origin,
+        crate::catalog::answers::Origin::Manual
+    ));
+    let expected_answers = serde_json::to_value(expected_answers).unwrap();
     let output = tempfile::tempdir().unwrap();
     let target = output.path().join("complete.tqbackup");
     let original = fs::read(data.path().join(DATABASE)).unwrap();
@@ -256,6 +349,11 @@ fn creates_a_complete_compact_snapshot_without_mutating_live_data() {
     let db = Connection::open(restored.join(DATABASE)).unwrap();
     assert_eq!(manifest.schema_version, SCHEMA_VERSION);
     assert_knowledge_history(&db);
+    assert_eq!(
+        serde_json::to_value(crate::catalog::answers::list_answers(restored.clone()).unwrap())
+            .unwrap(),
+        expected_answers
+    );
     assert_eq!(
         db.query_row("SELECT count(*) FROM knowledge_import_previews", [], |r| {
             r.get::<_, i64>(0)
@@ -468,15 +566,15 @@ fn database_archive(
 }
 
 #[test]
-fn verifies_and_migrates_schema_two_three_and_four_only_in_a_private_copy() {
+fn verifies_and_migrates_schema_two_through_five_only_in_a_private_copy() {
     let _serial = crate::storage::tests::gate_serial();
     let target = synthetic_data();
     let original = fs::read(target.path().join(DATABASE)).unwrap();
-    for version in [2, 3, 4] {
-        let legacy = if version == 4 {
-            legacy_schema_four_data()
-        } else {
-            legacy_schema_data(version)
+    for version in [2, 3, 4, 5] {
+        let legacy = match version {
+            4 => legacy_schema_four_data(),
+            5 => legacy_schema_five_data(),
+            _ => legacy_schema_data(version),
         };
         let source = fs::read(legacy.path().join(DATABASE)).unwrap();
         let archive = legacy.path().join("legacy.tqbackup");
@@ -487,7 +585,7 @@ fn verifies_and_migrates_schema_two_three_and_four_only_in_a_private_copy() {
             Counts {
                 customers: 1,
                 orders: 0,
-                knowledge_documents: i64::from(version == 4),
+                knowledge_documents: i64::from(version >= 4),
             },
             |_| {},
         );
@@ -517,9 +615,15 @@ fn verifies_and_migrates_schema_two_three_and_four_only_in_a_private_copy() {
                 .unwrap(),
             "Synthetic buyer"
         );
-        if version == 4 {
+        if version >= 4 {
             assert_knowledge_history(&db);
         }
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM knowledge_answers", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
         drop(db);
         drop(StagingDir(staging));
         assert_eq!(fs::read(&archive).unwrap(), source_archive);

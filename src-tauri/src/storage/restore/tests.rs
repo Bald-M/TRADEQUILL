@@ -261,6 +261,22 @@ fn attachment_hashes(directory: &Path) -> std::collections::BTreeMap<String, Str
 fn restores_all_business_tables_pdf_versions_history_and_attachment_hashes() {
     let _serial = crate::storage::tests::gate_serial();
     let data = backup::tests::synthetic_data();
+    let expected_answers = crate::catalog::answers::list_answers(data.path().into()).unwrap();
+    assert_eq!(
+        expected_answers.len(),
+        1,
+        "the full backup fixture must contain a saved manual answer"
+    );
+    let original_answer = &expected_answers[0];
+    assert_eq!(
+        original_answer.draft.body,
+        "Manual fixture answer: product code SYN-01."
+    );
+    assert_eq!(
+        original_answer.draft.citations[0].selection.quote,
+        "产品编号：SYN-01"
+    );
+    let expected_answer_json = serde_json::to_value(&expected_answers).unwrap();
     let db = configured_connection(&data.path().join(DATABASE)).unwrap();
     let legacy = include_str!("../fixtures/schema_v2.sql");
     db.execute_batch(&legacy[legacy.find("INSERT INTO customers(").unwrap()..])
@@ -287,6 +303,12 @@ fn restores_all_business_tables_pdf_versions_history_and_attachment_hashes() {
     );
     drop(db);
     let expected = business_tables(data.path());
+    assert_eq!(
+        expected.len(),
+        24,
+        "all tables except transient previews, including SQLite sequence and residue fixture"
+    );
+    assert_eq!(expected["knowledge_answers"].len(), 1);
     let expected_files = attachment_hashes(&data.path().join(ATTACHMENTS));
     let output = tempfile::tempdir().unwrap();
     let archive = output
@@ -297,6 +319,24 @@ fn restores_all_business_tables_pdf_versions_history_and_attachment_hashes() {
     let db = configured_connection(&data.path().join(DATABASE)).unwrap();
     db.execute_batch("UPDATE customers SET name='Changed'; DELETE FROM knowledge_content_pages; UPDATE knowledge_contents SET file_bytes=X'00'; DELETE FROM reminder_deliveries; INSERT INTO customers(name) VALUES('Target only');").unwrap();
     drop(db);
+    crate::catalog::answers::save_answer(
+        data.path().into(),
+        crate::catalog::answers::SaveInput {
+            id: Some(original_answer.id),
+            expected_revision: Some(original_answer.revision),
+            request_key: "synthetic-backup-answer-0001".into(),
+            question: original_answer.draft.question.clone(),
+            body: "Changed target manual answer; retain this in the safety backup.".into(),
+            scope: original_answer.draft.scope.clone(),
+            citations: original_answer
+                .draft
+                .citations
+                .iter()
+                .map(|citation| citation.selection.clone())
+                .collect(),
+        },
+    )
+    .unwrap();
     fs::remove_file(data.path().join("attachments/nested/sample.bin")).unwrap();
     fs::write(data.path().join("attachments/target-only.bin"), b"target").unwrap();
     let runtime = RestoreRuntime::default();
@@ -309,12 +349,24 @@ fn restores_all_business_tables_pdf_versions_history_and_attachment_hashes() {
         .unwrap()
         .execute("INSERT INTO customers(name) VALUES('After preview')", [])
         .unwrap();
+    let before_answers = crate::catalog::answers::list_answers(data.path().into()).unwrap();
+    assert_eq!(before_answers[0].revision, 2);
+    assert_eq!(
+        before_answers[0].draft.body,
+        "Changed target manual answer; retain this in the safety backup."
+    );
+    let before_answer_json = serde_json::to_value(before_answers).unwrap();
     let before_confirm = business_tables(data.path());
     let before_files = attachment_hashes(&data.path().join(ATTACHMENTS));
     let result = runtime
         .confirm_restore(data.path(), &prepared.token)
         .unwrap();
     assert_eq!(business_tables(data.path()), expected);
+    assert_eq!(
+        serde_json::to_value(crate::catalog::answers::list_answers(data.path().into()).unwrap())
+            .unwrap(),
+        expected_answer_json
+    );
     let restored = configured_connection(&data.path().join(DATABASE)).unwrap();
     let actual_versions: Vec<(i64, i64, Vec<u8>)> = restored
         .prepare(
@@ -368,6 +420,11 @@ fn restores_all_business_tables_pdf_versions_history_and_attachment_hashes() {
     let extracted = data.path().join(RESTORE_STAGING).join(unique_id());
     backup::verify_and_extract(data.path(), &safety, &extracted).unwrap();
     assert_eq!(business_tables(&extracted), before_confirm);
+    assert_eq!(
+        serde_json::to_value(crate::catalog::answers::list_answers(extracted.clone()).unwrap())
+            .unwrap(),
+        before_answer_json
+    );
     assert_eq!(
         attachment_hashes(&extracted.join(ATTACHMENTS)),
         before_files
@@ -1031,6 +1088,116 @@ fn a_genuine_schema_four_archive_restores_pdf_history_as_shared_content() {
             .join(result.safety_backup_file_name),
     )
     .unwrap();
+    assert_eq!(
+        fs::read(source.path().join(DATABASE)).unwrap(),
+        original_database
+    );
+    assert_eq!(fs::read(&archive).unwrap(), original_archive);
+    assert!(leftovers(target.path()).is_empty());
+}
+
+#[test]
+fn a_genuine_schema_five_archive_adds_answers_without_changing_saved_records() {
+    let _serial = crate::storage::tests::gate_serial();
+    let source = backup::tests::legacy_schema_five_data();
+    let source_db = configured_connection(&source.path().join(DATABASE)).unwrap();
+    assert_eq!(
+        source_db
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        5
+    );
+    drop(source_db);
+    let mut expected = business_tables(source.path());
+    assert!(!expected.contains_key("knowledge_answers"));
+    assert_eq!(expected["customers"].len(), 1);
+    assert_eq!(expected["knowledge_versions"].len(), 3);
+    assert_eq!(expected["knowledge_contents"].len(), 2);
+    assert_eq!(expected["knowledge_content_pages"].len(), 3);
+    // Schema 6 only appends an empty answer table; all schema 5 rows must be identical.
+    expected.insert("knowledge_answers".into(), vec![]);
+    let original_database = fs::read(source.path().join(DATABASE)).unwrap();
+    let snapshot = tempfile::tempdir().unwrap();
+    fs::write(snapshot.path().join(DATABASE), &original_database).unwrap();
+    let copied = configured_connection(&snapshot.path().join(DATABASE)).unwrap();
+    copied
+        .execute_batch("DELETE FROM knowledge_import_previews; VACUUM;")
+        .unwrap();
+    drop(copied);
+    let archive = source.path().join("genuine-schema5.tqbackup");
+    database_archive(
+        &archive,
+        &fs::read(snapshot.path().join(DATABASE)).unwrap(),
+        5,
+        |manifest| {
+            manifest["counts"]["knowledgeDocuments"] = 1.into();
+        },
+    );
+    let original_archive = fs::read(&archive).unwrap();
+    let target = backup::tests::synthetic_data();
+    let target_answers = crate::catalog::answers::list_answers(target.path().into()).unwrap();
+    assert_eq!(target_answers.len(), 1);
+    let target_answer_json = serde_json::to_value(target_answers).unwrap();
+    let original_target = fs::read(target.path().join(DATABASE)).unwrap();
+    let original_target_tables = business_tables(target.path());
+    let runtime = RestoreRuntime::default();
+    assert_eq!(
+        backup::verify_backup(target.path(), &archive)
+            .unwrap()
+            .schema_version,
+        5
+    );
+    let prepared = runtime.prepare_restore(target.path(), &archive).unwrap();
+    assert_eq!(prepared.backup.schema_version, 5);
+    assert_eq!(prepared.backup.counts.orders, 0);
+    assert_eq!(prepared.current.orders, 1);
+    assert_eq!(prepared.target_schema_version, SCHEMA_VERSION);
+    assert_eq!(
+        fs::read(target.path().join(DATABASE)).unwrap(),
+        original_target
+    );
+    assert!(!target.path().join(backup::SAFETY_BACKUPS).exists());
+    let staged = fs::read_dir(target.path().join(RESTORE_STAGING))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(business_tables(&staged), expected);
+    let result = runtime
+        .confirm_restore(target.path(), &prepared.token)
+        .unwrap();
+    assert_eq!(business_tables(target.path()), expected);
+    assert!(crate::catalog::answers::list_answers(target.path().into())
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        crate::storage::business_snapshot(target.path().into())
+            .unwrap()
+            .customers[0]
+            .name,
+        "Synthetic buyer"
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            initialize(target.path().into()).unwrap().schema_version,
+            SCHEMA_VERSION
+        );
+        assert_eq!(business_tables(target.path()), expected);
+    }
+    let safety = target
+        .path()
+        .join(backup::SAFETY_BACKUPS)
+        .join(result.safety_backup_file_name);
+    let extracted = target.path().join(RESTORE_STAGING).join(unique_id());
+    backup::verify_and_extract(target.path(), &safety, &extracted).unwrap();
+    assert_eq!(business_tables(&extracted), original_target_tables);
+    assert_eq!(
+        serde_json::to_value(crate::catalog::answers::list_answers(extracted.clone()).unwrap())
+            .unwrap(),
+        target_answer_json
+    );
+    drop(StagingDir(extracted));
     assert_eq!(
         fs::read(source.path().join(DATABASE)).unwrap(),
         original_database
