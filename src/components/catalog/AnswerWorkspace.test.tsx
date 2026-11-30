@@ -374,8 +374,68 @@ it("reports a native copy failure without changing the saved answer and allows r
   expect(await screen.findByRole("status")).toHaveTextContent(
     "已核对引用状态并复制",
   );
+  expect(screen.queryByRole("alert")).toBeNull();
+  vi.mocked(writeText).mockRejectedValueOnce(
+    new Error("clipboard unavailable"),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "复制答案和引用" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("复制失败");
+  expect(screen.queryByRole("status")).toBeNull();
   expect(api.saveKnowledgeAnswer).not.toHaveBeenCalled();
   expect(api.deleteKnowledgeAnswer).not.toHaveBeenCalled();
+});
+
+it("serializes rapid copy clicks through the source refresh and native write", async () => {
+  let resolve!: (answers: api.KnowledgeAnswer[]) => void;
+  vi.mocked(api.listKnowledgeAnswers)
+    .mockResolvedValueOnce([saved])
+    .mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+  view();
+  const button = await screen.findByRole("button", { name: "复制答案和引用" });
+  act(() => {
+    fireEvent.click(button);
+    fireEvent.click(button);
+  });
+  expect(api.listKnowledgeAnswers).toHaveBeenCalledTimes(2);
+  expect(writeText).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "复制中…" })).toBeDisabled();
+  await act(async () => resolve([saved]));
+  expect(await screen.findByRole("status")).toHaveTextContent(
+    "已核对引用状态并复制",
+  );
+  expect(writeText).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("ignores a copy refresh invalidated by newer catalog data", async () => {
+  let resolve!: (answers: api.KnowledgeAnswer[]) => void;
+  vi.mocked(api.listKnowledgeAnswers)
+    .mockResolvedValueOnce([saved])
+    .mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    )
+    .mockResolvedValue([saved]);
+  const rendered = view();
+  await userEvent.click(
+    await screen.findByRole("button", { name: "复制答案和引用" }),
+  );
+  rendered.rerender(
+    <AnswerWorkspace
+      products={[...products]}
+      documents={documents}
+      onEditing={onEditing}
+    />,
+  );
+  await act(async () => resolve([saved]));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(writeText).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "复制答案和引用" })).toBeEnabled();
 });
 
 it("does not let a late source response replace the next opened source", async () => {

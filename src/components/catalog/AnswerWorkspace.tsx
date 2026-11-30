@@ -113,9 +113,9 @@ export function AnswerWorkspace({
   const [editor, setEditor] = useState<Editor | null>(null);
   const [sources, setSources] = useState<AnswerSource[] | null>(null);
   const [reachedLimit, setReachedLimit] = useState(false);
-  const [busy, setBusy] = useState<"finding" | "saving" | "deleting" | null>(
-    null,
-  );
+  const [busy, setBusy] = useState<
+    "finding" | "saving" | "deleting" | "copying" | null
+  >(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [refreshPending, setRefreshPending] = useState(false);
@@ -332,14 +332,23 @@ export function AnswerWorkspace({
   };
 
   const copy = async (answer: KnowledgeAnswer) => {
+    if (operation.current || editor) return;
+    operation.current = true;
+    setBusy("copying");
+    setError("");
+    setMessage("");
     try {
       const records = await refresh();
-      const latest = records?.find((record) => record.id === answer.id);
+      if (!records) return;
+      const latest = records.find((record) => record.id === answer.id);
       if (!latest) throw new Error("问答已删除或列表已变化，请刷新后重试。");
       await writeText(answerCopyText(latest));
       setMessage("已核对引用状态并复制人工草稿，请再次核对后使用。");
     } catch (failure) {
       setError(`复制失败：${catalogError(failure)}`);
+    } finally {
+      operation.current = false;
+      setBusy(null);
     }
   };
 
@@ -846,9 +855,10 @@ export function AnswerWorkspace({
                 <Button
                   variant="ghost"
                   size="sm"
+                  disabled={editor !== null || busy !== null || loading}
                   onClick={() => void copy(answer)}
                 >
-                  复制答案和引用
+                  {busy === "copying" ? "复制中…" : "复制答案和引用"}
                 </Button>
                 <Button
                   variant="ghost"
