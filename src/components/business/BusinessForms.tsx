@@ -8,6 +8,7 @@ import {
 } from "react";
 import { LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input, Textarea } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select";
 import { DateTimeField } from "@/components/ui/date-time-field";
 import { dateInputError } from "@/lib/date-input";
@@ -31,9 +32,6 @@ import {
   type QuoteRecord,
   type SampleRecord,
 } from "@/lib/business";
-
-export const fieldClass =
-  "min-h-10 w-full rounded-md border bg-background px-3 py-2 text-sm outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 disabled:cursor-not-allowed disabled:opacity-50";
 
 function Field({
   label,
@@ -200,79 +198,72 @@ export function CustomerForm({
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="客户姓名 *" error={errors.name}>
           {(id, errorId) => (
-            <input
+            <Input
               id={id}
               autoFocus
               value={form.name}
               onChange={(event) => set("name", event.target.value)}
               aria-invalid={Boolean(errors.name)}
               aria-describedby={errorId}
-              className={fieldClass}
             />
           )}
         </Field>
         <Field label="公司名称">
           {(id) => (
-            <input
+            <Input
               id={id}
               value={form.company}
               onChange={(event) => set("company", event.target.value)}
-              className={fieldClass}
             />
           )}
         </Field>
         <Field label="电子邮箱" error={errors.email}>
           {(id, errorId) => (
-            <input
+            <Input
               id={id}
               type="email"
               value={form.email}
               onChange={(event) => set("email", event.target.value)}
               aria-invalid={Boolean(errors.email)}
               aria-describedby={errorId}
-              className={fieldClass}
             />
           )}
         </Field>
         <Field label="联系电话">
           {(id) => (
-            <input
+            <Input
               id={id}
               value={form.phone}
               onChange={(event) => set("phone", event.target.value)}
-              className={fieldClass}
             />
           )}
         </Field>
         <Field label="国家或地区">
           {(id) => (
-            <input
+            <Input
               id={id}
               value={form.country}
               onChange={(event) => set("country", event.target.value)}
-              className={fieldClass}
             />
           )}
         </Field>
         <Field label="客户来源">
           {(id) => (
-            <input
+            <Input
               id={id}
               value={form.source}
               onChange={(event) => set("source", event.target.value)}
-              className={fieldClass}
             />
           )}
         </Field>
       </div>
       <Field label="备注">
         {(id) => (
-          <textarea
+          <Textarea
             id={id}
             rows={3}
             value={form.notes}
             onChange={(event) => set("notes", event.target.value)}
-            className={fieldClass}
           />
         )}
       </Field>
@@ -385,25 +376,23 @@ export function InquiryForm({
         </Field>
         <Field label="询盘来源 *" error={errors.source}>
           {(id, errorId) => (
-            <input
+            <Input
               id={id}
               value={form.source}
               onChange={(event) => set("source", event.target.value)}
               aria-invalid={Boolean(errors.source)}
               aria-describedby={errorId}
-              className={fieldClass}
             />
           )}
         </Field>
         <Field label="国家或地区 *" error={errors.country}>
           {(id, errorId) => (
-            <input
+            <Input
               id={id}
               value={form.country}
               onChange={(event) => set("country", event.target.value)}
               aria-invalid={Boolean(errors.country)}
               aria-describedby={errorId}
-              className={fieldClass}
             />
           )}
         </Field>
@@ -414,26 +403,24 @@ export function InquiryForm({
         hint="多个产品使用逗号、顿号或换行分隔；重复项会自动合并。"
       >
         {(id, errorId) => (
-          <input
+          <Input
             id={id}
             value={form.products}
             onChange={(event) => set("products", event.target.value)}
             aria-invalid={Boolean(errors.products)}
             aria-describedby={errorId}
-            className={fieldClass}
           />
         )}
       </Field>
       <Field label="询盘内容 *" error={errors.content}>
         {(id, errorId) => (
-          <textarea
+          <Textarea
             id={id}
             rows={4}
             value={form.content}
             onChange={(event) => set("content", event.target.value)}
             aria-invalid={Boolean(errors.content)}
             aria-describedby={errorId}
-            className={fieldClass}
           />
         )}
       </Field>
@@ -568,14 +555,13 @@ export function QuoteForm({
         </Field>
         <Field label="金额 *" error={errors.amount}>
           {(id, errorId) => (
-            <input
+            <Input
               id={id}
               inputMode="decimal"
               value={form.amount}
               onChange={(event) => set("amount", event.target.value)}
               aria-invalid={Boolean(errors.amount)}
               aria-describedby={errorId}
-              className={fieldClass}
             />
           )}
         </Field>
@@ -595,25 +581,23 @@ export function QuoteForm({
       </div>
       <Field label="产品或报价内容 *" error={errors.content}>
         {(id, errorId) => (
-          <textarea
+          <Textarea
             id={id}
             rows={3}
             value={form.content}
             onChange={(event) => set("content", event.target.value)}
             aria-invalid={Boolean(errors.content)}
             aria-describedby={errorId}
-            className={fieldClass}
           />
         )}
       </Field>
       <Field label="备注">
         {(id) => (
-          <textarea
+          <Textarea
             id={id}
             rows={2}
             value={form.notes}
             onChange={(event) => set("notes", event.target.value)}
-            className={fieldClass}
           />
         )}
       </Field>
@@ -698,19 +682,18 @@ export function SampleForm({
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="样品产品 *" error={errors.product}>
           {(id, errorId) => (
-            <input
+            <Input
               id={id}
               value={form.product}
               onChange={(event) => set("product", event.target.value)}
               aria-invalid={Boolean(errors.product)}
               aria-describedby={errorId}
-              className={fieldClass}
             />
           )}
         </Field>
         <Field label="数量 *" error={errors.quantity}>
           {(id, errorId) => (
-            <input
+            <Input
               id={id}
               type="number"
               min="1"
@@ -719,7 +702,6 @@ export function SampleForm({
               onChange={(event) => set("quantity", event.target.value)}
               aria-invalid={Boolean(errors.quantity)}
               aria-describedby={errorId}
-              className={fieldClass}
             />
           )}
         </Field>
@@ -750,12 +732,11 @@ export function SampleForm({
       </div>
       <Field label="备注">
         {(id) => (
-          <textarea
+          <Textarea
             id={id}
             rows={3}
             value={form.notes}
             onChange={(event) => set("notes", event.target.value)}
-            className={fieldClass}
           />
         )}
       </Field>
@@ -858,14 +839,13 @@ export function TaskForm({
       </div>
       <Field label="跟进内容 *" error={errors.content}>
         {(id, errorId) => (
-          <textarea
+          <Textarea
             id={id}
             rows={3}
             value={form.content}
             onChange={(event) => set("content", event.target.value)}
             aria-invalid={Boolean(errors.content)}
             aria-describedby={errorId}
-            className={fieldClass}
           />
         )}
       </Field>
@@ -979,14 +959,13 @@ export function SampleProgressForm({
       </div>
       <Field label="进度备注">
         {(id) => (
-          <input
+          <Input
             id={id}
             value={notes}
             onChange={(event) => {
               setNotes(event.target.value);
               setServerError("");
             }}
-            className={fieldClass}
           />
         )}
       </Field>
@@ -1048,7 +1027,7 @@ export function ShipmentForm({
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="承运方" error={errors.carrier}>
           {(id, errorId) => (
-            <input
+            <Input
               id={id}
               value={carrier}
               onChange={(event) => {
@@ -1058,13 +1037,12 @@ export function ShipmentForm({
               }}
               aria-invalid={Boolean(errors.carrier)}
               aria-describedby={errorId}
-              className={fieldClass}
             />
           )}
         </Field>
         <Field label="物流单号" error={errors.trackingNumber}>
           {(id, errorId) => (
-            <input
+            <Input
               id={id}
               value={trackingNumber}
               onChange={(event) => {
@@ -1077,7 +1055,6 @@ export function ShipmentForm({
               }}
               aria-invalid={Boolean(errors.trackingNumber)}
               aria-describedby={errorId}
-              className={fieldClass}
             />
           )}
         </Field>
