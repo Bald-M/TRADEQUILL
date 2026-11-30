@@ -1130,7 +1130,10 @@ pub fn search_knowledge(
     input: KnowledgeSearchInput,
 ) -> Result<Vec<KnowledgeSnippet>, String> {
     let query = clean(input.query, "检索词", 200, false)?;
-    if input.product_ids.len() > 100 || input.document_ids.len() > 100 || input.tags.len() > 20 {
+    if (input.document_ids.is_empty() && input.product_ids.len() > 100)
+        || input.document_ids.len() > 100
+        || input.tags.len() > 20
+    {
         return Err("检索范围超过上限。".into());
     }
     let connection = open_catalog(data_dir)?;

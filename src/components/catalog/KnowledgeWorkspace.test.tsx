@@ -316,7 +316,13 @@ describe("local knowledge workspace", () => {
       await user.type(screen.getByLabelText("关键词"), "容量");
       await user.click(screen.getByRole("button", { name: "搜索本地资料" }));
       expect(mockedSearch).toHaveBeenLastCalledWith(
-        expect.objectContaining({ documentIds: [3], confirmedOnly: true }),
+        expect.objectContaining({
+          documentIds: [3],
+          confirmedOnly: true,
+          allProducts: false,
+          productIds: [],
+          includeGeneral: false,
+        }),
       );
       expect(
         await screen.findByText(/选定范围没有匹配片段/),

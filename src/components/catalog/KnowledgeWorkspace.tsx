@@ -202,10 +202,10 @@ export function KnowledgeWorkspace({
     try {
       const next = await searchKnowledge({
         query,
-        allProducts,
-        productIds: allProducts ? [] : selectedProducts,
+        allProducts: scopedDocuments.length ? false : allProducts,
+        productIds: scopedDocuments.length || allProducts ? [] : selectedProducts,
         documentIds: scopedDocuments.map((document) => document.id),
-        includeGeneral,
+        includeGeneral: scopedDocuments.length ? false : includeGeneral,
         tags: tagList,
         confirmedOnly,
         publicOnly,

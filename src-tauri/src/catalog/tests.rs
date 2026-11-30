@@ -689,12 +689,14 @@ fn selected_documents_define_scope_and_reject_archived_or_deleted_selection() {
         ids(search_knowledge(root.0.clone(), only(vec![general.id, manual.id])).unwrap()),
         vec![manual.id, general.id]
     );
-    let mut inactive_product_scope = only(vec![manual.id]);
-    inactive_product_scope.product_ids = vec![999_999];
-    assert_eq!(
-        ids(search_knowledge(root.0.clone(), inactive_product_scope).unwrap()),
-        vec![manual.id]
-    );
+    for inactive_ids in [vec![999_999], vec![999_999; 101]] {
+        let mut inactive_product_scope = only(vec![manual.id]);
+        inactive_product_scope.product_ids = inactive_ids;
+        assert_eq!(
+            ids(search_knowledge(root.0.clone(), inactive_product_scope).unwrap()),
+            vec![manual.id]
+        );
+    }
     // Other filters still narrow the selection.
     let mut tagged = only(vec![manual.id]);
     tagged.tags.push("missing-tag".into());
