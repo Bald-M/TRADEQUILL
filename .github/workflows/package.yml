@@ -55,6 +55,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TQ84_CONFIG: ${{ inputs.request_id }}
           WINAPP_UI_WORKFLOW_ID: qa84-${{ github.run_id }}
+          PYTHONUTF8: '1'
         run: ./qa84/installed-gui.ps1
       - uses: actions/upload-artifact@v4
         if: always()

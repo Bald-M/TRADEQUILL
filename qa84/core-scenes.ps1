@@ -96,9 +96,15 @@ function Core-AssertClean($Residue) {
 function Core-PrepareRestore([string]$Path, [string]$Label) {
     Core-NativeSelect '从备份恢复' $Path $Label
     $tree = Core-WaitText '确认恢复备份' "$Label-confirm-tree"
-    $focus = Ui @('get-focused', '-a', [string]$script:appPid) "$Label-default-focus"
-    if (-not $focus.hasFocus -or $focus.element.name -ne '取消') { throw 'Restore confirmation default focus was not Cancel' }
     Capture "$Label-confirmation" $script:qaMainHwnd
+    $focusDeadline = [DateTime]::UtcNow.AddSeconds(3)
+    do {
+        $focus = Ui @('get-focused', '-w', [string]$script:qaMainHwnd) "$Label-default-focus"
+        if ($focus.hasFocus) { break }
+        Start-Sleep -Milliseconds 400
+    } until ([DateTime]::UtcNow -gt $focusDeadline)
+    $script:lastRestoreFocus = $focus
+    $script:coreLedger.focusObservations += @{ label = $Label; hasFocus = $focus.hasFocus; name = $focus.element.name; result = $(if ($focus.hasFocus -and $focus.element.name -eq '取消') { 'UIA_CANCEL_OBSERVED' } else { 'UNVERIFIED_BY_UIA_CHECK_REAL_ENTER_SCENE' }) }
     return $tree
 }
 
@@ -150,7 +156,7 @@ function Invoke-CoreScenes([string]$DataDir, [string]$Exe, [long]$MainHwnd) {
     New-Item -ItemType Directory -Path $script:taskRoot -Force | Out-Null
     @{ profile = 'fresh-disposable-hosted-Windows-profile'; run = $env:GITHUB_RUN_ID } | ConvertTo-Json | Set-Content (Join-Path $script:taskRoot 'owned-profile.json')
     $env:TQ84_DATA_DIR = $DataDir; $env:TQ84_TASK_ROOT = $script:taskRoot; $env:TQ84_APP_STOPPED = 'false'
-    $script:coreLedger = [ordered]@{ candidateSha = $ledger.candidateSha; packageRun = $ledger.packageRun; harnessRun = $env:GITHUB_RUN_ID; scenes = @(); fixtureOrigin = 'synthetic test inputs, not GUI/cross-platform origin proof' }
+    $script:coreLedger = [ordered]@{ candidateSha = $ledger.candidateSha; packageRun = $ledger.packageRun; harnessRun = $env:GITHUB_RUN_ID; scenes = @(); focusObservations = @(); fixtureOrigin = 'synthetic test inputs, not GUI/cross-platform origin proof' }
     $fixtures = Join-Path $PSScriptRoot 'fixtures'
     $fixtureProvenance = Get-Content (Join-Path $fixtures 'provenance.json') -Raw | ConvertFrom-Json
     foreach ($property in $fixtureProvenance.files.PSObject.Properties) {
@@ -253,12 +259,12 @@ function Invoke-CoreScenes([string]$DataDir, [string]$Exe, [long]$MainHwnd) {
         }
     }
     Core-Scene 'confirmation-default-cancel-and-escape' {
-        foreach ($method in @('cancel', 'escape')) {
+        foreach ($method in @('enter', 'cancel', 'escape')) {
             $before = Core-Python 'fingerprint' $script:qaDataDir "$method-before-fingerprint"
             $beforeResidue = Core-Residue "$method-before-residue"
             Core-PrepareRestore $script:windowsArchive "$method-prepare" | Out-Null
             if ($method -eq 'cancel') { Core-InvokeButton '取消' 'confirmation-cancel' }
-            else { Ui @('send-keys', 'escape', '-a', [string]$script:appPid, '--via', 'send-input') 'confirmation-escape' | Out-Null }
+            else { Ui @('send-keys', $method, '-w', [string]$script:qaMainHwnd, '--via', 'send-input') "confirmation-$method" | Out-Null }
             Start-Sleep -Seconds 1
             $tree = Get-Tree "$method-after-tree"
             if ((Core-Text $tree).Contains('确认恢复备份')) { throw 'Confirmation remained after cancel/Escape' }
