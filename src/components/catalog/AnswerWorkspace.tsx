@@ -360,6 +360,15 @@ export function AnswerWorkspace({
     }
   };
 
+  const visibleDocuments = editor
+    ? documents.filter(
+        (document) =>
+          editor.scope.documentIds.includes(document.id) ||
+          (document.productId !== null
+            ? editor.scope.productIds.includes(document.productId)
+            : editor.scope.includeGeneral),
+      )
+    : [];
   const missingProducts =
     editor?.scope.productIds.filter(
       (id) => !products.some((p) => p.id === id),
@@ -535,56 +544,48 @@ export function AnswerWorkspace({
                   未勾选具体资料时，取所选产品下符合条件的当前资料；勾选后只取这些资料。产品字段仍保留。
                 </p>
                 <div className="max-h-40 space-y-2 overflow-auto rounded-md border p-3">
-                  {documents
-                    .filter(
-                      (document) =>
-                        editor.scope.documentIds.includes(document.id) ||
-                        (document.productId !== null
-                          ? editor.scope.productIds.includes(document.productId)
-                          : editor.scope.includeGeneral),
-                    )
-                    .map((document) => {
-                      const selected = editor.scope.documentIds.includes(
-                        document.id,
-                      );
-                      const inScope =
-                        document.productId !== null
-                          ? editor.scope.productIds.includes(document.productId)
-                          : editor.scope.includeGeneral;
-                      const unavailable =
-                        !inScope ||
-                        document.archived ||
-                        document.deleted ||
-                        document.status !== "confirmed" ||
-                        document.visibility !== "public";
-                      return (
-                        <label
-                          key={document.id}
-                          className="flex items-start gap-2 text-sm"
-                        >
-                          <Checkbox
-                            checked={selected}
-                            disabled={unavailable && !selected}
-                            onChange={(event) =>
-                              changeScope({
-                                scope: {
-                                  ...editor.scope,
-                                  documentIds: event.target.checked
-                                    ? [...editor.scope.documentIds, document.id]
-                                    : editor.scope.documentIds.filter(
-                                        (id) => id !== document.id,
-                                      ),
-                                },
-                              })
-                            }
-                          />
-                          <span className="min-w-0 break-words">
-                            {document.title} · v{document.version}
-                            {unavailable && "（当前不能用于取材）"}
-                          </span>
-                        </label>
-                      );
-                    })}
+                  {visibleDocuments.map((document) => {
+                    const selected = editor.scope.documentIds.includes(
+                      document.id,
+                    );
+                    const inScope =
+                      document.productId !== null
+                        ? editor.scope.productIds.includes(document.productId)
+                        : editor.scope.includeGeneral;
+                    const unavailable =
+                      !inScope ||
+                      document.archived ||
+                      document.deleted ||
+                      document.status !== "confirmed" ||
+                      document.visibility !== "public";
+                    return (
+                      <label
+                        key={document.id}
+                        className="flex items-start gap-2 text-sm"
+                      >
+                        <Checkbox
+                          checked={selected}
+                          disabled={unavailable && !selected}
+                          onChange={(event) =>
+                            changeScope({
+                              scope: {
+                                ...editor.scope,
+                                documentIds: event.target.checked
+                                  ? [...editor.scope.documentIds, document.id]
+                                  : editor.scope.documentIds.filter(
+                                      (id) => id !== document.id,
+                                    ),
+                              },
+                            })
+                          }
+                        />
+                        <span className="min-w-0 break-words">
+                          {document.title} · v{document.version}
+                          {unavailable && "（当前不能用于取材）"}
+                        </span>
+                      </label>
+                    );
+                  })}
                   {missingDocuments.map((id) => (
                     <label key={id} className="flex items-center gap-2 text-sm">
                       <Checkbox
@@ -603,11 +604,12 @@ export function AnswerWorkspace({
                       资料 #{id}（已不可用，请移除）
                     </label>
                   ))}
-                  {documents.length === 0 && (
-                    <p className="text-sm text-muted-foreground">
-                      还没有知识资料，可以先引用产品字段。
-                    </p>
-                  )}
+                  {visibleDocuments.length === 0 &&
+                    missingDocuments.length === 0 && (
+                      <p className="text-sm text-muted-foreground">
+                        所选范围没有知识资料，可以先引用产品字段。
+                      </p>
+                    )}
                 </div>
               </fieldset>
               <Field
