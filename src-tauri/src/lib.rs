@@ -1,6 +1,7 @@
 mod ai;
 mod catalog;
 mod quote_pdf;
+mod search;
 mod storage;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
@@ -458,14 +459,14 @@ async fn check_knowledge_reference(
     .await
 }
 
-async fn ai_blocking<T: Send + 'static>(
+async fn settings_blocking<T: Send + 'static>(
     app: &tauri::AppHandle,
     operation: impl FnOnce(std::path::PathBuf) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     let data_dir = app_data_dir(app)?;
     tauri::async_runtime::spawn_blocking(move || operation(data_dir))
         .await
-        .map_err(|_| "AI 设置任务未完成，请重试。".to_string())?
+        .map_err(|_| "服务设置任务未完成，请重试。".to_string())?
 }
 
 #[tauri::command]
@@ -474,7 +475,7 @@ async fn ai_status(
     runtime: tauri::State<'_, ai::AiRuntime>,
 ) -> Result<ai::AiStatus, String> {
     let running = runtime.is_running();
-    ai_blocking(&app, move |dir| {
+    settings_blocking(&app, move |dir| {
         Ok(ai::status(&dir, &ai::KeyringStore, running))
     })
     .await
@@ -486,7 +487,7 @@ async fn save_ai_settings(
     runtime: tauri::State<'_, ai::AiRuntime>,
     input: ai::AiSettings,
 ) -> Result<ai::AiSettings, String> {
-    let saved = ai_blocking(&app, move |dir| ai::save_settings(&dir, input)).await?;
+    let saved = settings_blocking(&app, move |dir| ai::save_settings(&dir, input)).await?;
     if !saved.enabled {
         runtime.cancel();
     }
@@ -499,7 +500,7 @@ async fn set_ai_credential(
     provider: ai::Provider,
     key: String,
 ) -> Result<(), String> {
-    ai_blocking(&app, move |_| {
+    settings_blocking(&app, move |_| {
         ai::set_credential(&ai::KeyringStore, provider, &key)
     })
     .await
@@ -507,7 +508,7 @@ async fn set_ai_credential(
 
 #[tauri::command]
 async fn clear_ai_credential(app: tauri::AppHandle, provider: ai::Provider) -> Result<(), String> {
-    ai_blocking(&app, move |_| {
+    settings_blocking(&app, move |_| {
         ai::clear_credential(&ai::KeyringStore, provider)
     })
     .await
@@ -518,13 +519,83 @@ async fn test_ai_connection(
     app: tauri::AppHandle,
     runtime: tauri::State<'_, ai::AiRuntime>,
 ) -> Result<ai::ConnectionReport, String> {
-    let plan = ai_blocking(&app, |dir| ai::plan_test(&dir, &ai::KeyringStore));
+    let plan = settings_blocking(&app, |dir| ai::plan_test(&dir, &ai::KeyringStore));
     ai::run_test(&runtime, plan).await
 }
 
 #[tauri::command]
 fn cancel_ai_test(runtime: tauri::State<'_, ai::AiRuntime>) -> bool {
     runtime.cancel()
+}
+
+#[tauri::command]
+async fn search_status(app: tauri::AppHandle) -> Result<search::SearchStatus, String> {
+    let handle = app.clone();
+    settings_blocking(&app, move |dir| {
+        let running = handle.state::<search::SearchRuntime>().is_running();
+        Ok(search::status(&dir, &ai::KeyringStore, running))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_search_settings(
+    app: tauri::AppHandle,
+    input: search::SearchSettings,
+) -> Result<search::SearchSettings, String> {
+    let handle = app.clone();
+    settings_blocking(&app, move |dir| {
+        handle
+            .state::<search::SearchRuntime>()
+            .update(|| search::save_settings(&dir, input))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_search_credential(app: tauri::AppHandle, key: String) -> Result<(), String> {
+    let handle = app.clone();
+    settings_blocking(&app, move |_| {
+        handle
+            .state::<search::SearchRuntime>()
+            .update(|| search::set_credential(&ai::KeyringStore, &key))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn clear_search_credential(app: tauri::AppHandle) -> Result<(), String> {
+    let handle = app.clone();
+    settings_blocking(&app, move |_| {
+        handle
+            .state::<search::SearchRuntime>()
+            .update(|| search::clear_credential(&ai::KeyringStore))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn test_search_connection(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, search::SearchRuntime>,
+) -> Result<search::SearchReport, String> {
+    let handle = app.clone();
+    let prepared = settings_blocking(&app, move |dir| {
+        handle
+            .state::<search::SearchRuntime>()
+            .prepare(&dir, &ai::KeyringStore)
+    })
+    .await?;
+    search::run_test(&runtime, prepared).await
+}
+
+#[tauri::command]
+async fn cancel_search_test(app: tauri::AppHandle) -> Result<bool, String> {
+    let handle = app.clone();
+    settings_blocking(&app, move |_| {
+        handle.state::<search::SearchRuntime>().cancel()
+    })
+    .await
 }
 
 pub fn run() {
@@ -535,6 +606,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(ai::AiRuntime::default())
+        .manage(search::SearchRuntime::default())
         .invoke_handler(tauri::generate_handler![
             workspace_status,
             import_database,
@@ -580,6 +652,12 @@ pub fn run() {
             clear_ai_credential,
             test_ai_connection,
             cancel_ai_test,
+            search_status,
+            save_search_settings,
+            set_search_credential,
+            clear_search_credential,
+            test_search_connection,
+            cancel_search_test,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TradeQuill");
