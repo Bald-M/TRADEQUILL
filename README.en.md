@@ -44,6 +44,8 @@ Data management provides full backup creation, verification, and whole-workspace
 
 Suppliers, structured quotations/PDF, orders, cost/profit calculations and period reports share the product catalog. See [commerce workflow](docs/commerce-workflow.md).
 
+Later-version settings provide optional Anthropic or OpenAI-compatible model configuration and a separately enabled Brave Search API connection test. Both are off by default; credentials stay in the OS credential store. Search testing sends a fixed public query and displays actual source summaries without fetching result pages. Lead discovery, competitor analysis and knowledge Q&A are not implemented. See [AI and search settings](docs/ai-settings.md) (Chinese) for data flows and limits.
+
 ## Development environment
 
 - Node.js 22.12+ (Node.js 22 LTS recommended) and pnpm 11.19.0.

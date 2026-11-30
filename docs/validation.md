@@ -453,6 +453,41 @@ Windows 原生界面、文件对话框和运行流程未在 Windows 实机执行
 
 浅色/深色、900 × 600 最小窗口、纯键盘操作与进行中/成功/失败/拒绝状态，也须随界面和安装包逐项补充实际证据。签名、公证和正式发布不在本票平台验收范围内。
 
+## 公开搜索配置与连接测试（Issue #18，第二个增量）
+
+环境：2026-11-30，macOS Apple Silicon。基点 `c6194b8`，运行代码 `2f919d1`，测试证据修正 `671c40b`。本轮只补独立 Brave Search API 配置、凭据和固定公开查询连接测试；用户已确认首个数据源为 Brave。#18、#17 的完整验收保持未完成。
+
+### 自动验证
+
+- `pnpm install --frozen-lockfile`、`pnpm build`（含类型检查）、`pnpm format:check`、`cargo fmt --manifest-path src-tauri/Cargo.toml --check` 通过。构建有已有体积级别的 chunk 警告（约 540 kB），未改变拆包或门禁。
+- `pnpm exec vitest run --maxWorkers=2 --testTimeout=30000`：最终全量前端测试 18 文件、143 项通过，含搜索专项 10 项；成功禁用用例明确确认 mock 保存返回值及无错误状态。
+- `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings` 通过（本机隔离构建缓存、`CARGO_BUILD_JOBS=2`）。
+- Rust 搜索专项 7 项通过：默认关闭/缺凭据不准备请求、非敏感设置持久化和损坏拒绝、独立凭据校验/清除、固定 GET 查询及实际来源解析、恶意指令只作文本、不合规来源省略、不伪造空结果、错误不回显 Key、重定向拒绝、256 KiB 上限、禁用/清除凭据取消已准备请求、在途取消后立即重试不被旧请求清除，以及写入失败保留原测试。
+- 回环 HTTP 仅用于测试请求/响应边界，不代表真实 Brave 数据源或模型效果验收。首轮前端专项有一项在多任务高负载机器触发默认 5 秒超时；之后使用 `--maxWorkers=2 --testTimeout=30000` 的本机执行参数，不修改项目或 CI 的默认门禁。
+
+### 原生桌面验收
+
+使用独立应用标识 `com.tradequill.searchtest`、900 × 600 窗口的 macOS arm64 调试 `.app`。`CARGO_TARGET_DIR=<隔离构建缓存> CARGO_BUILD_JOBS=2 pnpm tauri build --debug --bundles app --config <临时验收配置>` 构建并运行；这不代表正式安装、签名、公证或 release 构建验收。
+
+- 浅/深主题中搜索卡片、固定远端地址、公开查询、容量/时长/费用说明可达，没有横向裁切；未保存凭据时测试按钮禁用。未发送外部搜索请求。
+- 点击启用、Tab/Enter 保存后徽标来自真实 IPC 保存结果；空格切换复选框、Tab 聚焦保存按钮，焦点环清晰；Enter 保存关闭后实际配置仅为 `{"enabled":false}`。
+- 关闭搜索后客户页空状态和筛选正常；没有用空库导航代替真实客户/报价/跟进业务操作验收。
+- 在独立 QA 目录把搜索设置文件改为损坏 JSON，重新进入设置显示默认关闭和修复提示；「保存搜索设置」恢复正常。退出重启后主题及关闭状态保留，无错误提示。QA 数据库 `integrity_check=ok`，schema 仍为 4。
+- [浅色关闭](assets/validation/issue18-search/light-disabled-min.png)、[浅色查询与上限](assets/validation/issue18-search/light-query-min.png)、[深色启用](assets/validation/issue18-search/dark-enabled-min.png)、[深色键盘焦点](assets/validation/issue18-search/dark-keyboard-min.png)、[真实损坏设置提示](assets/validation/issue18-search/dark-settings-error-min.png)。截图仅隔离环境，无业务资料、密钥或个人路径。
+- 在途加载/取消、服务端失败/空结果和安全文本渲染由上述回环与前端自动测试验证；没有在真实 Brave 服务或原生 UI 里伪造来源响应。
+
+### 本地审查
+
+Standards 和 Spec 两项独立审查通过（`671c40b`）。已修复迟到状态刷新恢复旧开关、刷新丢失开关草稿、写入/刷新双重失败丢失取消入口，以及同步取消命令等待钥匙串锁的问题。新增延迟响应和双重失败回归；测试明确断言保存成功且无错误提示。
+
+### 未完成
+
+尚未使用真实 Brave Key、Anthropic 或 OpenAI 兼容模型进行实测；未开通账号、采购搜索套餐或发送业务资料。Windows 原生界面、凭据管理器、安装包运行及 macOS Intel 实机未验证。未实现网页正文读取，未来需单独完成 DNS/IP、回环/内网/元数据地址和重定向等读取约束。线索智搜/评估、知识问答与竞品分析仍未实现。
+
+### 合入 main #88 后的集成验证
+
+集成知识资料内容复用（schema 5）时，冲突仅为本文件尾部的两份验收记录，均已保留；搜索实现没有改动。再次通过格式、类型检查、Rust 格式、Clippy 和 Rust 全量测试（79 passed、1 项既有钥匙串实测 ignored）。前端代码未改变，143 项前端结果仍对应此前已审查代码；最终远端检查按集成后的 PR head 核对。上面的 schema 4 桌面记录仍是历史实测，不作为 schema 5 的桌面验收。
+
 ## 知识资料内容复用验收（Issue #36）
 
 日期：2026-11-30；macOS Apple Silicon arm64，Node.js 22.22.2、pnpm 11.19.0、Rust 1.98.0。运行代码为 `bde4f9b`，基点 `c6194b8`；本节后续提交仅补充验收记录。存储与迁移方案见 [知识资料内容复用](knowledge-content-storage.md)。
@@ -483,3 +518,46 @@ Windows 原生界面、文件对话框和运行流程未在 Windows 实机执行
 ### 平台范围
 
 Windows/macOS Intel 实机流程、安装包安装、签名及公证未执行；无额外发布或部署。schema 5 不支持原地降级；升级前退出应用并备份完整应用数据目录，回退时恢复升级前备份，不能改小 `user_version`。
+
+## 2026-11-30：#38 PDF 子进程与桌面验证
+
+基线 `c6194b8`，受测运行代码 `13b75bf`；macOS 15.2、Apple Silicon arm64。使用独立应用标识 `com.tradequill.issue38.validation`、900 × 600 调试应用与合成 PDF/旧业务记录，未读取正式业务目录。首次验收时 main 为 schema 4；当时从冻结的 schema 2 业务表加 `catalog_schema3.sql` 组成 schema 3 旧库，以此验证升级保留数据。
+
+### 首次自动回归（`356741b`）
+
+- `pnpm install --frozen-lockfile --offline`、`pnpm build`（含类型检查）、`pnpm format:check` 通过；`pnpm exec vitest run --maxWorkers=2 --testTimeout=30000`：17 文件、133 passed。本机使用有限并发，仓库与 CI 的默认参数未修改。
+- `cargo fmt --manifest-path src-tauri/Cargo.toml --check` 通过；`cargo test --manifest-path src-tauri/Cargo.toml --locked`：68 passed、1 ignored（既有系统钥匙串测试），另有 `pdf_process` 原生集成测试通过。`cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` 通过；心跳循环改用有界范围后，相关进程集成测试再次通过。
+- 可单独复现生产链：`cargo test --manifest-path src-tauri/Cargo.toml --locked --test pdf_process`。测试通过 Cargo 提供的真实应用可执行文件启动 `--tradequill-extract-pdf`，以 stdin 输入合成三页 PDF，并经生产进程管理代码读取 stdout JSON。第 1 页为 `Synthetic steel`，第 2 页只有图片且文字为空，第 3 页为 `MOQ 100 pieces`；页面位置不因空白文字页移动。扫描件、损坏 PDF 和超过 5 MiB 的输入返回对应错误。
+- 原生测试可执行文件同时充当故障子进程，覆盖异常退出、非 JSON、输出超过 4 MB、成功 JSON 却无页面，以及不读 stdin／读完输入但不结束 stdout。前者使用真实 10 秒上限，后者注入 2 秒上限加速测试；生产仍为 10 秒。超时后心跳停止，读写线程结束，每次失败后均能重新提取真实 PDF；整个测试有 45 秒看门狗，避免清理回归无限阻塞 CI。
+- 空页面响应在修正前稳定失败（`unwrap_err()` 收到 `Ok([])`），增加最小校验后通过。未增加生产故障开关、外部脚本依赖或前端进程配置入口。
+- 持久化回归在同一解析失败边界注入各类错误，核对资料、版本、页面和预览表数量不变，已有内容与版本不变；确认版本冲突不消费有效预览、不产生部分记录，重试成功后保留两版且重启仍可读取。现有 schema 2/3 升级、迁移回滚、重复启动和高版本拒绝测试继续通过。
+
+### 首次 macOS 实际桌面验收（schema 4）
+
+- `pnpm tauri build --debug --bundles app --config <隔离验收配置>` 生成并实际运行独立调试 `.app`。配置只覆盖应用名称、标识、900 × 600 窗口及跳过已单独完成的前端构建；这不是安装包、正式签名或公证验收。
+- 从 schema 3 启动后变为 schema 4；客户页保留 `Legacy Buyer`、原询盘、USD 1234.56 旧报价和样品数量。知识库仍能打开 `Legacy schema 3 material` 的原文和 v1。升级前后及重启后只读逐行比对冻结的客户、询盘、旧报价、样品、样品进度、跟进和提醒记录，全部相同。
+- 通过真实系统文件选择器选择 `text.pdf`，显示三页预览，第 2 页只有图片、提取文字为空，第 3 页为 `MOQ 100 pieces`。未确认时尝试保存被阻止，标题、来源和预览保留；此时数据库只有原有 1 份资料/1 个版本和 1 条待确认预览。用空格操作确认框，再以 Tab/Enter 保存，才新增 `Issue38 PDF` v1（草稿、仅内部）。
+- 本地搜索 `MOQ` 命中 v1 第 3 页；点击结果后焦点定位第 3 页，滚动后可见对应原文。900 × 600 下浅色/深色的页码、空文字页、文本及来源布局可读，无页面横向溢出。
+- 对已保存 PDF 分别选择损坏文件和图片扫描件进行替换，显示损坏原因/不提供 OCR 的提示，保留标题、来源和现行文件。两次失败后只读检查为 2 份资料、2 个版本、4 页、0 个待确认预览；PDF 原件字节、SHA-256 和 v1 均未改变。
+- 失败后同一表单重新选择 `replacement.pdf`，成功预览第 3 页 `MOQ 200 pieces`，再次显式确认后保存 v2。完全退出并重新启动 `.app`，深色主题、旧产品、旧资料和 PDF 两个版本都保留；检索 `MOQ` 只命中现行 v2 第 3 页。
+- 最终只读检查 `integrity_check=ok`、schema 4；2 份资料、3 个版本、7 页、0 个待确认预览。两个 PDF 版本各自的原件字节与 SHA-256 均匹配合成样本，旧业务逐行比较仍一致。验收应用已退出。
+
+截图仅包含合成资料，1800 × 1200 Retina 像素对应 900 × 600 逻辑窗口：[浅色三页原文](validation/issue38/pdf-pages-light.png)、[深色三页原文](validation/issue38/pdf-pages-dark.png)、[损坏替换失败](validation/issue38/pdf-replacement-failure-dark.png)、[重启后 v2 原文](validation/issue38/pdf-restart-dark.png)。
+
+### schema 5 主分支整合复验
+
+首次候选 `356741b` 的双平台 CI 通过后，main 合入 `65e38a1`（#88，共享资料内容、schema 5）。本次保留该存储实现和完整回归，将失败原子性断言扩展到 `knowledge_contents` / `knowledge_content_pages`，同时检查没有孤立内容。受测运行代码为 `eb15507`；下述原生应用由相同运行源码构建，后续仅补充本节记录和截图。
+
+- macOS 15.2 arm64：Rust 单元测试 73 passed、1 ignored，`pdf_process` 原生进程测试通过。首次并行原生构建使 doc-test 依赖产物失效；停止共享产物目录的并行编译后，统一 Tauri CLI 的 `MACOSX_DEPLOYMENT_TARGET=10.13`，串行 `cargo test --manifest-path src-tauri/Cargo.toml --locked --doc`（0 项）、Clippy 全目标 `-D warnings`、Rust 格式及 `pnpm format:check` 全部通过。未用忽略测试或修改检查配置处理该环境问题。
+- 以独立标识 `com.tradequill.issue38.schema5` 构建并实际运行 900 × 600 调试 `.app`，仅使用新建合成库。首次启动从冻结 schema 3 直接迁移至 5；旧客户/询盘/报价/样品等全部业务记录逐行相同，旧产品与 `Legacy schema 3 material` v1 正文仍能在界面打开。
+- 通过真实文件选择器导入三页 `text.pdf`：第 2 页仅有图片，第 3 页为 `MOQ 100 pieces`。未确认时保存被阻止；显式确认后使用 Tab/Enter 保存 v1，本地检索命中第 3 页。
+- 损坏和扫描 PDF 替换均显示对应错误并保留输入及现行文件。损坏替换后只读核对资料/版本/内容/内容页/预览数量为 `2/2/2/4/0`，原件字节、SHA-256 与现行 v1 不变。随后在同一表单重选有效 `replacement.pdf`，确认后保存 v2（第 3 页为 `MOQ 200 pieces`）。
+- 切换深色主题，完全退出并重启，旧业务、两版 PDF、深色主题均保留；检索只命中现行 v2 第 3 页。最终 schema 5、`integrity_check=ok`、`foreign_key_check` 无结果；资料/版本/内容/内容页/预览为 `2/3/3/7/0`。两个 PDF 版本的原件字节和 SHA-256 均匹配样本，旧业务仍逐行相同，验收进程已退出。
+
+当前 schema 5 的合成数据截图：[扫描件替换失败（浅色）](validation/issue38/schema5-failure-light.png)、[重启后现行 v2（深色）](validation/issue38/schema5-restart-dark.png)。上面的四张 schema 4 截图仅表示首次候选；最终双平台自动检查以 PR #90 最新 head 的 Checks 为准，不能替代 Windows 实机验收。
+
+最终提交另整合 main `a5bc8cd` 的独立搜索设置；冲突仅为更新日志新增条目，双方内容均保留。PDF、产品知识库和 SQLite 存储运行源码与 `eb15507` 相同，worker 仍在 Tauri 初始化之前返回，上述桌面证据适用于本票 PDF 范围；搜索配置新增界面沿用上游验收，最终完整前后端检查以 PR 最新 head 的 CI 为准。
+
+### 验证边界
+
+历史 PDF/知识库截图见上文 Issue #11/#23；不能替代本节当前版本的实际结果。Windows x64 原生编译与自动测试以本 PR 最新 SHA 的 CI 为准；Windows 实机 WebView、macOS Intel 实机、安装包安装、正式签名和公证未执行，均保持未验证。未执行额外部署。
