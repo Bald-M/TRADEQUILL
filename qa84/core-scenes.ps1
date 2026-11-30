@@ -126,6 +126,7 @@ function Core-Restore([string]$Path, [string]$Label, [int]$SourceSchema = 5) {
     $tree = Core-PrepareRestore $Path $Label
     if ($SourceSchema -lt 5 -and -not (Core-Text $tree).Contains('将升级到 schema 5')) { throw 'Legacy migration target is not shown' }
     $before = Core-Residue "$Label-before-confirm"
+    $preReplacement = Core-Python 'fingerprint' $script:qaDataDir "$Label-before-safety-fingerprint" @('--projection')
     Core-InvokeButton '替换为此备份' "$Label-confirm"
     Core-WaitText '备份恢复成功' "$Label-result-tree" | Out-Null
     Core-WaitText '工作空间已重新连接' "$Label-reconnected-tree" | Out-Null
@@ -136,6 +137,7 @@ function Core-Restore([string]$Path, [string]$Label, [int]$SourceSchema = 5) {
     $safetyPath = Join-Path (Join-Path $script:qaDataDir 'safety-backups') $newSafety[0].name
     $safety = Core-Python 'archive' $safetyPath "$Label-safety-archive"
     if (-not $safety.fingerprint.healthy) { throw 'Safety archive DB integrity failed' }
+    Core-JsonEqual $preReplacement $safety.fingerprint 'Every safety archive must equal the complete pre-replacement data, excluding pending previews'
     Capture "$Label-result" $script:qaMainHwnd
     return $safety
 }
