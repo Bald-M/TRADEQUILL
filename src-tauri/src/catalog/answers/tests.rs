@@ -97,6 +97,24 @@ fn input(source: &Source, scope: Scope) -> SaveInput {
 }
 
 #[test]
+fn single_chinese_keywords_match_actual_fields_without_joining_separated_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = product(dir.path(), "WIDTH-001", "50");
+    let conn = open_catalog(dir.path().to_path_buf()).unwrap();
+    conn.execute(
+        "UPDATE products SET parameters_json=?1 WHERE id=?2",
+        params![r#"[{"name":"宽","value":"10 cm"}]"#, id],
+    )
+    .unwrap();
+    for question in ["宽", "宽 MOQ", "宽 高"] {
+        assert!(source(dir.path(), scope(id), question)
+            .iter()
+            .any(|source| source.text == "宽：10 cm"));
+    }
+    assert!(source(dir.path(), scope(id), "重").is_empty());
+}
+
+#[test]
 fn retrieval_is_scoped_and_keeps_unknowns_conflicts_and_instructions_as_data() {
     let dir = tempfile::tempdir().unwrap();
     let a = product(dir.path(), "A100", "50");

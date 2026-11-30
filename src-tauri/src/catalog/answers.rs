@@ -347,19 +347,21 @@ fn terms(question: &str) -> Vec<String> {
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let chinese: Vec<char> = lower
-        .chars()
-        .filter(|ch| ('\u{4e00}'..='\u{9fff}').contains(ch))
-        .collect();
     let mut terms: BTreeSet<String> = words.collect();
-    for pair in chinese.windows(2) {
-        let term: String = pair.iter().collect();
-        if ![
-            "多少", "什么", "如何", "请问", "是否", "可以", "产品", "资料", "这个",
-        ]
-        .contains(&term.as_str())
-        {
-            terms.insert(term);
+    for word in lower.split(|ch| !('\u{4e00}'..='\u{9fff}').contains(&ch)) {
+        let chinese: Vec<char> = word.chars().collect();
+        if chinese.len() == 1 {
+            terms.insert(word.to_string());
+        }
+        for pair in chinese.windows(2) {
+            let term: String = pair.iter().collect();
+            if ![
+                "多少", "什么", "如何", "请问", "是否", "可以", "产品", "资料", "这个",
+            ]
+            .contains(&term.as_str())
+            {
+                terms.insert(term);
+            }
         }
     }
     terms.into_iter().take(64).collect()
