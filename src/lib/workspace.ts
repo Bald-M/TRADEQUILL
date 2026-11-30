@@ -3,9 +3,11 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 export interface WorkspaceStatus {
   databasePath: string;
   attachmentsPath: string;
+  safetyBackupsPath: string;
   schemaVersion: number;
-  /** True when startup rolled back a database load that was interrupted. */
+  /** True when startup rolled back an interrupted database import or restore. */
   interruptedRestore: boolean;
+  hasRestorePrevious: boolean;
 }
 
 export async function getWorkspaceStatus(): Promise<WorkspaceStatus> {
