@@ -1,0 +1,62 @@
+{
+  "origin": "Synthetic test archives copied byte-for-byte from task fixtures; modified-database derived by changing one DB byte without changing expected hash. These are NOT GUI exports or cross-platform origin evidence.",
+  "legacySchemaSource": "Frozen schema_v2.sql/catalog_schema3.sql and synthetic complete schema4 fixture from repository tests.",
+  "files": {
+    "foreign-database.tqbackup": {
+      "bytes": 861,
+      "sha256": "30aba6ce24b0d06fbc576e9c001fe853cf5358d0ae44e5ce6e3f4917c96602a1"
+    },
+    "foreign-product.tqbackup": {
+      "bytes": 4549,
+      "sha256": "78ed9dc79a4374b2420b1c6665a75f145f0cb33df1d9d1e7c48ee07ed94a0b5f"
+    },
+    "full-schema4.tqbackup": {
+      "bytes": 7473,
+      "sha256": "6781a450084bd362e4d4fabdc9ed50e6aa2b73103aa0d7f6efb162166f69ac5b"
+    },
+    "future-schema.tqbackup": {
+      "bytes": 4549,
+      "sha256": "5b5a38d2f04f357af0e6e2830e9919173d55298480f57748cb62b80b9db2e183"
+    },
+    "legacy-2.tqbackup": {
+      "bytes": 3734,
+      "sha256": "54690dc9e5a29429555e084d2ae3a026d7c3365ba5a87581bb24354f71d8740f"
+    },
+    "legacy-3.tqbackup": {
+      "bytes": 4547,
+      "sha256": "20f99558acece19799e875d24dc8b83f25f5c4b088542b6f90c047177c0f42ac"
+    },
+    "modified-database.tqbackup": {
+      "bytes": 4547,
+      "sha256": "304a82dba4f65dcedd471803666003c539bfa1400082d429b384410ed8abe4fd"
+    },
+    "ordinary.tqbackup": {
+      "bytes": 136,
+      "sha256": "c8fc88f2136d0207004633555a650e4e2a6a0a7c3c0bc38615bf413266ba1e81"
+    },
+    "raw-sqlite.tqbackup": {
+      "bytes": 8192,
+      "sha256": "1766f5559b8a62e32b2ca85963d7dcebd1c446350604299d6aeab8fd30c33f9a"
+    },
+    "schema-mismatch.tqbackup": {
+      "bytes": 4547,
+      "sha256": "a533c3688923e06bbb9db494e7ba8b436dde90be50dec01ef8fecfa8f2c0a7d8"
+    },
+    "traversal.tqbackup": {
+      "bytes": 4730,
+      "sha256": "0b3f07486e34507372643d847ee9f44b3913df3dc01bb2a0e4bfd0e38e3b06d4"
+    },
+    "truncated.tqbackup": {
+      "bytes": 2273,
+      "sha256": "aaebea500182d4c180af40bfa6f21b63e503d952001692e464dac0b7a9649f07"
+    },
+    "unlisted.tqbackup": {
+      "bytes": 4696,
+      "sha256": "ad02aa5c6c66cd5b6424ff973c284b19c72688de11a24d699da64499f0df9fc1"
+    },
+    "wrong-hash.tqbackup": {
+      "bytes": 4509,
+      "sha256": "fa918ae1942de7609224155e8ec370136c0415c46f9ae060b56f1f2e7f6db3a3"
+    }
+  }
+}

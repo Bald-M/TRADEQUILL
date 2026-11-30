@@ -236,6 +236,11 @@ public static class Qa84Window {
     Cancel-NativePanel '创建备份' 'save-backup'
     Cancel-NativePanel '校验备份文件' 'open-backup'
     Capture 'after-native-panel-cancellations' $mainHwnd
+    if ($config.suite -eq 'core') {
+        . (Join-Path $PSScriptRoot 'core-scenes.ps1')
+        $ledger.scope = 'Installed Windows core section 8 scenes; each requires screenshot review; advanced scenes separate'
+        Invoke-CoreScenes $data $exe.FullName $mainHwnd
+    }
     $ledger.result = 'SMOKE_OBSERVED_PENDING_SCREENSHOT_REVIEW'
 } catch {
     $ledger.error = $_.Exception.Message
