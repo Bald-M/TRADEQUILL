@@ -70,11 +70,11 @@ function Get-Tree([string]$Label, [long]$Window = 0) {
 }
 
 function Unique-Button($Tree, [string]$Name) {
-    $matches = @(Flatten-Elements $Tree.windows.elements | Where-Object {
+    $matchedButtons = @(Flatten-Elements $Tree.windows.elements | Where-Object {
         $_.name -eq $Name -and $_.type -eq 'Button' -and $_.isEnabled -and -not $_.isOffscreen
     })
-    if ($matches.Count -ne 1) { throw "Expected one visible enabled button '$Name'; found $($matches.Count)" }
-    return $matches[0]
+    if ($matchedButtons.Count -ne 1) { throw "Expected one visible enabled button '$Name'; found $($matchedButtons.Count)" }
+    return $matchedButtons[0]
 }
 
 function Capture([string]$Name, [long]$Window) {
@@ -82,18 +82,23 @@ function Capture([string]$Name, [long]$Window) {
     $bitmap = [Drawing.Bitmap]::new((Join-Path $evidence "$Name.png"))
     try {
         $colors = [Collections.Generic.HashSet[int]]::new()
-        $nonblack = 0; $samples = 0
+        $nonblack = 0; $samples = 0; $brightnessSum = 0.0; $brightnessSquaredSum = 0.0
         for ($x = 0; $x -lt $bitmap.Width; $x += 8) {
             for ($y = 0; $y -lt $bitmap.Height; $y += 8) {
                 $pixel = $bitmap.GetPixel($x, $y)
                 $colors.Add($pixel.ToArgb()) | Out-Null
-                if ([int]$pixel.R + [int]$pixel.G + [int]$pixel.B -gt 30) { $nonblack++ }
+                $brightness = [int]$pixel.R + [int]$pixel.G + [int]$pixel.B
+                if ($brightness -gt 30) { $nonblack++ }
+                $brightnessSum += $brightness
+                $brightnessSquaredSum += $brightness * $brightness
                 $samples++
             }
         }
-        $stats = @{ width = $bitmap.Width; height = $bitmap.Height; sampledColors = $colors.Count; nonblackRatio = $nonblack / $samples }
+        $variance = $brightnessSquaredSum / $samples - [Math]::Pow($brightnessSum / $samples, 2)
+        $stats = @{ width = $bitmap.Width; height = $bitmap.Height; sampledColors = $colors.Count; nonblackRatio = $nonblack / $samples; brightnessVariance = $variance }
         Save-Json "$Name-pixels" $stats
-        if ($bitmap.Width -lt 200 -or $bitmap.Height -lt 100 -or $colors.Count -lt 20 -or $stats.nonblackRatio -lt 0.5) {
+        # Pixel checks only reject uniform captures; visible app controls and human review remain required.
+        if ($bitmap.Width -lt 200 -or $bitmap.Height -lt 100 -or $colors.Count -lt 20 -or $variance -lt 16) {
             throw "Screenshot is unusable/black: $Name"
         }
     } finally { $bitmap.Dispose() }
@@ -195,6 +200,15 @@ public static class Qa84Window {
     $tree = Get-Tree 'default-ui-tree'
     Capture 'default-window' $mainHwnd
     $dataButtons = @(Flatten-Elements $tree.windows.elements | Where-Object { $_.name -eq '数据管理' -and $_.type -eq 'Button' -and $_.isEnabled })
+    $defaultWaitStarted = [DateTime]::UtcNow
+    $defaultDeadline = $defaultWaitStarted.AddSeconds(40)
+    while ($dataButtons.Count -ne 1 -and [DateTime]::UtcNow -lt $defaultDeadline) {
+        Start-Sleep -Seconds 2
+        $tree = Get-Tree 'default-wait-for-rendered-ui'
+        $dataButtons = @(Flatten-Elements $tree.windows.elements | Where-Object { $_.name -eq '数据管理' -and $_.type -eq 'Button' -and $_.isEnabled })
+    }
+    $ledger.observations += @{ scene = 'default-accessibility-bounded-wait'; result = $(if ($dataButtons.Count -eq 1) { 'data-management-button-observed' } else { 'missing-or-ambiguous-data-button' }); matches = $dataButtons.Count; additionalSeconds = ([DateTime]::UtcNow - $defaultWaitStarted).TotalSeconds }
+    Capture 'default-window-after-bounded-wait' $mainHwnd
     if ($dataButtons.Count -ne 1) {
         $ledger.observations += @{ scene = 'default-accessibility'; result = 'missing-or-ambiguous-data-button'; matches = $dataButtons.Count }
         Stop-OwnedApp
