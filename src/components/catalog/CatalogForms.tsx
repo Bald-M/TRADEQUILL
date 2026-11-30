@@ -332,6 +332,14 @@ export function ProductForm({
                 <Input
                   id={`${prefix}-parameter-${index}-name`}
                   value={parameter.name}
+                  aria-invalid={Boolean(
+                    errors.parameters && !parameter.name.trim(),
+                  )}
+                  aria-describedby={
+                    errors.parameters && !parameter.name.trim()
+                      ? `${prefix}-parameters-error`
+                      : undefined
+                  }
                   onChange={(event) =>
                     set(
                       "parameters",
@@ -351,6 +359,14 @@ export function ProductForm({
                 <Input
                   id={`${prefix}-parameter-${index}-value`}
                   value={parameter.value}
+                  aria-invalid={Boolean(
+                    errors.parameters && !parameter.value.trim(),
+                  )}
+                  aria-describedby={
+                    errors.parameters && !parameter.value.trim()
+                      ? `${prefix}-parameters-error`
+                      : undefined
+                  }
                   onChange={(event) =>
                     set(
                       "parameters",
@@ -380,7 +396,12 @@ export function ProductForm({
             </div>
           ))}
           {errors.parameters && (
-            <p className="text-sm text-destructive">{errors.parameters}</p>
+            <p
+              id={`${prefix}-parameters-error`}
+              className="text-sm text-destructive"
+            >
+              {errors.parameters}
+            </p>
           )}
           <Button
             type="button"
