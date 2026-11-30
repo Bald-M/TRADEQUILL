@@ -719,7 +719,7 @@ export function CustomerWorkspace({
                               />
                               <span className="min-w-0">
                                 <span className="flex flex-wrap items-center gap-2">
-                                  <span className="break-words font-medium [overflow-wrap:anywhere]">
+                                  <span className="min-w-0 font-medium [overflow-wrap:anywhere]">
                                     {sample.product}
                                   </span>
                                   <Badge variant="secondary">
@@ -776,7 +776,7 @@ export function CustomerWorkspace({
                                   <span className="w-24 shrink-0 text-muted-foreground">
                                     {progress.occurredOn}
                                   </span>
-                                  <span>
+                                  <span className="min-w-0 [overflow-wrap:anywhere]">
                                     <strong className="font-medium">
                                       {sampleStageLabel(progress.stage)}
                                     </strong>
