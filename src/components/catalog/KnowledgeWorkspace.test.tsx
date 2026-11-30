@@ -6,7 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   deleteKnowledge,
   getKnowledgeDocument,
+  saveKnowledge,
   searchKnowledge,
+  setKnowledgeArchived,
   type KnowledgeDetail,
   type KnowledgeSnippet,
   type ProductRecord,
@@ -21,6 +23,7 @@ vi.mock("@/lib/catalog", async (importOriginal) => {
     getKnowledgeDocument: vi.fn(),
     setKnowledgeArchived: vi.fn(),
     deleteKnowledge: vi.fn(),
+    saveKnowledge: vi.fn(),
   };
 });
 
@@ -95,12 +98,16 @@ const snippet: KnowledgeSnippet = {
 const mockedSearch = vi.mocked(searchKnowledge);
 const mockedDetail = vi.mocked(getKnowledgeDocument);
 const mockedDelete = vi.mocked(deleteKnowledge);
+const mockedSave = vi.mocked(saveKnowledge);
+const mockedArchive = vi.mocked(setKnowledgeArchived);
 
 afterEach(cleanup);
 beforeEach(() => {
   mockedSearch.mockReset();
   mockedDetail.mockReset();
   mockedDelete.mockReset();
+  mockedSave.mockReset();
+  mockedArchive.mockReset();
 });
 
 function workspace(refresh = vi.fn().mockResolvedValue(undefined)) {
@@ -517,5 +524,164 @@ describe("local knowledge workspace", () => {
     expect(
       screen.queryByRole("region", { name: "检索结果" }),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe("knowledge detail after saves and refreshes", () => {
+  function textDetail(
+    version: number,
+    body: string,
+    changes: Partial<KnowledgeDetail["document"]> = {},
+  ): KnowledgeDetail {
+    return {
+      document: {
+        ...detail.document,
+        kind: "text",
+        format: "text",
+        fileName: null,
+        version,
+        updatedAt: `2026-10-0${version}`,
+        ...changes,
+      },
+      pages: [{ page: 1, text: body }],
+      history: [
+        {
+          version,
+          format: "text",
+          fileName: null,
+          createdAt: `2026-10-0${version}`,
+          current: true,
+        },
+      ],
+    };
+  }
+  const v1 = textDetail(1, "旧正文 v1");
+  const v2 = textDetail(2, "新正文 v2");
+
+  function view(
+    docs: KnowledgeDetail["document"][],
+    refresh = vi.fn().mockResolvedValue(undefined),
+  ) {
+    return (
+      <KnowledgeWorkspace
+        documents={docs}
+        products={products}
+        refresh={refresh}
+        onEditing={vi.fn()}
+      />
+    );
+  }
+
+  it("re-reads the detail after a saved revision whose refresh failed, without saving twice", async () => {
+    const user = userEvent.setup();
+    mockedDetail.mockResolvedValueOnce(v1).mockResolvedValue(v2);
+    mockedSave.mockResolvedValue();
+    const refresh = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("列表读取失败"))
+      .mockResolvedValue(undefined);
+    const { rerender } = render(view([v1.document], refresh));
+    await user.click(screen.getByRole("button", { name: /型号一手册/ }));
+    expect(await screen.findByText("旧正文 v1")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "更正或更新版本" }));
+    await user.click(screen.getByRole("button", { name: "保存新版本" }));
+    expect(
+      await screen.findByText(/数据已保存，但界面刷新失败/),
+    ).toBeInTheDocument();
+    expect(mockedSave).toHaveBeenCalledOnce();
+    expect(mockedSave.mock.calls[0][0].expectedVersion).toBe(1);
+
+    await user.click(screen.getByRole("button", { name: "关闭" }));
+    expect(await screen.findByText("新正文 v2")).toBeInTheDocument();
+    expect(screen.queryByText("旧正文 v1")).not.toBeInTheDocument();
+
+    // The user then refreshes the catalog successfully.
+    rerender(view([v2.document], refresh));
+    expect(await screen.findByText("v2 · 2026-10-02")).toBeInTheDocument();
+    expect(screen.getByText("新正文 v2")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "更正或更新版本" }));
+    await user.click(screen.getByRole("button", { name: "保存新版本" }));
+    await waitFor(() => expect(mockedSave).toHaveBeenCalledTimes(2));
+    expect(mockedSave.mock.calls[1][0].expectedVersion).toBe(2);
+  });
+
+  it("keeps the open detail when a refresh leaves the selected document unchanged", async () => {
+    const user = userEvent.setup();
+    mockedDetail.mockResolvedValue(v1);
+    const { rerender } = render(view([v1.document]));
+    await user.click(screen.getByRole("button", { name: /型号一手册/ }));
+    expect(await screen.findByText("旧正文 v1")).toBeInTheDocument();
+    rerender(view([{ ...v1.document }]));
+    expect(screen.getByText("旧正文 v1")).toBeInTheDocument();
+    expect(mockedDetail).toHaveBeenCalledOnce();
+  });
+
+  it("hides the old body when re-reading after a refresh fails", async () => {
+    const user = userEvent.setup();
+    mockedDetail
+      .mockResolvedValueOnce(v1)
+      .mockRejectedValueOnce(new Error("详情读取失败"))
+      .mockResolvedValue(v2);
+    const { rerender } = render(view([v1.document]));
+    await user.click(screen.getByRole("button", { name: /型号一手册/ }));
+    expect(await screen.findByText("旧正文 v1")).toBeInTheDocument();
+
+    rerender(view([v2.document]));
+    expect(await screen.findByText(/详情读取失败/)).toBeInTheDocument();
+    expect(screen.queryByText("旧正文 v1")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "重试读取资料" }));
+    expect(await screen.findByText("新正文 v2")).toBeInTheDocument();
+  });
+
+  it("keeps the saved-but-not-refreshed notice while re-reading an archived document", async () => {
+    const user = userEvent.setup();
+    const archived = textDetail(1, "旧正文 v1", { archived: true });
+    mockedDetail.mockResolvedValueOnce(v1).mockResolvedValue(archived);
+    mockedArchive.mockResolvedValue();
+    let rejectRefresh: (error: Error) => void = () => {};
+    const refresh = vi.fn().mockReturnValue(
+      new Promise<void>((_, reject) => {
+        rejectRefresh = reject;
+      }),
+    );
+    render(view([v1.document], refresh));
+    await user.click(screen.getByRole("button", { name: /型号一手册/ }));
+    expect(await screen.findByText("旧正文 v1")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "归档资料" }));
+    expect(
+      await screen.findByText(/资料已归档，当前检索和默认问答不能使用/),
+    ).toBeInTheDocument();
+    await act(async () => rejectRefresh(new Error("列表读取失败")));
+    expect(
+      screen.getByText(/资料归档状态已保存，但界面刷新失败/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "重试刷新" })).toBeEnabled();
+    expect(mockedArchive).toHaveBeenCalledOnce();
+  });
+
+  it("re-reads archive changes and ignores a late read from before the refresh", async () => {
+    const user = userEvent.setup();
+    let resolveStale: (value: KnowledgeDetail) => void = () => {};
+    const archived = textDetail(2, "新正文 v2", { archived: true });
+    mockedDetail
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveStale = resolve;
+        }),
+      )
+      .mockResolvedValue(archived);
+    const { rerender } = render(view([v1.document]));
+    await user.click(screen.getByRole("button", { name: /型号一手册/ }));
+    rerender(view([archived.document]));
+    expect(
+      await screen.findByText(/资料已归档，当前检索和默认问答不能使用/),
+    ).toBeInTheDocument();
+    await act(async () => resolveStale(v1));
+    expect(screen.getByText("新正文 v2")).toBeInTheDocument();
+    expect(screen.queryByText("旧正文 v1")).not.toBeInTheDocument();
   });
 });
