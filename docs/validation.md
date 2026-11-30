@@ -258,3 +258,27 @@ Windows 实际 WebView 交互、字体、安装及系统窗口行为仍未执行
 - Windows 实机 UI、原生保存对话框、安装包安装和 macOS Intel 实机未执行；远端跨平台编译/测试以关联 PR 最新 head 的 Checks 为准，历史成功不算本次结果。
 - 未执行正式签名、公证、发行安装包、自动更新或额外部署。
 - schema 4 复用已发布产品表并追加交易结构，保留知识库数据；不支持原地降级。升级前完整备份应用数据目录，回退时恢复升级前备份，不修改 `user_version` 绕过保护。
+
+## 共用输入框、多行文本、复选框与文件入口（Issue #28）
+
+环境：macOS Apple Silicon；2026-11-30。`pnpm tauri build --debug --bundles app` 生成调试 `.app`，以临时 `HOME` 启动，数据目录指向隔离的空数据库，未读写真实工作区数据。
+
+### 自动验证
+
+- `pnpm build`（含类型检查）通过；`pnpm test` 通过 16 个文件、100 项，新增 `form-controls.test.tsx` 覆盖标签与错误描述、`inputMode`、数字 spinbutton、复选框标签点击/空格切换/禁用、文件名显示、取消选择不回调和同一文件重选。
+- 改动文件 Prettier 检查通过；未改 Rust，Rust 检查以 PR Checks 为准。
+
+### 真实桌面（macOS WKWebView）
+
+1. 深色 1280×820：客户表单空提交后，姓名与无效邮箱字段显示错误边框和描述，已填内容保留；知识资料文件入口在缺文件时同样显示错误边框。
+2. 编辑资料时检索区 fieldset 禁用，复选框与输入框显示禁用态；选中复选框为主题填充加勾选图标。
+3. 标签点击切换「全部产品」并即时显示单产品列表提示；Tab 到达复选框后空格切换。初版焦点环在深色主题几乎不可见，已改为带偏移的实色焦点环并复验。窗口处于后台时 WebKit 不绘制焦点样式，复验在前台窗口进行。
+4. 浅色 900×600：多行正文错误态、文件入口按钮与「未选择文件」显示正常，无横向滚动。
+5. 通过系统打开面板选择长文件名 TXT：文件名完整换行显示，错误清除并出现提取预览；再次打开面板后取消，文件名与预览保留。
+
+截图使用隔离空数据库与合成资料：[深色客户错误态](validation/issue28/customer-errors-dark-1280.jpg)、[深色文件入口错误态](validation/issue28/file-entry-error-dark-1280.jpg)、[复选框键盘焦点](validation/issue28/checkbox-focus-dark.jpg)、[空格切换](validation/issue28/checkbox-space-toggle-dark.jpg)、[浅色多行错误态](validation/issue28/textarea-error-light-900x600.jpg)、[浅色文件入口](validation/issue28/file-entry-light-900x600.jpg)、[取消选择保留预览](validation/issue28/file-cancel-keeps-preview-light.jpg)。
+
+### 未验证
+
+- Windows WebView2 实机界面未执行。
+- 未保存任何业务记录，交易表单复选框与样品数量字段仅由组件测试和构建覆盖，未逐页桌面点测。
