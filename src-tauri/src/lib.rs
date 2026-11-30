@@ -1,3 +1,4 @@
+mod ai;
 mod catalog;
 mod quote_pdf;
 mod storage;
@@ -411,6 +412,75 @@ async fn check_knowledge_reference(
     .await
 }
 
+async fn ai_blocking<T: Send + 'static>(
+    app: &tauri::AppHandle,
+    operation: impl FnOnce(std::path::PathBuf) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let data_dir = app_data_dir(app)?;
+    tauri::async_runtime::spawn_blocking(move || operation(data_dir))
+        .await
+        .map_err(|_| "AI 设置任务未完成，请重试。".to_string())?
+}
+
+#[tauri::command]
+async fn ai_status(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, ai::AiRuntime>,
+) -> Result<ai::AiStatus, String> {
+    let running = runtime.is_running();
+    ai_blocking(&app, move |dir| {
+        Ok(ai::status(&dir, &ai::KeyringStore, running))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_ai_settings(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, ai::AiRuntime>,
+    input: ai::AiSettings,
+) -> Result<ai::AiSettings, String> {
+    let saved = ai_blocking(&app, move |dir| ai::save_settings(&dir, input)).await?;
+    if !saved.enabled {
+        runtime.cancel();
+    }
+    Ok(saved)
+}
+
+#[tauri::command]
+async fn set_ai_credential(
+    app: tauri::AppHandle,
+    provider: ai::Provider,
+    key: String,
+) -> Result<(), String> {
+    ai_blocking(&app, move |_| {
+        ai::set_credential(&ai::KeyringStore, provider, &key)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn clear_ai_credential(app: tauri::AppHandle, provider: ai::Provider) -> Result<(), String> {
+    ai_blocking(&app, move |_| {
+        ai::clear_credential(&ai::KeyringStore, provider)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn test_ai_connection(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, ai::AiRuntime>,
+) -> Result<ai::ConnectionReport, String> {
+    let plan = ai_blocking(&app, |dir| ai::plan_test(&dir, &ai::KeyringStore));
+    ai::run_test(&runtime, plan).await
+}
+
+#[tauri::command]
+fn cancel_ai_test(runtime: tauri::State<'_, ai::AiRuntime>) -> bool {
+    runtime.cancel()
+}
+
 pub fn run() {
     if catalog::maybe_run_pdf_worker() {
         return;
@@ -418,6 +488,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
+        .manage(ai::AiRuntime::default())
         .invoke_handler(tauri::generate_handler![
             workspace_status,
             export_quote_pdf,
@@ -456,6 +527,12 @@ pub fn run() {
             delete_knowledge,
             search_knowledge,
             check_knowledge_reference,
+            ai_status,
+            save_ai_settings,
+            set_ai_credential,
+            clear_ai_credential,
+            test_ai_connection,
+            cancel_ai_test,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TradeQuill");
