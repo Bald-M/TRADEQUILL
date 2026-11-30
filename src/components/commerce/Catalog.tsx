@@ -1,6 +1,7 @@
 import { SelectInput } from "./Shared";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { currencies } from "@/lib/business";
@@ -190,8 +191,7 @@ function ProductForm({
         multiline
       />
       <label className="flex items-center gap-2 text-sm">
-        <input
-          type="checkbox"
+        <Checkbox
           checked={form.archived}
           onChange={(e) => setForm({ ...form, archived: e.target.checked })}
         />
@@ -226,8 +226,7 @@ export function Products({ snapshot, refresh, navigate, selectedId }: Props) {
           />
         </div>
         <label className="flex min-h-10 items-center gap-2 text-sm">
-          <input
-            type="checkbox"
+          <Checkbox
             checked={archived}
             onChange={(e) => setArchived(e.target.checked)}
           />
@@ -377,8 +376,7 @@ function SupplierForm({
         multiline
       />
       <label className="flex items-center gap-2 text-sm">
-        <input
-          type="checkbox"
+        <Checkbox
           checked={form.archived}
           onChange={(e) => setForm({ ...form, archived: e.target.checked })}
         />
@@ -412,8 +410,7 @@ export function Suppliers({ snapshot, refresh, navigate, selectedId }: Props) {
           />
         </div>
         <label className="flex min-h-10 items-center gap-2 text-sm">
-          <input
-            type="checkbox"
+          <Checkbox
             checked={showArchived}
             onChange={(e) => setShowArchived(e.target.checked)}
           />
@@ -763,8 +760,7 @@ function OfferForm({
         multiline
       />
       <label className="flex items-center gap-2 text-sm">
-        <input
-          type="checkbox"
+        <Checkbox
           checked={form.active}
           onChange={(e) => setForm({ ...form, active: e.target.checked })}
         />

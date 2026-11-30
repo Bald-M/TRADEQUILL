@@ -3,7 +3,8 @@ import { Copy, Package, Pencil, Plus } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { fieldClass } from "@/components/business/BusinessForms";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import { ErrorNotice, ProductForm } from "./CatalogForms";
 import {
   catalogError,
@@ -123,20 +124,17 @@ export function ProductWorkspace({
               新建产品
             </Button>
           </div>
-          <input
+          <Input
             id={searchId}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            className={fieldClass}
             disabled={editor !== null}
           />
           <label className="flex items-center gap-2 text-sm">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={showArchived}
               onChange={(event) => setShowArchived(event.target.checked)}
               disabled={editor !== null}
-              className="accent-primary"
             />
             包含已归档产品
           </label>
