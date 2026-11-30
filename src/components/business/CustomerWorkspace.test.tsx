@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -205,6 +207,73 @@ describe("CustomerWorkspace", () => {
         expect.objectContaining({ id: 1, content: "New inquiry" }),
       ),
     );
+  });
+
+  it("keeps each task locked until its own write finishes (A→B→A)", async () => {
+    const task = {
+      customerId: 10,
+      inquiryId: null,
+      dueAt: "2026-09-29T10:00",
+      completed: false,
+      completedAt: null,
+      createdAt: "",
+      updatedAt: "",
+    };
+    const taskSnapshot: BusinessSnapshot = {
+      ...snapshot,
+      tasks: [
+        { ...task, id: 7, content: "Task A" },
+        { ...task, id: 8, content: "Task B" },
+      ],
+    };
+    const writes = new Map<number, { resolve: () => void }>();
+    mockedSetFollowUpTaskCompleted.mockImplementation(
+      (id) =>
+        new Promise<void>((resolve) => {
+          writes.set(id, { resolve });
+        }),
+    );
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    const view = render(
+      <CustomerWorkspace snapshot={taskSnapshot} refresh={refresh} />,
+    );
+    fireEvent.click(screen.getByRole("tab", { name: /跟进/ }));
+    const toggle = (content: string) =>
+      within(screen.getByText(content).closest("article")!).getByRole(
+        "button",
+        { name: /标记为/ },
+      );
+
+    fireEvent.click(toggle("Task A"));
+    fireEvent.click(toggle("Task B"));
+    fireEvent.click(toggle("Task A"));
+    expect(mockedSetFollowUpTaskCompleted.mock.calls).toEqual([
+      [7, true],
+      [8, true],
+    ]);
+
+    await act(async () => writes.get(8)!.resolve());
+    expect(toggle("Task A")).toBeDisabled();
+    fireEvent.click(toggle("Task A"));
+    expect(mockedSetFollowUpTaskCompleted).toHaveBeenCalledTimes(2);
+
+    view.rerender(
+      <CustomerWorkspace
+        snapshot={{
+          ...taskSnapshot,
+          tasks: [
+            taskSnapshot.tasks[0],
+            { ...taskSnapshot.tasks[1], completed: true },
+          ],
+        }}
+        refresh={refresh}
+      />,
+    );
+    expect(toggle("Task B")).toBeEnabled();
+    expect(toggle("Task A")).toBeDisabled();
+
+    await act(async () => writes.get(7)!.resolve());
+    expect(refresh).toHaveBeenCalledTimes(2);
   });
 
   it("offers refresh recovery after a task status write commits", async () => {
