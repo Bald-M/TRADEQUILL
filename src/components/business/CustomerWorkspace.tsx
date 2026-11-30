@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useGuardedNavigation } from "@/components/ui/unsaved-changes";
 import { SelectField } from "@/components/ui/select";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -82,6 +83,7 @@ export function CustomerWorkspace({
   snapshot: BusinessSnapshot;
   refresh: () => Promise<void>;
 }) {
+  const guard = useGuardedNavigation();
   const [filters, setFilters] = useState<InquiryFilters>(emptyFilters);
   const [selectedId, setSelectedId] = useState<number | null>(
     snapshot.customers[0]?.id ?? null,
@@ -304,10 +306,12 @@ export function CustomerWorkspace({
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => {
-                      setSelectedId(item.id);
-                      setEditor(null);
-                    }}
+                    onClick={() =>
+                      guard(() => {
+                        setSelectedId(item.id);
+                        setEditor(null);
+                      })
+                    }
                     className={`w-full rounded-md border p-3 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring ${selectedId === item.id ? "bg-secondary" : "hover:bg-muted"}`}
                   >
                     <span className="block truncate text-sm font-medium">
@@ -497,10 +501,12 @@ export function CustomerWorkspace({
                     role="tab"
                     aria-selected={section === value}
                     variant={section === value ? "default" : "outline"}
-                    onClick={() => {
-                      setSection(value);
-                      setEditor(null);
-                    }}
+                    onClick={() =>
+                      guard(() => {
+                        setSection(value);
+                        setEditor(null);
+                      })
+                    }
                   >
                     <Icon aria-hidden="true" /> {label}{" "}
                     <Badge

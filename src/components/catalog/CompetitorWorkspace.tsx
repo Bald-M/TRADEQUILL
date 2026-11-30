@@ -3,6 +3,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Copy, Plus, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useUnsavedChanges } from "@/components/ui/unsaved-changes";
 import { Card, CardContent } from "@/components/ui/card";
 import { DateTimeField } from "@/components/ui/date-time-field";
 import { Input, Textarea } from "@/components/ui/input";
@@ -86,10 +87,18 @@ export function CompetitorWorkspace({
   const [message, setMessage] = useState("");
   const [deleteId, setDeleteId] = useState<number | null>(null);
   const factsRequest = useRef(0);
+  const editorInitial = useRef("");
 
   useEffect(() => {
     onEditing(editor !== null);
   }, [editor, onEditing]);
+  useUnsavedChanges({
+    dirty:
+      editor !== null &&
+      JSON.stringify(editor.report) !== editorInitial.current,
+    busy: editor !== null && busy,
+    save: () => save(),
+  });
   useEffect(() => () => onEditing(false), [onEditing]);
 
   const listRequest = useRef(0);
@@ -127,19 +136,21 @@ export function CompetitorWorkspace({
     setError("");
     setMessage("");
     setSelected(null);
+    const report = view ? structuredClone(view.report) : newReport();
+    editorInitial.current = JSON.stringify(report);
     setEditor(
       view
         ? {
             id: view.id,
             revision: view.revision,
             requestKey: crypto.randomUUID(),
-            report: structuredClone(view.report),
+            report,
           }
         : {
             id: null,
             revision: null,
             requestKey: crypto.randomUUID(),
-            report: newReport(),
+            report,
           },
     );
   };
@@ -150,7 +161,7 @@ export function CompetitorWorkspace({
     );
 
   const save = async () => {
-    if (!editor || busy) return;
+    if (!editor || busy) return false;
     setBusy(true);
     setError("");
     setMessage("");
@@ -165,7 +176,7 @@ export function CompetitorWorkspace({
     } catch (failure) {
       setError(`保存失败，报告内容已保留：${catalogError(failure)}`);
       setBusy(false);
-      return;
+      return false;
     }
     setEditor(null);
     setSelected(null);
@@ -175,11 +186,15 @@ export function CompetitorWorkspace({
     ]);
     setMessage("竞品报告已保存到本机。");
     setBusy(false);
-    refresh().catch((failure) =>
+    try {
+      await refresh();
+      return true;
+    } catch (failure) {
       setError(
         `已保存，但列表刷新失败：${catalogError(failure)}。请只重试刷新。`,
-      ),
-    );
+      );
+      return false;
+    }
   };
 
   const remove = async (id: number) => {

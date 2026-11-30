@@ -117,7 +117,13 @@ describe("commerce persistence and recovery", () => {
       done = vi.fn();
     const user = userEvent.setup();
     render(
-      <SaveForm save={save} refresh={refresh} onDone={done} onCancel={vi.fn()}>
+      <SaveForm
+        value=""
+        save={save}
+        refresh={refresh}
+        onDone={done}
+        onCancel={vi.fn()}
+      >
         <label>
           Record
           <input defaultValue="kept" />
@@ -500,7 +506,13 @@ it("keeps shared select and calendar controls disabled after a committed save un
   const change = vi.fn();
   const user = userEvent.setup();
   render(
-    <SaveForm save={save} refresh={refresh} onDone={vi.fn()} onCancel={vi.fn()}>
+    <SaveForm
+      value=""
+      save={save}
+      refresh={refresh}
+      onDone={vi.fn()}
+      onCancel={vi.fn()}
+    >
       <label htmlFor="currency">币种</label>
       <SelectInput
         id="currency"

@@ -11,6 +11,10 @@ import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select";
 import { DateTimeField } from "@/components/ui/date-time-field";
+import {
+  useDraftChanged,
+  useUnsavedChanges,
+} from "@/components/ui/unsaved-changes";
 import { dateInputError } from "@/lib/date-input";
 import {
   appendSampleProgress,
@@ -129,15 +133,17 @@ async function commitAndRefresh(
     await mutation();
   } catch (error) {
     showError(messageOf(error));
-    return;
+    return false;
   }
   onCommitted();
   try {
     await refresh();
+    return true;
   } catch (error) {
     showError(
       `数据已保存，但界面刷新失败：${messageOf(error)}。请关闭当前表单后重试刷新。`,
     );
+    return false;
   }
 }
 
@@ -163,9 +169,10 @@ export function CustomerForm({
   const [serverError, setServerError] = useState("");
   const [saving, setSaving] = useState(false);
   const [committed, setCommitted] = useState(false);
+  const changed = useDraftChanged(form);
+  useUnsavedChanges({ dirty: changed && !committed, busy: saving, save });
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
+  async function save(): Promise<boolean> {
     const next: Record<string, string> = {};
     if (!form.name.trim()) next.name = "请输入客户姓名。";
     if (form.email && !/^\S+@\S+$/.test(form.email))
@@ -173,17 +180,23 @@ export function CustomerForm({
     setErrors(next);
     if (Object.keys(next).length) {
       setServerError("请检查表单中标记的字段。已填写内容会保留。");
-      return;
+      return false;
     }
     setSaving(true);
     setServerError("");
-    await commitAndRefresh(
+    const saved = await commitAndRefresh(
       () => saveCustomer({ id: customer?.id ?? null, ...form }),
       onSaved,
       () => setCommitted(true),
       setServerError,
     );
     setSaving(false);
+    return saved;
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    void save();
   }
 
   const set = (key: keyof typeof form, value: string) => {
@@ -300,9 +313,10 @@ export function InquiryForm({
   const [serverError, setServerError] = useState("");
   const [saving, setSaving] = useState(false);
   const [committed, setCommitted] = useState(false);
+  const changed = useDraftChanged(form);
+  useUnsavedChanges({ dirty: changed && !committed, busy: saving, save });
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
+  async function save(): Promise<boolean> {
     const next: Record<string, string> = {};
     if (dateInputError(form.receivedOn))
       next.receivedOn = dateInputError(form.receivedOn);
@@ -314,11 +328,11 @@ export function InquiryForm({
     setErrors(next);
     if (Object.keys(next).length) {
       setServerError("请检查表单中标记的字段。已填写内容会保留。");
-      return;
+      return false;
     }
     setSaving(true);
     setServerError("");
-    await commitAndRefresh(
+    const saved = await commitAndRefresh(
       () =>
         saveInquiry({
           id: inquiry?.id ?? null,
@@ -335,6 +349,12 @@ export function InquiryForm({
       setServerError,
     );
     setSaving(false);
+    return saved;
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    void save();
   }
 
   const set = (key: keyof typeof form, value: string) => {
@@ -486,9 +506,10 @@ export function QuoteForm({
   const [serverError, setServerError] = useState("");
   const [saving, setSaving] = useState(false);
   const [committed, setCommitted] = useState(false);
+  const changed = useDraftChanged(form);
+  useUnsavedChanges({ dirty: changed && !committed, busy: saving, save });
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
+  async function save(): Promise<boolean> {
     const next: Record<string, string> = {};
     if (dateInputError(form.quotedOn))
       next.quotedOn = dateInputError(form.quotedOn);
@@ -498,11 +519,11 @@ export function QuoteForm({
     setErrors(next);
     if (Object.keys(next).length) {
       setServerError("请检查表单中标记的字段。已填写内容会保留。");
-      return;
+      return false;
     }
     setSaving(true);
     setServerError("");
-    await commitAndRefresh(
+    const saved = await commitAndRefresh(
       () =>
         saveQuote({
           id: quote?.id ?? null,
@@ -514,6 +535,12 @@ export function QuoteForm({
       setServerError,
     );
     setSaving(false);
+    return saved;
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    void save();
   }
 
   function set<K extends keyof typeof form>(key: K, value: (typeof form)[K]) {
@@ -635,9 +662,10 @@ export function SampleForm({
   const [serverError, setServerError] = useState("");
   const [saving, setSaving] = useState(false);
   const [committed, setCommitted] = useState(false);
+  const changed = useDraftChanged(form);
+  useUnsavedChanges({ dirty: changed && !committed, busy: saving, save });
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
+  async function save(): Promise<boolean> {
     const quantity = Number(form.quantity);
     const next: Record<string, string> = {};
     if (!form.product.trim()) next.product = "请输入样品产品。";
@@ -648,11 +676,11 @@ export function SampleForm({
     setErrors(next);
     if (Object.keys(next).length) {
       setServerError("请检查表单中标记的字段。已填写内容会保留。");
-      return;
+      return false;
     }
     setSaving(true);
     setServerError("");
-    await commitAndRefresh(
+    const saved = await commitAndRefresh(
       () =>
         saveSample({
           id: sample?.id ?? null,
@@ -668,6 +696,12 @@ export function SampleForm({
       setServerError,
     );
     setSaving(false);
+    return saved;
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    void save();
   }
 
   function set<K extends keyof typeof form>(key: K, value: (typeof form)[K]) {
@@ -773,9 +807,10 @@ export function TaskForm({
   const [serverError, setServerError] = useState("");
   const [saving, setSaving] = useState(false);
   const [committed, setCommitted] = useState(false);
+  const changed = useDraftChanged(form);
+  useUnsavedChanges({ dirty: changed && !committed, busy: saving, save });
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
+  async function save(): Promise<boolean> {
     const next: Record<string, string> = {};
     if (dateInputError(form.dueAt, true))
       next.dueAt = dateInputError(form.dueAt, true);
@@ -783,11 +818,11 @@ export function TaskForm({
     setErrors(next);
     if (Object.keys(next).length) {
       setServerError("请检查表单中标记的字段。已填写内容会保留。");
-      return;
+      return false;
     }
     setSaving(true);
     setServerError("");
-    await commitAndRefresh(
+    const saved = await commitAndRefresh(
       () =>
         saveFollowUpTask({
           id: task?.id ?? null,
@@ -799,6 +834,12 @@ export function TaskForm({
       setServerError,
     );
     setSaving(false);
+    return saved;
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    void save();
   }
 
   function set<K extends keyof typeof form>(key: K, value: (typeof form)[K]) {
@@ -873,6 +914,8 @@ export function SampleProgressForm({
   const [serverError, setServerError] = useState("");
   const [saving, setSaving] = useState(false);
   const [committed, setCommitted] = useState(false);
+  const changed = useDraftChanged({ stage, occurredOn, notes });
+  useUnsavedChanges({ dirty: changed && !committed, busy: saving, save });
   const nextStages = sampleStages.filter(([value]) => {
     const transitions: Record<string, string[]> = {
       requested: ["preparing", "cancelled"],
@@ -884,8 +927,7 @@ export function SampleProgressForm({
   });
   if (nextStages.length === 0) return null;
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
+  async function save(): Promise<boolean> {
     const next: Record<string, string> = {};
     if (!stage) next.stage = "请选择下一阶段。";
     if (dateInputError(occurredOn))
@@ -893,11 +935,11 @@ export function SampleProgressForm({
     setErrors(next);
     if (Object.keys(next).length) {
       setServerError("请检查表单中标记的字段。已填写内容会保留。");
-      return;
+      return false;
     }
     setSaving(true);
     setServerError("");
-    await commitAndRefresh(
+    const saved = await commitAndRefresh(
       () =>
         appendSampleProgress({
           sampleId: sample.id,
@@ -910,6 +952,12 @@ export function SampleProgressForm({
       setServerError,
     );
     setSaving(false);
+    return saved;
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    void save();
   }
 
   return (
@@ -989,22 +1037,23 @@ export function ShipmentForm({
   const [serverError, setServerError] = useState("");
   const [saving, setSaving] = useState(false);
   const [committed, setCommitted] = useState(false);
+  const changed = useDraftChanged({ carrier, trackingNumber });
+  useUnsavedChanges({ dirty: changed && !committed, busy: saving, save });
   if (!["sent", "received", "completed"].includes(sample.currentStage))
     return null;
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
+  async function save(): Promise<boolean> {
     const next: Record<string, string> = {};
     if (!carrier.trim()) next.carrier = "请输入物流承运方。";
     if (!trackingNumber.trim()) next.trackingNumber = "请输入物流单号。";
     setErrors(next);
     if (Object.keys(next).length) {
       setServerError("请检查表单中标记的字段。已填写内容会保留。");
-      return;
+      return false;
     }
     setSaving(true);
     setServerError("");
-    await commitAndRefresh(
+    const saved = await commitAndRefresh(
       () =>
         updateSampleShipment({
           sampleId: sample.id,
@@ -1016,6 +1065,12 @@ export function ShipmentForm({
       setServerError,
     );
     setSaving(false);
+    return saved;
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    void save();
   }
 
   return (

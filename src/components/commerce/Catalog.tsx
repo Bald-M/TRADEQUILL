@@ -178,6 +178,7 @@ function ProductForm({
   const [form, setForm] = useState<ProductFields>(product ?? blankProduct);
   return (
     <SaveForm
+      value={form}
       save={() => saveProduct({ ...form, id: product?.id ?? null })}
       refresh={refresh}
       onDone={done}
@@ -345,6 +346,7 @@ function SupplierForm({
   const [form, setForm] = useState<SupplierFields>(supplier ?? blankSupplier);
   return (
     <SaveForm
+      value={form}
       save={() => saveSupplier({ ...form, id: supplier?.id ?? null })}
       refresh={refresh}
       onDone={done}
@@ -650,6 +652,7 @@ function OfferForm({
   );
   return (
     <SaveForm
+      value={form}
       save={() => saveOffer({ ...form, id: offer?.id ?? null })}
       refresh={refresh}
       onDone={done}

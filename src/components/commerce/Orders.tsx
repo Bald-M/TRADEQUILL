@@ -240,6 +240,7 @@ function OrderEditor({
   });
   return (
     <SaveForm
+      value={form}
       save={() => updateOrder(form)}
       refresh={refresh}
       onDone={done}
@@ -325,6 +326,7 @@ function StatusForm({
   const [version, setVersion] = useState(order.version);
   return (
     <SaveForm
+      value={reason}
       label={status === "confirmed" ? "确认订单并冻结销售数据" : "确认取消订单"}
       save={() =>
         transitionOrder({
@@ -386,6 +388,7 @@ function CostsForm({
   };
   return (
     <SaveForm
+      value={{ entries, complete, note, reason, reference }}
       save={() =>
         saveOrderCosts({
           orderId: order.id,
