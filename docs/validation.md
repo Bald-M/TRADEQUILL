@@ -638,3 +638,25 @@ Windows/macOS Intel 实机流程、安装包安装、签名及公证未执行；
 ### 验证边界
 
 历史 PDF/知识库截图见上文 Issue #11/#23；不能替代本节当前版本的实际结果。Windows x64 原生编译与自动测试以本 PR 最新 SHA 的 CI 为准；Windows 实机 WebView、macOS Intel 实机、安装包安装、正式签名和公证未执行，均保持未验证。未执行额外部署。
+
+## Issue #34 物流信息保存后继续更正
+
+环境：2026-11-30，macOS Apple Silicon；受测代码 `40097da`。`pnpm tauri build --debug --bundles app --config <隔离验收配置>` 生成独立标识 `com.tradequill.issue34.qa` 的调试 `.app`，以临时 `HOME` 启动；隔离空数据库中只写入 1 位合成客户和 1 份"已寄出"样品。未访问正式业务数据库。
+
+### 自动验证
+
+- `pnpm vitest run src/components/business/ --testTimeout=60000` 通过 4 个文件、42 项；新增 4 项 `ShipmentForm` 用例在修复前全部失败。本机并发负载高，默认 5 秒超时会让无关用例超时，未修改测试门禁。
+- `pnpm build`（含类型检查）与改动文件 Prettier 检查通过；PR CI 的 macOS 与 Windows 检查通过。
+
+### 真实 macOS WebView
+
+1. 浅色 1280×820：首次保存 `DHL` / `QA34-T1` 后显示"物流信息已保存。"，保存按钮恢复可用；继续输入后提示消失。不离开页面再次修改并保存，数据库为第二次的值。
+2. 临时将隔离数据库设为只读后保存，真实 IPC 返回 `attempt to write a readonly database`，输入保留、按钮可用；恢复权限后直接重试成功。
+3. 深色 900×600：无横向裁切；通过 Tab 到保存按钮、Enter 提交，重复只读失败与重试，均符合预期。切回浅色 900×600 后显示正常。
+4. 只读核对：样品 1 的物流为最后一次成功值 `DHLUPUPS` / `QA34-T1QA34-TQA34-T2UPS-3-D`（后台键盘自动化无法全选，修改以追加方式输入），阶段仍为 `sent`，进度记录未增加，`integrity_check=ok`。
+
+截图仅含合成资料：[首次保存](validation/issue34/first-save-light-1280.jpg)、[再次更正保存](validation/issue34/second-save-light-1280.jpg)、[写入失败](validation/issue34/write-failure-light-1280.jpg)、[重试成功](validation/issue34/retry-saved-light-1280.jpg)、[深色最小窗口写入失败](validation/issue34/write-failure-dark-min.jpg)、[深色最小窗口重试成功](validation/issue34/retry-saved-dark-min.jpg)、[浅色最小窗口](validation/issue34/saved-light-min.jpg)。
+
+### 验证边界
+
+"写入成功但刷新失败"无法在真实应用中稳定注入，只由组件测试覆盖（只重试读取、不重复写入、二次失败重新聚焦错误）。WebKit 后台窗口不绘制焦点样式，成功提示获得焦点未在桌面截图中确认。Windows 实机 WebView、macOS Intel、安装包安装、签名和公证未执行。未执行额外部署。
