@@ -414,3 +414,32 @@ Windows 实际 WebView 交互、Windows/macOS Intel 实机、发行安装包安�
 ### 未验证
 
 Windows 原生界面、文件对话框和运行流程未在 Windows 实机执行；跨平台编译与测试以本 PR 最新提交的 GitHub Actions 结果为准。未做 NAS 实际传输、真实业务库导入、发布包签名或公证。空间预检、附件文件名 NFC 规范化、完整备份/恢复界面仍按 `backup-restore.md` 与 #81–#83 后续范围处理。
+
+## 2026-11-30：#38 PDF 子进程与桌面验证
+
+基线 `c6194b8`，受测运行代码 `13b75bf`；macOS 15.2、Apple Silicon arm64。使用独立应用标识 `com.tradequill.issue38.validation`、900 × 600 调试应用与合成 PDF/旧业务记录，未读取正式业务目录。当前 main 为 schema 4；本次从冻结的 schema 2 业务表加 `catalog_schema3.sql` 组成 schema 3 旧库，以此验证升级保留数据。
+
+### 自动回归
+
+- `pnpm install --frozen-lockfile --offline`、`pnpm build`（含类型检查）、`pnpm format:check` 通过；`pnpm exec vitest run --maxWorkers=2 --testTimeout=30000`：17 文件、133 passed。本机使用有限并发，仓库与 CI 的默认参数未修改。
+- `cargo fmt --manifest-path src-tauri/Cargo.toml --check` 通过；`cargo test --manifest-path src-tauri/Cargo.toml --locked`：68 passed、1 ignored（既有系统钥匙串测试），另有 `pdf_process` 原生集成测试通过。`cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` 通过；心跳循环改用有界范围后，相关进程集成测试再次通过。
+- 可单独复现生产链：`cargo test --manifest-path src-tauri/Cargo.toml --locked --test pdf_process`。测试通过 Cargo 提供的真实应用可执行文件启动 `--tradequill-extract-pdf`，以 stdin 输入合成三页 PDF，并经生产进程管理代码读取 stdout JSON。第 1 页为 `Synthetic steel`，第 2 页只有图片且文字为空，第 3 页为 `MOQ 100 pieces`；页面位置不因空白文字页移动。扫描件、损坏 PDF 和超过 5 MiB 的输入返回对应错误。
+- 原生测试可执行文件同时充当故障子进程，覆盖异常退出、非 JSON、输出超过 4 MB、成功 JSON 却无页面，以及不读 stdin／读完输入但不结束 stdout。前者使用真实 10 秒上限，后者注入 2 秒上限加速测试；生产仍为 10 秒。超时后心跳停止，读写线程结束，每次失败后均能重新提取真实 PDF；整个测试有 45 秒看门狗，避免清理回归无限阻塞 CI。
+- 空页面响应在修正前稳定失败（`unwrap_err()` 收到 `Ok([])`），增加最小校验后通过。未增加生产故障开关、外部脚本依赖或前端进程配置入口。
+- 持久化回归在同一解析失败边界注入各类错误，核对资料、版本、页面和预览表数量不变，已有内容与版本不变；确认版本冲突不消费有效预览、不产生部分记录，重试成功后保留两版且重启仍可读取。现有 schema 2/3 升级、迁移回滚、重复启动和高版本拒绝测试继续通过。
+
+### macOS 实际桌面验收
+
+- `pnpm tauri build --debug --bundles app --config <隔离验收配置>` 生成并实际运行独立调试 `.app`。配置只覆盖应用名称、标识、900 × 600 窗口及跳过已单独完成的前端构建；这不是安装包、正式签名或公证验收。
+- 从 schema 3 启动后变为 schema 4；客户页保留 `Legacy Buyer`、原询盘、USD 1234.56 旧报价和样品数量。知识库仍能打开 `Legacy schema 3 material` 的原文和 v1。升级前后及重启后只读逐行比对冻结的客户、询盘、旧报价、样品、样品进度、跟进和提醒记录，全部相同。
+- 通过真实系统文件选择器选择 `text.pdf`，显示三页预览，第 2 页只有图片、提取文字为空，第 3 页为 `MOQ 100 pieces`。未确认时尝试保存被阻止，标题、来源和预览保留；此时数据库只有原有 1 份资料/1 个版本和 1 条待确认预览。用空格操作确认框，再以 Tab/Enter 保存，才新增 `Issue38 PDF` v1（草稿、仅内部）。
+- 本地搜索 `MOQ` 命中 v1 第 3 页；点击结果后焦点定位第 3 页，滚动后可见对应原文。900 × 600 下浅色/深色的页码、空文字页、文本及来源布局可读，无页面横向溢出。
+- 对已保存 PDF 分别选择损坏文件和图片扫描件进行替换，显示损坏原因/不提供 OCR 的提示，保留标题、来源和现行文件。两次失败后只读检查为 2 份资料、2 个版本、4 页、0 个待确认预览；PDF 原件字节、SHA-256 和 v1 均未改变。
+- 失败后同一表单重新选择 `replacement.pdf`，成功预览第 3 页 `MOQ 200 pieces`，再次显式确认后保存 v2。完全退出并重新启动 `.app`，深色主题、旧产品、旧资料和 PDF 两个版本都保留；检索 `MOQ` 只命中现行 v2 第 3 页。
+- 最终只读检查 `integrity_check=ok`、schema 4；2 份资料、3 个版本、7 页、0 个待确认预览。两个 PDF 版本各自的原件字节与 SHA-256 均匹配合成样本，旧业务逐行比较仍一致。验收应用已退出。
+
+截图仅包含合成资料，1800 × 1200 Retina 像素对应 900 × 600 逻辑窗口：[浅色三页原文](validation/issue38/pdf-pages-light.png)、[深色三页原文](validation/issue38/pdf-pages-dark.png)、[损坏替换失败](validation/issue38/pdf-replacement-failure-dark.png)、[重启后 v2 原文](validation/issue38/pdf-restart-dark.png)。
+
+### 验证边界
+
+历史 PDF/知识库截图见上文 Issue #11/#23；不能替代本节当前版本的实际结果。Windows x64 原生编译与自动测试以本 PR 最新 SHA 的 CI 为准；Windows 实机 WebView、macOS Intel 实机、安装包安装、正式签名和公证未执行，均保持未验证。未执行额外部署。

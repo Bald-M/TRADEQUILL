@@ -29,14 +29,14 @@ fn fault_worker(mode: &str, marker: &str) {
     match mode {
         "exit" => std::process::exit(19),
         "blocked-input" => {
-            for tick in 0u64.. {
+            for tick in 0u64..=u64::MAX {
                 std::fs::write(marker, tick.to_le_bytes()).unwrap();
                 thread::sleep(Duration::from_millis(20));
             }
         }
         "hung-output" => {
             std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).unwrap();
-            for tick in 0u64.. {
+            for tick in 0u64..=u64::MAX {
                 std::fs::write(marker, tick.to_le_bytes()).unwrap();
                 thread::sleep(Duration::from_millis(20));
             }
