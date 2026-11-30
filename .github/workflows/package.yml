@@ -20,6 +20,14 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+      - name: Parse disposable PowerShell helpers
+        shell: pwsh
+        run: |
+          foreach ($script in Get-ChildItem qa84 -Filter '*.ps1') {
+            $tokens = $null; $parseErrors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$parseErrors) | Out-Null
+            if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
+          }
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'

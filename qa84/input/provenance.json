@@ -1,0 +1,9 @@
+{
+  "file": "mac-native-55e.tqbackup",
+  "bytes": 9054,
+  "sha256": "3d39dc81ec94ca69677b0654186977499b2a46f3ba4cfb0636bc1593e6c401a8",
+  "origin": "Genuine final macOS arm64 installed application GUI Native Save export, independently audited by parent; all data synthetic. Copied unchanged; no sourcePlatform or entry rewriting.",
+  "candidateSha": "55e95e552800b08cc424c5b4e39b0f34ac1169b3",
+  "packageRun": "46386512980",
+  "parentAuditFile": "mac-native-archive-audit.json"
+}

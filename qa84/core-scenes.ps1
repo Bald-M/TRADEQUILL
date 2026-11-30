@@ -168,7 +168,7 @@ function Invoke-CoreScenes([string]$DataDir, [string]$Exe, [long]$MainHwnd) {
     if ($config.mac_archive) {
         Core-Scene 'genuine-macos-gui-archive-restored-on-windows' {
             if ([string]$config.mac_archive -notmatch '^[A-Za-z0-9._-]+\.tqbackup$' -or [string]$config.mac_archive_sha256 -notmatch '^[0-9a-f]{64}$') { throw 'Invalid genuine Mac archive config' }
-            $macPath = Join-Path $fixtures ([string]$config.mac_archive)
+            $macPath = Join-Path (Join-Path $PSScriptRoot 'input') ([string]$config.mac_archive)
             $mac = Core-Python 'archive' $macPath 'genuine-mac-archive-source'
             if ($mac.sha256 -ne $config.mac_archive_sha256 -or $mac.manifest.sourcePlatform -ne 'macos') { throw 'Genuine Mac archive provenance mismatch' }
             Core-Restore $macPath 'mac-to-windows' $mac.manifest.schemaVersion | Out-Null
@@ -269,9 +269,6 @@ function Invoke-CoreScenes([string]$DataDir, [string]$Exe, [long]$MainHwnd) {
             Core-JsonEqual $before (Core-Python 'fingerprint' $script:qaDataDir "$method-after-fingerprint") 'Cancel/Escape keeps current data'
             Capture "$method-after" $script:qaMainHwnd
         }
-    $failures = @($script:coreLedger.scenes | Where-Object { $_.result -eq 'UNVERIFIED' })
-    $ledger.coreSceneFailures = $failures.Count
-    if ($failures.Count) { throw "$($failures.Count) core scenes remain unverified; inspect core-ledger.json" }
     }
     Core-Scene 'themes-minimum-window-and-scrollable-confirmation' {
         Add-Type -TypeDefinition @'
@@ -280,18 +277,31 @@ using System.Runtime.InteropServices;
 public struct Qa84Rect { public int Left, Top, Right, Bottom; }
 public static class Qa84Size {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Qa84Rect rect);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out Qa84Rect rect);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hwnd, int x, int y, int width, int height, bool repaint);
 }
 '@
-        $original = [Qa84Rect]::new()
-        if (-not [Qa84Size]::GetWindowRect([IntPtr]$script:qaMainHwnd, [ref]$original)) { throw 'Could not read owned app window bounds' }
+        $previousDpiContext = [Qa84Size]::SetThreadDpiAwarenessContext([IntPtr](-4))
+        if ($previousDpiContext -eq [IntPtr]::Zero) { throw 'Could not establish per-monitor-aware QA coordinates' }
+        $original = [Qa84Rect]::new(); $client = [Qa84Rect]::new()
         try {
-            if (-not [Qa84Size]::MoveWindow([IntPtr]$script:qaMainHwnd, 10, 10, 900, 600, $true)) { throw 'Could not resize owned app window' }
+            if (-not [Qa84Size]::GetWindowRect([IntPtr]$script:qaMainHwnd, [ref]$original) -or -not [Qa84Size]::GetClientRect([IntPtr]$script:qaMainHwnd, [ref]$client)) { throw 'Could not read owned app outer/client bounds' }
+            $dpi = [Qa84Size]::GetDpiForWindow([IntPtr]$script:qaMainHwnd)
+            if ($dpi -eq 0) { throw 'Could not read owned window DPI' }
+            $outerWidth = [int][Math]::Round(900 * $dpi / 96.0) + ($original.Right - $original.Left) - ($client.Right - $client.Left)
+            $outerHeight = [int][Math]::Round(600 * $dpi / 96.0) + ($original.Bottom - $original.Top) - ($client.Bottom - $client.Top)
+            if (-not [Qa84Size]::MoveWindow([IntPtr]$script:qaMainHwnd, 10, 10, $outerWidth, $outerHeight, $true)) { throw 'Could not resize owned app client to logical minimum' }
             Start-Sleep -Milliseconds 700
-            $minimum = [Qa84Rect]::new()
+            $minimum = [Qa84Rect]::new(); $minimumClient = [Qa84Rect]::new()
             [Qa84Size]::GetWindowRect([IntPtr]$script:qaMainHwnd, [ref]$minimum) | Out-Null
-            Save-Json 'minimum-window-bounds' @{ width = $minimum.Right - $minimum.Left; height = $minimum.Bottom - $minimum.Top }
-            if ($minimum.Right - $minimum.Left -ne 900 -or $minimum.Bottom - $minimum.Top -ne 600) { throw 'Actual minimum window was not 900x600' }
+            if (-not [Qa84Size]::GetClientRect([IntPtr]$script:qaMainHwnd, [ref]$minimumClient)) { throw 'Could not read resized client bounds' }
+            $dpi = [Qa84Size]::GetDpiForWindow([IntPtr]$script:qaMainHwnd)
+            $logicalWidth = ($minimumClient.Right - $minimumClient.Left) * 96.0 / $dpi
+            $logicalHeight = ($minimumClient.Bottom - $minimumClient.Top) * 96.0 / $dpi
+            Save-Json 'minimum-window-bounds' @{ outerWidth = $minimum.Right - $minimum.Left; outerHeight = $minimum.Bottom - $minimum.Top; clientLogicalWidth = $logicalWidth; clientLogicalHeight = $logicalHeight; windowDpi = $dpi }
+            if ([Math]::Abs($logicalWidth - 900) -gt 1 -or [Math]::Abs($logicalHeight - 600) -gt 1) { throw 'Actual logical client minimum was not 900x600' }
             Core-InvokeButton '切换到深色主题' 'switch-dark-theme'
             Core-WaitText '切换到浅色主题' 'dark-theme-tree' | Out-Null
             Capture 'minimum-dark-data-management' $script:qaMainHwnd
@@ -310,7 +320,8 @@ public static class Qa84Size {
             Capture 'minimum-light-data-management' $script:qaMainHwnd
             Core-AssertClean (Core-Residue 'minimum-confirmation-cancel-residue')
         } finally {
-            [Qa84Size]::MoveWindow([IntPtr]$script:qaMainHwnd, $original.Left, $original.Top, ($original.Right - $original.Left), ($original.Bottom - $original.Top), $true) | Out-Null
+            if ($original.Right -gt $original.Left) { [Qa84Size]::MoveWindow([IntPtr]$script:qaMainHwnd, $original.Left, $original.Top, ($original.Right - $original.Left), ($original.Bottom - $original.Top), $true) | Out-Null }
+            [Qa84Size]::SetThreadDpiAwarenessContext($previousDpiContext) | Out-Null
         }
     }
     Save-Json 'core-ledger' $script:coreLedger

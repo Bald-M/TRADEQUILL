@@ -248,7 +248,7 @@ public static class Qa84Window {
         $ledger.scope = 'Installed Windows core section 8 scenes; each requires screenshot review; advanced scenes separate'
         Invoke-CoreScenes $data $exe.FullName $mainHwnd
     }
-    $ledger.result = 'SMOKE_OBSERVED_PENDING_SCREENSHOT_REVIEW'
+    $ledger.result = if ($config.suite -eq 'core') { 'CORE_OBSERVED_PENDING_SCREENSHOT_REVIEW' } else { 'SMOKE_OBSERVED_PENDING_SCREENSHOT_REVIEW' }
 } catch {
     $ledger.error = $_.Exception.Message
     Write-Error $_ -ErrorAction Continue
@@ -256,5 +256,14 @@ public static class Qa84Window {
     try { Stop-OwnedApp } catch { $ledger.cleanupError = $_.Exception.Message; $ledger.result = 'UNVERIFIED' }
     $ledger.finishedAt = [DateTime]::UtcNow.ToString('o')
     Save-Json 'smoke-ledger' $ledger
+    # Retain task paths and hashes while removing the disposable OS account's username.
+    foreach ($file in Get-ChildItem $evidence -Recurse -File | Where-Object { $_.Extension -in @('.json', '.txt', '.log') }) {
+        $content = Get-Content -LiteralPath $file.FullName -Raw
+        if ($null -eq $content) { continue }
+        foreach ($pattern in @('(?i)[A-Z]:\\Users\\[^\\\r\n" ]+', '(?i)[A-Z]:\\\\Users\\\\[^\\\r\n" ]+')) {
+            $content = [Regex]::Replace($content, $pattern, '<QA_PROFILE>')
+        }
+        Set-Content -LiteralPath $file.FullName -Value $content -Encoding utf8
+    }
 }
-if ($ledger.result -ne 'SMOKE_OBSERVED_PENDING_SCREENSHOT_REVIEW') { exit 1 }
+if ($ledger.result -notin @('SMOKE_OBSERVED_PENDING_SCREENSHOT_REVIEW', 'CORE_OBSERVED_PENDING_SCREENSHOT_REVIEW')) { exit 1 }
