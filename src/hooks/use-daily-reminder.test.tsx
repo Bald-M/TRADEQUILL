@@ -100,4 +100,37 @@ describe("useDailyReminder", () => {
     expect(mockedMarkReminderSent).not.toHaveBeenCalled();
     unmount();
   });
+
+  it("recalculates reminders and clears the old message after database replacement", async () => {
+    mockedInvoke.mockResolvedValue(undefined);
+    const { result, rerender } = renderHook(
+      ({ version }) => useDailyReminder(true, version),
+      { initialProps: { version: 0 } },
+    );
+    await waitFor(() => expect(result.current).toContain("已发送今日提醒"));
+    mockedGetDueReminder.mockResolvedValue(null);
+    rerender({ version: 1 });
+    await waitFor(() => expect(mockedGetDueReminder).toHaveBeenCalledTimes(2));
+    expect(result.current).toBe("");
+  });
+
+  it("does not mark the replacement database from an old pending delivery", async () => {
+    let finishDelivery!: () => void;
+    mockedInvoke.mockReturnValue(
+      new Promise<void>((resolve) => {
+        finishDelivery = resolve;
+      }),
+    );
+    const { result, rerender } = renderHook(
+      ({ enabled, version }) => useDailyReminder(enabled, version),
+      { initialProps: { enabled: true, version: 0 } },
+    );
+    await waitFor(() => expect(mockedInvoke).toHaveBeenCalledOnce());
+    rerender({ enabled: false, version: 0 });
+    mockedGetDueReminder.mockResolvedValue(null);
+    rerender({ enabled: true, version: 1 });
+    await act(async () => finishDelivery());
+    expect(mockedMarkReminderSent).not.toHaveBeenCalled();
+    expect(result.current).toBe("");
+  });
 });

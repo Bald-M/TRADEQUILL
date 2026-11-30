@@ -1,9 +1,24 @@
 use chrono::{NaiveDate, NaiveDateTime};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
+    },
+    time::Duration,
+};
 
+mod backup;
 pub mod commerce;
+mod restore;
+
+pub use restore::import_database;
+
+const DATABASE: &str = "tradequill.sqlite3";
+const ATTACHMENTS: &str = "attachments";
 
 const SCHEMA_VERSION: i64 = 4;
 const FOLLOW_UP_STAGES: [&str; 6] = ["new", "contacted", "quoted", "sampling", "won", "paused"];
@@ -23,6 +38,7 @@ pub struct WorkspaceStatus {
     database_path: String,
     attachments_path: String,
     schema_version: i64,
+    interrupted_restore: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -209,13 +225,76 @@ pub struct ReminderSummary {
     overdue: i64,
 }
 
+/// Business commands hold this shared; replacing the data holds it exclusively (backup spec 3.1).
+static DATA_GATE: RwLock<()> = RwLock::new(());
+static ID_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+static NEEDS_RESTART: AtomicBool = AtomicBool::new(false);
+
+/// Fails at once instead of queueing while local data is being replaced.
+pub fn shared_access() -> Result<RwLockReadGuard<'static, ()>, String> {
+    let guard = match DATA_GATE.try_read() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(error)) => error.into_inner(),
+        Err(TryLockError::WouldBlock) => return Err("正在替换本机数据，请稍后重试。".into()),
+    };
+    check_restart_required()?;
+    Ok(guard)
+}
+
+fn check_restart_required() -> Result<(), String> {
+    if NEEDS_RESTART.load(Ordering::Relaxed) {
+        return Err("上次替换本机数据未能回滚，请重启应用以恢复原有数据。".into());
+    }
+    Ok(())
+}
+
+/// After a failed rollback only a restart may touch the data again (startup recovery runs first).
+fn block_until_restart() {
+    NEEDS_RESTART.store(true, Ordering::Relaxed);
+}
+
+/// Waits for running commands to finish; later commands are rejected until the guard drops.
+fn exclusive_access() -> Result<RwLockWriteGuard<'static, ()>, String> {
+    let guard = DATA_GATE.write().unwrap_or_else(|error| error.into_inner());
+    check_restart_required()?;
+    Ok(guard)
+}
+
+fn unique_id() -> String {
+    format!(
+        "{}-{}",
+        chrono::Utc::now().format("%Y%m%d%H%M%S%3f"),
+        ID_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// Removes a staging folder (and its parent once empty) on every exit path, so a failure leaves
+/// no copy behind.
+struct StagingDir(PathBuf);
+
+impl Drop for StagingDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+        if let Some(parent) = self.0.parent() {
+            let _ = fs::remove_dir(parent);
+        }
+    }
+}
+
 /// Initialize only the application-owned directory. Never accept a path from the UI.
 pub fn initialize(data_dir: PathBuf) -> Result<WorkspaceStatus, String> {
+    fs::create_dir_all(&data_dir).map_err(|error| format!("无法打开本地工作区：{error}"))?;
+    restore::recover(&data_dir)?;
+    initialize_database(&data_dir)
+}
+
+fn initialize_database(data_dir: &Path) -> Result<WorkspaceStatus, String> {
     let initialize = || -> Result<WorkspaceStatus, Box<dyn std::error::Error>> {
-        fs::create_dir_all(&data_dir)?;
+        fs::create_dir_all(data_dir)?;
         let attachments_path = data_dir.join("attachments");
         fs::create_dir_all(&attachments_path)?;
-        let database_path = data_dir.join("tradequill.sqlite3");
+        let database_path = data_dir.join(DATABASE);
         let mut connection = configured_connection(&database_path)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut version: i64 =
@@ -331,12 +410,13 @@ pub fn initialize(data_dir: PathBuf) -> Result<WorkspaceStatus, String> {
             database_path: database_path.to_string_lossy().into_owned(),
             attachments_path: attachments_path.to_string_lossy().into_owned(),
             schema_version: SCHEMA_VERSION,
+            interrupted_restore: restore::ROLLED_BACK.load(Ordering::Relaxed),
         })
     };
     initialize().map_err(|error| format!("无法打开本地工作区：{error}"))
 }
 
-fn configured_connection(path: &PathBuf) -> rusqlite::Result<Connection> {
+fn configured_connection(path: &Path) -> rusqlite::Result<Connection> {
     let connection = Connection::open(path)?;
     connection.busy_timeout(Duration::from_secs(5))?;
     connection.pragma_update(None, "foreign_keys", "ON")?;

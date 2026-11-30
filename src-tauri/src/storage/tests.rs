@@ -555,4 +555,409 @@ fn failed_migration_rolls_back_schema_and_allows_retry() {
     );
 }
 
+fn customer_names(root: &TempData) -> Vec<String> {
+    business_snapshot(root.0.clone())
+        .expect("snapshot")
+        .customers
+        .into_iter()
+        .map(|customer| customer.name)
+        .collect()
+}
+
+fn backup_customer_names(backup: &Path) -> Vec<String> {
+    let manifest = backup::verify_archive(backup).expect("safety backup verifies");
+    assert_eq!(manifest.schema_version, SCHEMA_VERSION);
+    let extracted = TempData::new();
+    fs::create_dir_all(&extracted.0).unwrap();
+    let database = extracted.0.join("backup.sqlite3");
+    let mut archive = zip::ZipArchive::new(fs::File::open(backup).unwrap()).unwrap();
+    std::io::copy(
+        &mut archive.by_name("data/tradequill.sqlite3").unwrap(),
+        &mut fs::File::create(&database).unwrap(),
+    )
+    .unwrap();
+    let names: Vec<String> = Connection::open(&database)
+        .unwrap()
+        .prepare("SELECT name FROM customers")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(manifest.counts.customers, names.len() as i64);
+    names
+}
+
+/// Loads share the process-wide data gate, so tests that take it run one at a time.
+fn gate_serial() -> std::sync::MutexGuard<'static, ()> {
+    static GATE_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    GATE_TESTS.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+fn local_target() -> TempData {
+    let target = TempData::new();
+    save_customer(target.0.clone(), customer("Local contact")).expect("local customer");
+    target
+}
+
+fn current_source(name: &str) -> TempData {
+    let source = TempData::new();
+    save_customer(source.0.clone(), customer(name)).expect("source customer");
+    source
+}
+
+#[test]
+fn imports_and_migrates_selected_database_after_safety_backup() {
+    let _serial = gate_serial();
+    let source = TempData::new();
+    drop(legacy_schema2(&source));
+    let source_file = source.0.join("tradequill.sqlite3");
+    let source_bytes = fs::read(&source_file).expect("source bytes");
+    let source_modified = fs::metadata(&source_file).unwrap().modified().unwrap();
+    let target = local_target();
+
+    let name = import_database(target.0.clone(), &source_file).expect("import");
+    let backup = target.0.join("safety-backups").join(&name);
+
+    assert_eq!(customer_names(&target), vec!["Legacy contact"]);
+    assert_eq!(
+        initialize(target.0.clone()).unwrap().schema_version,
+        SCHEMA_VERSION
+    );
+    assert_eq!(fs::read(&source_file).unwrap(), source_bytes);
+    assert_eq!(
+        fs::metadata(&source_file).unwrap().modified().unwrap(),
+        source_modified
+    );
+    assert!(
+        name.starts_with("恢复前-") && name.ends_with(".tqbackup"),
+        "{name}"
+    );
+    assert_eq!(backup_customer_names(&backup), vec!["Local contact"]);
+    assert!(restore::leftovers(&target.0).is_empty());
+    assert!(target.0.join("attachments").is_dir());
+}
+
+fn folder_listing(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn opens_only_a_local_copy_of_a_shared_wal_database() {
+    let _serial = gate_serial();
+    let source = current_source("Remote contact");
+    let source_file = source.0.join("tradequill.sqlite3");
+    let connection = Connection::open(&source_file).unwrap();
+    let mode: String = connection
+        .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    drop(connection);
+    let before = folder_listing(&source.0);
+    let bytes = fs::read(&source_file).unwrap();
+    let target = local_target();
+
+    import_database(target.0.clone(), &source_file).expect("import");
+
+    assert_eq!(customer_names(&target), vec!["Remote contact"]);
+    assert_eq!(
+        folder_listing(&source.0),
+        before,
+        "no sidecars next to the source"
+    );
+    assert_eq!(fs::read(&source_file).unwrap(), bytes);
+}
+
+#[test]
+fn rejects_a_shared_file_that_is_still_being_written() {
+    let _serial = gate_serial();
+    let source = current_source("Remote contact");
+    let source_file = source.0.join("tradequill.sqlite3");
+    fs::write(source.0.join("tradequill.sqlite3-journal"), b"pending").unwrap();
+    let target = local_target();
+
+    let error = import_database(target.0.clone(), &source_file).expect_err("must reject");
+
+    assert!(
+        error.contains("未完成的写入记录") && error.contains("本机数据未改动"),
+        "{error}"
+    );
+    assert_eq!(customer_names(&target), vec!["Local contact"]);
+    assert!(restore::leftovers(&target.0).is_empty());
+}
+
+#[test]
+fn rejects_invalid_databases_without_touching_local_data() {
+    let _serial = gate_serial();
+    let target = local_target();
+    let other = TempData::new();
+    fs::create_dir_all(&other.0).unwrap();
+
+    let foreign = other.0.join("foreign.sqlite3");
+    Connection::open(&foreign)
+        .unwrap()
+        .execute_batch("CREATE TABLE notes (body TEXT);")
+        .unwrap();
+    let garbage = other.0.join("garbage.sqlite3");
+    fs::write(&garbage, b"not a database at all, just text").unwrap();
+    let newer = TempData::new();
+    initialize(newer.0.clone()).unwrap();
+    let newer_file = newer.0.join("tradequill.sqlite3");
+    Connection::open(&newer_file)
+        .unwrap()
+        .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+        .unwrap();
+
+    for (file, expected) in [
+        (&foreign, "不是 TradeQuill 数据库"),
+        (&garbage, "不是完整的数据库"),
+        (&newer_file, "更新版本"),
+    ] {
+        let error = import_database(target.0.clone(), file).expect_err("must reject");
+        assert!(error.contains(expected), "{error}");
+        assert!(error.contains("本机数据未改动"), "{error}");
+        assert_eq!(customer_names(&target), vec!["Local contact"]);
+    }
+    assert!(!target.0.join("safety-backups").exists());
+    assert!(restore::leftovers(&target.0).is_empty());
+}
+
+#[test]
+fn migration_failure_keeps_local_data_and_removes_staging() {
+    let _serial = gate_serial();
+    let source = TempData::new();
+    let connection = legacy_schema2(&source);
+    connection
+        .execute("CREATE TABLE knowledge_pages (conflict TEXT)", [])
+        .expect("simulate incompatible table");
+    drop(connection);
+    let target = local_target();
+
+    let error = import_database(target.0.clone(), &source.0.join("tradequill.sqlite3"))
+        .expect_err("migration must fail");
+
+    assert!(error.contains("无法升级到当前版本"), "{error}");
+    assert_eq!(customer_names(&target), vec!["Local contact"]);
+    assert!(!target.0.join("safety-backups").exists());
+    assert!(restore::leftovers(&target.0).is_empty());
+}
+
+#[test]
+fn failed_replacement_rolls_back_at_every_step() {
+    let _serial = gate_serial();
+    let source = current_source("Remote contact");
+    for step in [
+        restore::Step::MovedAside,
+        restore::Step::MovedIn,
+        restore::Step::Opened,
+    ] {
+        let target = local_target();
+        let fail = move |at: restore::Step| {
+            if at == step {
+                Err("模拟故障".to_string())
+            } else {
+                Ok(())
+            }
+        };
+        let error = restore::import_with(
+            target.0.clone(),
+            &source.0.join("tradequill.sqlite3"),
+            &fail,
+        )
+        .expect_err("injected failure");
+
+        assert!(
+            error.contains("模拟故障") && error.contains("已保留原有数据"),
+            "{error}"
+        );
+        assert!(error.contains("恢复前-"), "{error}");
+        assert_eq!(customer_names(&target), vec!["Local contact"], "{step:?}");
+        assert!(restore::leftovers(&target.0).is_empty(), "{step:?}");
+        assert!(target.0.join("attachments").is_dir(), "{step:?}");
+        let backups = fs::read_dir(target.0.join("safety-backups"))
+            .unwrap()
+            .count();
+        assert_eq!(backups, 1, "{step:?}");
+    }
+}
+
+#[test]
+fn restart_rolls_back_a_killed_swap_and_finishes_a_committed_one() {
+    let remote = current_source("Remote contact");
+    let remote_db = remote.0.join("tradequill.sqlite3");
+
+    let target = local_target();
+    restore::simulate_killed_swap(&target.0, &remote_db, false);
+    assert!(initialize(target.0.clone()).unwrap().interrupted_restore);
+    assert_eq!(customer_names(&target), vec!["Local contact"]);
+    assert!(restore::leftovers(&target.0).is_empty());
+
+    let target = local_target();
+    restore::simulate_killed_swap(&target.0, &remote_db, true);
+    initialize(target.0.clone()).unwrap();
+    assert_eq!(customer_names(&target), vec!["Remote contact"]);
+    assert!(restore::leftovers(&target.0).is_empty());
+}
+
+#[test]
+fn restart_rolls_back_a_swap_killed_halfway_and_drops_the_stray_journal() {
+    let target = local_target();
+    restore::simulate_killed_after_database_moved(&target.0);
+    initialize(target.0.clone()).unwrap();
+    assert_eq!(customer_names(&target), vec!["Local contact"]);
+    assert!(!target.0.join("tradequill.sqlite3-journal").exists());
+    assert!(target.0.join("attachments").is_dir());
+    assert!(restore::leftovers(&target.0).is_empty());
+}
+
+#[test]
+fn verification_rejects_tampered_backups() {
+    let _serial = gate_serial();
+    let target = local_target();
+    let source = current_source("Remote contact");
+    let name =
+        import_database(target.0.clone(), &source.0.join("tradequill.sqlite3")).expect("import");
+    let original = target.0.join("safety-backups").join(name);
+    let mut archive = zip::ZipArchive::new(fs::File::open(&original).unwrap()).unwrap();
+    let mut entries = Vec::new();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+        entries.push((entry.name().unwrap().into_owned(), bytes));
+    }
+    type Entries = Vec<(String, Vec<u8>)>;
+    let rewrite = |label: &str, change: &dyn Fn(&mut Entries)| {
+        let mut changed = entries.clone();
+        change(&mut changed);
+        let path = target.0.join(format!("{label}.tqbackup"));
+        let mut writer = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        for (entry, bytes) in &changed {
+            writer
+                .start_file(entry.as_str(), zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut writer, bytes).unwrap();
+        }
+        writer.finish().unwrap();
+        path
+    };
+    let flipped = rewrite("flipped", &|entries| {
+        let database = entries
+            .iter_mut()
+            .find(|(name, _)| name.starts_with("data/"))
+            .unwrap();
+        database.1[200] ^= 0xff;
+    });
+    let extra = rewrite("extra", &|entries| {
+        entries.push(("attachments/unlisted.txt".into(), b"x".to_vec()))
+    });
+    let missing = rewrite("missing", &|entries| {
+        entries.retain(|(name, _)| !name.starts_with("data/"))
+    });
+    for path in [flipped, extra, missing] {
+        assert!(backup::verify_archive(&path).is_err(), "{path:?}");
+    }
+    assert!(backup::verify_archive(&original).is_ok());
+}
+
+#[test]
+fn startup_removes_staging_but_keeps_previous_data_without_journal() {
+    let target = TempData::new();
+    for folder in [
+        ".restore-staging/old",
+        ".backup-staging/old",
+        ".restore-previous/old",
+    ] {
+        fs::create_dir_all(target.0.join(folder)).unwrap();
+    }
+    initialize(target.0.clone()).unwrap();
+    assert_eq!(restore::leftovers(&target.0), vec![".restore-previous"]);
+}
+
+#[test]
+fn keeps_only_the_three_newest_safety_backups() {
+    let _serial = gate_serial();
+    let target = local_target();
+    let source = current_source("Remote contact");
+    let mut created = Vec::new();
+    for _ in 0..4 {
+        let name = import_database(target.0.clone(), &source.0.join("tradequill.sqlite3"))
+            .expect("import");
+        created.push(target.0.join("safety-backups").join(name));
+    }
+    let mut kept: Vec<PathBuf> = fs::read_dir(target.0.join("safety-backups"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    kept.sort();
+    let mut newest = created[1..].to_vec();
+    newest.sort();
+    assert_eq!(kept, newest);
+}
+
+#[test]
+fn commands_are_rejected_while_data_is_replaced() {
+    let _serial = gate_serial();
+    let exclusive = exclusive_access().unwrap();
+    let error = shared_access().expect_err("gate is held");
+    assert!(error.contains("请稍后重试"), "{error}");
+    drop(exclusive);
+}
+
+#[test]
+fn queued_replacement_is_rejected_after_rollback_requires_restart() {
+    let _serial = gate_serial();
+    struct ResetRestart;
+    impl Drop for ResetRestart {
+        fn drop(&mut self) {
+            NEEDS_RESTART.store(false, Ordering::Relaxed);
+        }
+    }
+    let _reset = ResetRestart;
+    let exclusive = exclusive_access().unwrap();
+    let (started, waiting) = std::sync::mpsc::channel();
+    let queued = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        exclusive_access().map(|_| ()).unwrap_err()
+    });
+    waiting.recv().unwrap();
+    block_until_restart();
+    drop(exclusive);
+    assert!(queued.join().unwrap().contains("请重启应用"));
+    assert!(shared_access().unwrap_err().contains("请重启应用"));
+}
+
+#[test]
+fn rejects_the_working_database_and_its_symlink_without_writing() {
+    let _serial = gate_serial();
+    let target = local_target();
+    let database = target.0.join(DATABASE);
+    let before = fs::read(&database).unwrap();
+    let modified = fs::metadata(&database).unwrap().modified().unwrap();
+    let assert_rejected = |source: &Path| {
+        let error = import_database(target.0.clone(), source).unwrap_err();
+        assert!(error.contains("应用数据目录之外"), "{error}");
+        assert_eq!(fs::read(&database).unwrap(), before);
+        assert_eq!(
+            fs::metadata(&database).unwrap().modified().unwrap(),
+            modified
+        );
+        assert!(!target.0.join("safety-backups").exists());
+    };
+    assert_rejected(&database);
+    #[cfg(unix)]
+    {
+        let alias = TempData::new();
+        fs::create_dir_all(&alias.0).unwrap();
+        let link = alias.0.join("alias.sqlite3");
+        std::os::unix::fs::symlink(&database, &link).unwrap();
+        assert_rejected(&link);
+    }
+}
+
 mod commerce;

@@ -373,3 +373,44 @@ Windows 实机 UI、macOS Intel 实机、正式安装包安装、签名与公证
 ### 验证边界
 
 Windows 实际 WebView 交互、Windows/macOS Intel 实机、发行安装包安装、签名和公证未执行；远端构建与测试不能替代 Windows 实机验收。加载与前端错误状态由现有完整测试覆盖，本次不改变加载流程。未执行额外部署。
+
+## 2026-11-30：#75 手动加载数据库文件
+
+受测运行代码：`ea5039a`；macOS 15.2、Apple Silicon arm64。使用独立应用标识 `com.tradequill.importtest75` 的调试 `.app`，窗口配置为 900 × 600；全部样本为临时目录中的合成数据，未访问正式业务数据。
+
+### 自动化与原生编译
+
+- `pnpm format:check`、`pnpm build`（含 typecheck）、`cargo fmt --manifest-path src-tauri/Cargo.toml --check`、`pnpm check:rust` 通过。
+- `pnpm exec vitest run --maxWorkers=2 --testTimeout=30000`：16 文件、108 个测试通过。首次默认并发运行遇到机器负载导致的 5 秒超时；本地降低并发并延长单测超时后通过，仓库及 CI 的默认设置未修改。
+- `cargo test --manifest-path src-tauri/Cargo.toml --locked`：63 passed、1 ignored（既有系统钥匙串测试）。覆盖旧库迁移、源文件字节与修改时间、备份内容及保留 3 份、非法文件与迁移失败、三处替换故障回滚、启动中断恢复，以及回滚失败后等待中的替换被拒绝。
+- `pnpm tauri build --debug --bundles app --config <临时验收配置>` 通过，生成并运行 macOS arm64 调试应用。配置只覆盖应用标识、名称与窗口尺寸；不是发布安装包、签名或公证验收。
+- Standards 与 Spec 两项本地代码审查的有效发现均已修复并复审通过。
+
+### macOS 真实桌面流程
+
+- 本机预置客户 `Local safety contact`。取消系统文件选择、取消原生覆盖确认后，本机仍保留原数据，未生成安全备份。
+- 选择带客户 `Import test contact` 的 schema 2 数据库，确认后显示带 `.tqbackup` 文件名的成功提示；客户页显示导入的客户，本机 schema 为 4。
+- 回读首次安全备份，清单中的大小和 SHA-256 均匹配；包内数据库完整性检查通过，仍含加载前的 `Local safety contact`。加载后源文件的 SHA-256 和修改时间与加载前一致。
+- 分别选择损坏文件、普通 SQLite 数据库、schema 99 的 TradeQuill 数据库，显示对应拒绝原因与“本机数据未改动”。后两项实测前后，本机数据库字节、修改时间与备份数量完全相同；三类拒绝的统一不变性另有 Rust 测试覆盖。
+- 失败后选择入口仍可用；Tab/Shift+Tab 可聚焦选择按钮，Enter 打开系统文件选择，Escape 取消。
+- 900 × 600 窗口下，浅色/深色的加载说明、选择按钮、成功/失败文案均无横向溢出，长备份文件名可换行；设置内容可滚动。加载和重新连接期间的导航禁用、完成后恢复由前端回归测试覆盖。
+
+截图已滚动避开个人路径，仅显示合成验收数据：
+
+- [浅色成功状态](assets/import-database/light-success.png)
+- [深色成功状态](assets/import-database/dark-success.png)
+- [深色失败状态](assets/import-database/dark-error.png)
+
+### 集成复验与延迟响应回归
+
+`9f04093`（合入 main #39 前）包含 main #79 的表单控件更新、本机暂存副本隔离和快照代次保护。`pnpm format:check`、`pnpm build` 与前端完整测试通过（17 文件、119 passed）；本票涉及的存储核心与 `be9becf` 一致，格式、Clippy 和完整测试通过（65 passed、1 ignored），新增覆盖 WAL 源目录不生成旁路文件以及未退出写入的源文件被拒绝。
+
+用延迟 Promise 模拟旧数据库 IPC 响应最后到达：旧客户快照、旧交易快照成功、旧交易快照失败，以及旧请求收尾时新交易快照仍在加载，共 4 个场景在修正前稳定失败，增加工作区代次检查后全部通过。导入成功即让旧代次失效，其响应不再覆盖新数据、错误或加载状态。
+
+`d227615` 合入 main #39 后再次执行格式、前端构建、Clippy 与完整测试：前端 17 文件、126 passed；Rust 67 passed、1 ignored。
+
+后续两项保护由 Rust/前端回归测试验证，未重复原生桌面操作；上述桌面流程和截图仍对应 `ea5039a`，加载入口与视觉布局未改变。
+
+### 未验证
+
+Windows 原生界面、文件对话框和运行流程未在 Windows 实机执行；跨平台编译与测试以本 PR 最新提交的 GitHub Actions 结果为准。未做 NAS 实际传输、真实业务库导入、发布包签名或公证。空间预检、附件文件名 NFC 规范化、完整备份/恢复界面仍按 `backup-restore.md` 与 #81–#83 后续范围处理。
