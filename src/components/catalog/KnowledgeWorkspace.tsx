@@ -203,7 +203,8 @@ export function KnowledgeWorkspace({
       const next = await searchKnowledge({
         query,
         allProducts: scopedDocuments.length ? false : allProducts,
-        productIds: scopedDocuments.length || allProducts ? [] : selectedProducts,
+        productIds:
+          scopedDocuments.length || allProducts ? [] : selectedProducts,
         documentIds: scopedDocuments.map((document) => document.id),
         includeGeneral: scopedDocuments.length ? false : includeGeneral,
         tags: tagList,
