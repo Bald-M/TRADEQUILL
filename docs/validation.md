@@ -2,7 +2,7 @@
 
 环境：macOS Apple Silicon；Node 22.22.2、pnpm 11.19.0、Rust 1.98.0。
 
-增量记录：[Issue #24 本地取材与人工问答草稿](validation/issue24.md)（不代表模型生成已完成）。
+增量记录：[Issue #24 本地取材与人工问答草稿](validation/issue24.md)（不代表模型生成已完成）。[Issue #25 竞品对比本地人工阶段](validation/issue25.md)（不代表搜索取证或模型总结已完成）。
 
 ## 已通过
 
