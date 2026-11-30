@@ -127,9 +127,9 @@ function Core-PrepareRestore([string]$Path, [string]$Label) {
     return $tree
 }
 
-function Core-Restore([string]$Path, [string]$Label, [int]$SourceSchema = 5) {
+function Core-Restore([string]$Path, [string]$Label, [int]$SourceSchema = 5, [int]$TargetSchema = 5) {
     $tree = Core-PrepareRestore $Path $Label
-    if ($SourceSchema -lt 5 -and -not (Core-Text $tree).Contains('将升级到 schema 5')) { throw 'Legacy migration target is not shown' }
+    if ($SourceSchema -lt $TargetSchema -and -not (Core-Text $tree).Contains("将升级到 schema $TargetSchema")) { throw 'Legacy migration target is not shown' }
     $before = Core-Residue "$Label-before-confirm"
     $preReplacement = Core-Python 'fingerprint' $script:qaDataDir "$Label-before-safety-fingerprint" @('--projection')
     Core-InvokeButton '替换为此备份' "$Label-confirm"

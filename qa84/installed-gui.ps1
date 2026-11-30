@@ -263,9 +263,16 @@ public static class Qa84Window {
         $ledger.scope = 'Real 15-minute installed-GUI token expiry only; other advanced scenes separate'
         Invoke-ExpiryScenes $data $exe.FullName $mainHwnd
     }
+    if ($config.suite -eq 'compat-six') {
+        . (Join-Path $PSScriptRoot 'core-scenes.ps1')
+        . (Join-Path $PSScriptRoot 'compat-six-scenes.ps1')
+        $ledger.scope = 'Targeted installed schema6 compatibility and nonempty-draft roundtrip; historical schema5 matrix separate'
+        Invoke-CompatSixScenes $data $exe.FullName $mainHwnd
+    }
     $ledger.result = switch ([string]$config.suite) {
         'core' { 'CORE_OBSERVED_PENDING_SCREENSHOT_REVIEW' }
         'expiry' { 'EXPIRY_OBSERVED_PENDING_SCREENSHOT_REVIEW' }
+        'compat-six' { 'SCHEMA6_COMPAT_OBSERVED_PENDING_SCREENSHOT_REVIEW' }
         default { 'SMOKE_OBSERVED_PENDING_SCREENSHOT_REVIEW' }
     }
 } catch {
@@ -285,4 +292,4 @@ public static class Qa84Window {
         Set-Content -LiteralPath $file.FullName -Value $content -Encoding utf8
     }
 }
-if ($ledger.result -notin @('SMOKE_OBSERVED_PENDING_SCREENSHOT_REVIEW', 'CORE_OBSERVED_PENDING_SCREENSHOT_REVIEW', 'EXPIRY_OBSERVED_PENDING_SCREENSHOT_REVIEW')) { exit 1 }
+if ($ledger.result -notin @('SMOKE_OBSERVED_PENDING_SCREENSHOT_REVIEW', 'CORE_OBSERVED_PENDING_SCREENSHOT_REVIEW', 'EXPIRY_OBSERVED_PENDING_SCREENSHOT_REVIEW', 'SCHEMA6_COMPAT_OBSERVED_PENDING_SCREENSHOT_REVIEW')) { exit 1 }

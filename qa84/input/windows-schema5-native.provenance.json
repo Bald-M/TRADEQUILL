@@ -1,0 +1,9 @@
+{
+  "file": "windows-schema5-native.tqbackup",
+  "bytes": 9085,
+  "sha256": "50f72f03d51da9044b4585374dacfa2fd0a1f99fc8ee1ab67133199e1ea439e5",
+  "origin": "Genuine schema5 installed Windows x64 GUI Native Save export from QA run46394518008; copied byte-for-byte, all synthetic.",
+  "candidateSha": "55e95e552800b08cc424c5b4e39b0f34ac1169b3",
+  "packageRun": "46386512980",
+  "qaRun": "46394518008"
+}

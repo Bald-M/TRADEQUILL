@@ -110,9 +110,15 @@ def prepare_backup_noise(root):
     return {"previewInserted": True, "deletedMarkerPresentInLiveFile": DELETED_MARKER in (root / "tradequill.sqlite3").read_bytes()}
 
 
-def mutate(root):
+def mutate(root, delete_answer_drafts=False):
     owned_data(root, write=True)
+    answer_count = None
     with closing(sqlite3.connect(root / "tradequill.sqlite3")) as db, db:
+        if delete_answer_drafts:
+            answer_count = db.execute("SELECT count(*) FROM knowledge_answers").fetchone()[0]
+            if answer_count < 1:
+                raise ValueError("Schema6 restore proof requires nonempty original answer drafts")
+            db.execute("DELETE FROM knowledge_answers")
         customer_id, original_name = db.execute("SELECT id,name FROM customers ORDER BY id LIMIT 1").fetchone()
         db.execute("UPDATE customers SET name=?,notes=? WHERE id=?", ("QA84 Mutated Buyer", "Synthetic offline mutation before GUI restore", customer_id))
         db.execute("UPDATE knowledge_contents SET file_bytes=? WHERE id=(SELECT min(id) FROM knowledge_contents)", (b"QA84 altered synthetic BLOB",))
@@ -120,7 +126,35 @@ def mutate(root):
     if not attachments:
         raise ValueError("Expected seeded attachment")
     attachments[0].write_bytes(b"QA84 altered synthetic attachment")
-    return {"originalName": original_name, "mutatedName": "QA84 Mutated Buyer", "customerId": customer_id}
+    return {"originalName": original_name, "mutatedName": "QA84 Mutated Buyer", "customerId": customer_id, "deletedAnswerDrafts": answer_count}
+
+
+def schema5_preserved_on6(archive_path, current):
+    """Permit only the documented new EMPTY answers table; compare all old data exactly."""
+    with tempfile.TemporaryDirectory(prefix="qa84-upgrade6-", dir=os.environ.get("RUNNER_TEMP")) as scratch:
+        root = Path(scratch)
+        manifest = extract_valid_archive(archive_path, root)
+        before = fingerprint(root)
+        after = fingerprint(current)
+        failures = []
+        if manifest["schemaVersion"] != 5 or before["schemaVersion"] != 5 or after["schemaVersion"] != 6:
+            failures.append("Expected genuine source5 and migrated target6")
+        if not before["healthy"] or not after["healthy"]:
+            failures.append("Source/target database integrity or foreign keys")
+        for table, state in before["tables"].items():
+            if state != after["tables"].get(table):
+                failures.append("Original table changed or missing: " + table)
+        added = set(after["tables"]) - set(before["tables"])
+        if added != {"knowledge_answers"}:
+            failures.append("Unexpected added tables: " + ",".join(sorted(added)))
+        answers = after["tables"].get("knowledge_answers", {})
+        expected_columns = ["id", "request_key", "payload_hash", "revision", "data", "created_at", "updated_at"]
+        if answers.get("rows") != 0 or answers.get("columns") != expected_columns:
+            failures.append("Only documented empty knowledge_answers layout is a valid new-table difference")
+        if before["attachments"] != after["attachments"]:
+            failures.append("Attachment paths/bytes changed")
+        return {"sourceSchema": 5, "targetSchema": 6, "failures": failures, "sourceArchiveSha256": sha(archive_path.read_bytes()),
+                "sourceTableCount": len(before["tables"]), "targetTableCount": len(after["tables"]), "newAnswerRows": answers.get("rows"), "targetHealthy": after["healthy"]}
 
 
 def legacy_preserved(archive_path, current):
@@ -162,10 +196,11 @@ def legacy_preserved(archive_path, current):
 
 
 parser = argparse.ArgumentParser()
-parser.add_argument("operation", choices=["fingerprint", "archive", "noise", "mutate", "legacy"])
+parser.add_argument("operation", choices=["fingerprint", "archive", "noise", "mutate", "legacy", "upgrade-six"])
 parser.add_argument("path", type=Path)
 parser.add_argument("--archive", type=Path)
 parser.add_argument("--projection", "--project-backup", dest="project_backup", action="store_true")
+parser.add_argument("--delete-answer-drafts", action="store_true")
 args = parser.parse_args()
 path = args.path.resolve()
 if args.operation != "archive":
@@ -173,6 +208,7 @@ if args.operation != "archive":
 if args.operation == "fingerprint": result = fingerprint(path, args.project_backup)
 elif args.operation == "archive": result = archive_evidence(path)
 elif args.operation == "noise": result = prepare_backup_noise(path)
-elif args.operation == "mutate": result = mutate(path)
+elif args.operation == "mutate": result = mutate(path, args.delete_answer_drafts)
+elif args.operation == "upgrade-six": result = schema5_preserved_on6(args.archive.resolve(), path)
 else: result = legacy_preserved(args.archive.resolve(), path)
 print(json.dumps(result, ensure_ascii=False, indent=2))
