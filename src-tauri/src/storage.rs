@@ -20,7 +20,7 @@ pub use restore::import_database;
 const DATABASE: &str = "tradequill.sqlite3";
 const ATTACHMENTS: &str = "attachments";
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 const FOLLOW_UP_STAGES: [&str; 6] = ["new", "contacted", "quoted", "sampling", "won", "paused"];
 const SAMPLE_STAGES: [&str; 6] = [
     "requested",
@@ -404,6 +404,11 @@ fn initialize_database(data_dir: &Path) -> Result<WorkspaceStatus, String> {
         }
         if version == 3 {
             transaction.execute_batch(include_str!("storage/commerce/schema.sql"))?;
+            version = 4;
+        }
+        if version == 4 {
+            crate::catalog::content::migrate(&transaction)?;
+            transaction.pragma_update(None, "user_version", 5)?;
         }
         transaction.commit()?;
         Ok(WorkspaceStatus {
