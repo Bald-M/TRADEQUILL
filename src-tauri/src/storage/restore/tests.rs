@@ -265,20 +265,44 @@ fn restores_all_business_tables_pdf_versions_history_and_attachment_hashes() {
     let legacy = include_str!("../fixtures/schema_v2.sql");
     db.execute_batch(&legacy[legacy.find("INSERT INTO customers(").unwrap()..])
         .unwrap();
+    let expected_versions: Vec<(i64, i64, Vec<u8>)> = db
+        .prepare(
+            "SELECT v.version,v.content_id,c.file_bytes FROM knowledge_versions v
+         JOIN knowledge_contents c ON c.id=v.content_id ORDER BY v.version",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(expected_versions.len(), 3);
+    assert_ne!(expected_versions[0].1, expected_versions[1].1);
+    assert_eq!(expected_versions[1].1, expected_versions[2].1);
+    assert_eq!(expected_versions[1].2, expected_versions[2].2);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM knowledge_contents", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
     drop(db);
     let expected = business_tables(data.path());
     let expected_files = attachment_hashes(&data.path().join(ATTACHMENTS));
     let output = tempfile::tempdir().unwrap();
-    let archive = output.path().join("full-schema4.tqbackup");
+    let archive = output
+        .path()
+        .join(format!("full-schema{SCHEMA_VERSION}.tqbackup"));
     backup::create_backup(data.path(), &archive).unwrap();
     let original_archive = fs::read(&archive).unwrap();
     let db = configured_connection(&data.path().join(DATABASE)).unwrap();
-    db.execute_batch("UPDATE customers SET name='Changed'; DELETE FROM knowledge_pages; UPDATE knowledge_versions SET file_bytes=X'00'; DELETE FROM reminder_deliveries; INSERT INTO customers(name) VALUES('Target only');").unwrap();
+    db.execute_batch("UPDATE customers SET name='Changed'; DELETE FROM knowledge_content_pages; UPDATE knowledge_contents SET file_bytes=X'00'; DELETE FROM reminder_deliveries; INSERT INTO customers(name) VALUES('Target only');").unwrap();
     drop(db);
     fs::remove_file(data.path().join("attachments/nested/sample.bin")).unwrap();
     fs::write(data.path().join("attachments/target-only.bin"), b"target").unwrap();
     let runtime = RestoreRuntime::default();
     let prepared = runtime.prepare_restore(data.path(), &archive).unwrap();
+    assert_eq!(prepared.backup.schema_version, SCHEMA_VERSION);
+    assert_eq!(prepared.target_schema_version, SCHEMA_VERSION);
     assert_eq!(prepared.backup.counts.customers, 2);
     assert_eq!(prepared.current.customers, 3);
     configured_connection(&data.path().join(DATABASE))
@@ -291,6 +315,29 @@ fn restores_all_business_tables_pdf_versions_history_and_attachment_hashes() {
         .confirm_restore(data.path(), &prepared.token)
         .unwrap();
     assert_eq!(business_tables(data.path()), expected);
+    let restored = configured_connection(&data.path().join(DATABASE)).unwrap();
+    let actual_versions: Vec<(i64, i64, Vec<u8>)> = restored
+        .prepare(
+            "SELECT v.version,v.content_id,c.file_bytes FROM knowledge_versions v
+         JOIN knowledge_contents c ON c.id=v.content_id ORDER BY v.version",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(actual_versions, expected_versions);
+    assert_eq!(
+        restored
+            .query_row(
+                "SELECT current_version FROM knowledge_documents WHERE id=1",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        3
+    );
+    drop(restored);
     assert_eq!(
         attachment_hashes(&data.path().join(ATTACHMENTS)),
         expected_files
@@ -708,6 +755,203 @@ fn schema_two_and_three_archives_migrate_only_the_verified_copy() {
         assert_eq!(fs::read(source.path().join(DATABASE)).unwrap(), original_db);
         assert!(leftovers(target.path()).is_empty());
     }
+}
+
+#[test]
+fn a_genuine_schema_four_archive_restores_pdf_history_as_shared_content() {
+    let _serial = crate::storage::tests::gate_serial();
+    let source = backup::tests::legacy_schema_four_data();
+    let db = configured_connection(&source.path().join(DATABASE)).unwrap();
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        4
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='knowledge_contents'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    type Version = (i64, String, String, String, String, Vec<u8>);
+    let versions = |db: &Connection, sql: &str| -> Vec<Version> {
+        db.prepare(sql)
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let pages = |db: &Connection, sql: &str| -> Vec<(i64, i64, String)> {
+        db.prepare(sql)
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let expected_versions = versions(&db,
+        "SELECT version,format,file_name,digest,created_at,file_bytes FROM knowledge_versions ORDER BY version");
+    let expected_pages = pages(
+        &db,
+        "SELECT version,page,text FROM knowledge_pages ORDER BY version,page",
+    );
+    assert_eq!(expected_versions.len(), 3);
+    assert_ne!(expected_versions[0].5, expected_versions[1].5);
+    assert_eq!(expected_versions[1].5, expected_versions[2].5);
+    assert!(expected_versions
+        .iter()
+        .all(|version| version.5.starts_with(b"%PDF-")));
+    assert_eq!(
+        expected_pages,
+        vec![
+            (1, 1, "Version one".into()),
+            (2, 1, "Version two".into()),
+            (2, 2, "Second page".into()),
+            (3, 1, "Version two".into()),
+            (3, 2, "Second page".into()),
+        ]
+    );
+    let expected_customers: Vec<String> = db
+        .prepare("SELECT name FROM customers ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    drop(db);
+    let original_database = fs::read(source.path().join(DATABASE)).unwrap();
+    // Build an old-format snapshot on a separate copy: transient previews and free pages never
+    // belong to a backup, and opening it through today's startup would upgrade it prematurely.
+    let snapshot = tempfile::tempdir().unwrap();
+    let snapshot_database = snapshot.path().join(DATABASE);
+    fs::write(&snapshot_database, &original_database).unwrap();
+    let copied = configured_connection(&snapshot_database).unwrap();
+    copied
+        .execute_batch("DELETE FROM knowledge_import_previews; VACUUM;")
+        .unwrap();
+    drop(copied);
+    let archive = source.path().join("genuine-schema4.tqbackup");
+    database_archive(
+        &archive,
+        &fs::read(snapshot_database).unwrap(),
+        4,
+        |manifest| {
+            manifest["counts"]["knowledgeDocuments"] = 1.into();
+        },
+    );
+    let original_archive = fs::read(&archive).unwrap();
+    let target = named_data("Original buyer");
+    let original_target = fs::read(target.path().join(DATABASE)).unwrap();
+    let runtime = RestoreRuntime::default();
+    let prepared = runtime.prepare_restore(target.path(), &archive).unwrap();
+    assert_eq!(prepared.backup.schema_version, 4);
+    assert_eq!(prepared.backup.counts.knowledge_documents, 1);
+    assert_eq!(prepared.target_schema_version, SCHEMA_VERSION);
+    assert_eq!(
+        fs::read(target.path().join(DATABASE)).unwrap(),
+        original_target
+    );
+    assert!(!target.path().join(backup::SAFETY_BACKUPS).exists());
+    let result = runtime
+        .confirm_restore(target.path(), &prepared.token)
+        .unwrap();
+    let restored = configured_connection(&target.path().join(DATABASE)).unwrap();
+    assert_eq!(
+        restored
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        SCHEMA_VERSION
+    );
+    assert_eq!(versions(&restored,
+        "SELECT v.version,v.format,v.file_name,v.digest,v.created_at,c.file_bytes FROM knowledge_versions v
+         JOIN knowledge_contents c ON c.id=v.content_id ORDER BY v.version"), expected_versions);
+    assert_eq!(
+        pages(
+            &restored,
+            "SELECT v.version,p.page,p.text FROM knowledge_versions v
+         JOIN knowledge_content_pages p ON p.content_id=v.content_id ORDER BY v.version,p.page"
+        ),
+        expected_pages
+    );
+    let references: Vec<i64> = restored
+        .prepare("SELECT content_id FROM knowledge_versions ORDER BY version")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(references.len(), 3);
+    assert_ne!(references[0], references[1]);
+    assert_eq!(references[1], references[2]);
+    assert_eq!(
+        restored
+            .query_row("SELECT count(*) FROM knowledge_contents", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        restored
+            .query_row(
+                "SELECT current_version FROM knowledge_documents",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        3
+    );
+    assert_eq!(
+        restored
+            .query_row(
+                "SELECT count(*) FROM knowledge_import_previews",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        0
+    );
+    drop(restored);
+    let mut actual_customers: Vec<_> = crate::storage::business_snapshot(target.path().into())
+        .unwrap()
+        .customers
+        .into_iter()
+        .map(|customer| customer.name)
+        .collect();
+    actual_customers.sort();
+    assert_eq!(actual_customers, expected_customers);
+    assert_eq!(
+        fs::read_dir(target.path().join(ATTACHMENTS))
+            .unwrap()
+            .count(),
+        0
+    );
+    backup::verify_backup(
+        target.path(),
+        &target
+            .path()
+            .join(backup::SAFETY_BACKUPS)
+            .join(result.safety_backup_file_name),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(source.path().join(DATABASE)).unwrap(),
+        original_database
+    );
+    assert_eq!(fs::read(&archive).unwrap(), original_archive);
+    assert!(leftovers(target.path()).is_empty());
 }
 
 #[test]
