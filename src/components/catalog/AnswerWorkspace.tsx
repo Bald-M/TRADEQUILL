@@ -6,6 +6,7 @@ import {
   type FormEvent,
 } from "react";
 import { Dialog } from "radix-ui";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/input";
@@ -335,7 +336,7 @@ export function AnswerWorkspace({
       const records = await refresh();
       const latest = records?.find((record) => record.id === answer.id);
       if (!latest) throw new Error("问答已删除或列表已变化，请刷新后重试。");
-      await navigator.clipboard.writeText(answerCopyText(latest));
+      await writeText(answerCopyText(latest));
       setMessage("已核对引用状态并复制人工草稿，请再次核对后使用。");
     } catch (failure) {
       setError(`复制失败：${catalogError(failure)}`);

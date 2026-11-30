@@ -11,9 +11,12 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import type { KnowledgeSummary, ProductRecord } from "@/lib/catalog";
 import * as api from "@/lib/knowledge-answers";
 import { AnswerWorkspace } from "./AnswerWorkspace";
+
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn() }));
 
 vi.mock("@/lib/knowledge-answers", async (original) => ({
   ...(await original<typeof import("@/lib/knowledge-answers")>()),
@@ -82,6 +85,7 @@ beforeEach(() => {
     reachedLimit: false,
   });
   vi.mocked(api.saveKnowledgeAnswer).mockResolvedValue(saved);
+  vi.mocked(writeText).mockResolvedValue(undefined);
 });
 afterEach(cleanup);
 
@@ -343,11 +347,6 @@ it("requires explicit delete confirmation and preserves a failed deletion", asyn
 });
 
 it("rechecks reference validity before copying a saved answer", async () => {
-  const writeText = vi.fn().mockResolvedValue(undefined);
-  Object.defineProperty(navigator, "clipboard", {
-    configurable: true,
-    value: { writeText },
-  });
   vi.mocked(api.listKnowledgeAnswers)
     .mockResolvedValueOnce([saved])
     .mockResolvedValue([{ ...saved, referenceStates: ["deleted"] }]);
@@ -356,8 +355,27 @@ it("rechecks reference validity before copying a saved answer", async () => {
     await screen.findByRole("button", { name: "复制答案和引用" }),
   );
   await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
-  expect(writeText.mock.calls[0][0]).toContain("来源已删除");
-  expect(writeText.mock.calls[0][0]).toContain("人工核对后答复");
+  expect(vi.mocked(writeText).mock.calls[0][0]).toContain("来源已删除");
+  expect(vi.mocked(writeText).mock.calls[0][0]).toContain("人工核对后答复");
+});
+
+it("reports a native copy failure without changing the saved answer and allows retry", async () => {
+  vi.mocked(api.listKnowledgeAnswers).mockResolvedValue([saved]);
+  vi.mocked(writeText).mockRejectedValueOnce(
+    new Error("clipboard unavailable"),
+  );
+  view();
+  await userEvent.click(
+    await screen.findByRole("button", { name: "复制答案和引用" }),
+  );
+  expect(await screen.findByRole("alert")).toHaveTextContent("复制失败");
+  expect(screen.getByText(saved.question)).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "复制答案和引用" }));
+  expect(await screen.findByRole("status")).toHaveTextContent(
+    "已核对引用状态并复制",
+  );
+  expect(api.saveKnowledgeAnswer).not.toHaveBeenCalled();
+  expect(api.deleteKnowledgeAnswer).not.toHaveBeenCalled();
 });
 
 it("does not let a late source response replace the next opened source", async () => {
