@@ -18,6 +18,8 @@ const MAX_COMPETITORS: usize = 5;
 const MAX_DIMENSIONS: usize = 30;
 /// Evidence older than this is shown as possibly outdated.
 const STALE_AFTER_DAYS: i64 = 180;
+/// Prices collected further apart than this are not treated as the same moment.
+const PRICE_DATE_SPREAD_DAYS: i64 = 90;
 const CURRENCIES: [&str; 6] = ["USD", "CNY", "EUR", "GBP", "JPY", "HKD"];
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -223,6 +225,9 @@ pub fn product_facts(dir: PathBuf, product_id: i64) -> Result<Vec<ProductFact>, 
 
 fn normalize(mut report: Report) -> Result<Report, String> {
     report.title = text(&report.title, "报告标题", 120, true)?;
+    if report.title.contains('\n') {
+        return Err("报告标题不能换行。".into());
+    }
     report.summary = text(&report.summary, "差异摘要", 8000, false)?;
     report.open_questions = text(&report.open_questions, "待核实问题", 4000, false)?;
 
@@ -253,8 +258,9 @@ fn normalize(mut report: Report) -> Result<Report, String> {
         if subject.role != Role::Own && subject.product_id.is_some() {
             return Err("只有本方产品可以关联产品档案。".into());
         }
-        // Same name and model twice is almost always a mis-match of one company.
-        if !names.insert(subject_label(subject).to_lowercase()) {
+        // Same name, model and company twice is almost always one object entered twice.
+        let identity = format!("{}\n{}", subject_label(subject), subject.company).to_lowercase();
+        if !names.insert(identity) {
             return Err(format!(
                 "对象「{}」重复，请用型号或企业区分同名对象。",
                 subject_label(subject)
@@ -274,7 +280,7 @@ fn normalize(mut report: Report) -> Result<Report, String> {
     }
 
     let mut positions = BTreeSet::new();
-    let max_day = today() + chrono::Duration::days(1);
+    let max_day = today();
     for cell in &mut report.cells {
         let subject = report
             .subjects
@@ -307,17 +313,25 @@ fn normalize(mut report: Report) -> Result<Report, String> {
         if date > max_day {
             return Err(format!("{place}来源日期不能晚于今天。"));
         }
-        if evidence.kind == EvidenceKind::ProductArchive
-            && (subject.role != Role::Own || subject.product_id.is_none())
-        {
-            return Err(format!(
-                "{place}只有关联了产品档案的本方产品能使用档案来源。"
-            ));
+        if evidence.kind == EvidenceKind::ProductArchive {
+            if subject.role != Role::Own || subject.product_id.is_none() {
+                return Err(format!(
+                    "{place}只有关联了产品档案的本方产品能使用档案来源。"
+                ));
+            }
+            // The archive holds no prices, and an archive label must not cover typed text.
+            if dimension.kind == DimensionKind::Price || cell.value != evidence.excerpt {
+                return Err(format!(
+                    "{place}产品档案来源只能用于原样带入的文本内容；修改过的内容请改用其他证据类型。"
+                ));
+            }
         }
         match (dimension.kind, cell.price.as_mut()) {
             (DimensionKind::Price, Some(price)) => {
-                price.amount = super::positive_decimal(Some(price.amount.clone()))?
-                    .ok_or(format!("{place}价格金额必须是正数。"))?;
+                let invalid = || format!("{place}价格金额必须是正数，最多 9 位整数和 3 位小数。");
+                price.amount = super::positive_decimal(Some(price.amount.clone()))
+                    .map_err(|_| invalid())?
+                    .ok_or_else(invalid)?;
                 price.currency = price.currency.trim().to_uppercase();
                 if !CURRENCIES.contains(&price.currency.as_str()) {
                     return Err(format!("{place}币种需为 {}。", CURRENCIES.join("/")));
@@ -383,12 +397,19 @@ pub fn price_checks(report: &Report) -> Vec<PriceCheck> {
         .enumerate()
         .filter(|(_, d)| d.kind == DimensionKind::Price)
         .map(|(index, _)| {
-            let prices: Vec<&Price> = report
+            let priced: Vec<(&Price, Option<NaiveDate>)> = report
                 .cells
                 .iter()
                 .filter(|c| c.dimension == index && c.status == CellStatus::Known)
-                .filter_map(|c| c.price.as_ref())
+                .filter_map(|c| {
+                    let date = c
+                        .evidence
+                        .as_ref()
+                        .and_then(|e| NaiveDate::parse_from_str(&e.observed_on, "%Y-%m-%d").ok());
+                    c.price.as_ref().map(|p| (p, date))
+                })
                 .collect();
+            let prices: Vec<&Price> = priced.iter().map(|(p, _)| *p).collect();
             let mut reasons = Vec::new();
             if prices.len() < 2 {
                 reasons.push("少于两个已知价格，无法比较。".to_string());
@@ -405,8 +426,18 @@ pub fn price_checks(report: &Report) -> Vec<PriceCheck> {
                 if differs(&|p| p.terms.to_lowercase()) {
                     reasons.push("贸易、含税或运费条件不同。".into());
                 }
-                if differs(&|p| format!("{:?}", p.min_quantity)) {
-                    reasons.push("起订数量阶梯不同或未知。".into());
+                if prices.iter().any(|p| p.min_quantity.is_none()) {
+                    reasons.push("有价格的起订数量未知。".into());
+                } else if differs(&|p| format!("{:?}", p.min_quantity)) {
+                    reasons.push("起订数量阶梯不同。".into());
+                }
+                let dates: Vec<NaiveDate> = priced.iter().filter_map(|(_, d)| *d).collect();
+                if let (Some(first), Some(last)) = (dates.iter().min(), dates.iter().max()) {
+                    if (*last - *first).num_days() > PRICE_DATE_SPREAD_DAYS {
+                        reasons.push(format!(
+                            "价格采集日期相差超过 {PRICE_DATE_SPREAD_DAYS} 天。"
+                        ));
+                    }
                 }
             }
             PriceCheck {
@@ -533,7 +564,7 @@ pub fn save_report(dir: PathBuf, input: SaveInput) -> Result<ReportView, String>
                 )
                 .map_err(db_error)?;
             if changed == 0 {
-                return Err("报告已在别处修改，请保留当前内容并刷新后核对。".into());
+                return Err("报告已在别处修改，本次修改未保存。请先复制需要保留的内容，取消后重新打开最新版本。".into());
             }
             id
         }

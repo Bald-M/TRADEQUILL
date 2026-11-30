@@ -92,8 +92,12 @@ export function CompetitorWorkspace({
   }, [editor, onEditing]);
   useEffect(() => () => onEditing(false), [onEditing]);
 
+  const listRequest = useRef(0);
   const refresh = useCallback(async () => {
-    setReports(await listCompetitorReports());
+    const request = ++listRequest.current;
+    const next = await listCompetitorReports();
+    // A slower, older response must not replace a newer list.
+    if (request === listRequest.current) setReports(next);
   }, []);
 
   useEffect(() => {
@@ -372,9 +376,15 @@ function ReportEditor({
     );
   const productOptions = [
     { value: "", label: "不关联产品档案" },
+    // Keep a linked product visible even after it was archived.
     ...products
-      .filter((p) => !p.archived)
-      .map((p) => ({ value: String(p.id), label: `${p.sku} · ${p.name}` })),
+      .filter(
+        (p) => !p.archived || report.subjects.some((s) => s.productId === p.id),
+      )
+      .map((p) => ({
+        value: String(p.id),
+        label: `${p.sku} · ${p.name}${p.archived ? "（已归档）" : ""}`,
+      })),
   ];
 
   const setSubject = (
@@ -400,7 +410,8 @@ function ReportEditor({
     });
 
   return (
-    <div className="space-y-6">
+    // Inputs are locked while saving so nothing typed meanwhile is silently dropped.
+    <fieldset disabled={busy} className="min-w-0 space-y-6">
       <ErrorNotice message={error} />
       <Field id="competitor-title" label="报告标题">
         <Input
@@ -724,7 +735,7 @@ function ReportEditor({
           取消会放弃本次未保存的修改。保存不会改变产品档案或报价。
         </p>
       </div>
-    </div>
+    </fieldset>
   );
 }
 
@@ -749,7 +760,11 @@ function CellEditor({
   const status: CellStatus | "" = cell?.status ?? "";
   const archiveAllowed = subject.role === "own" && subject.productId !== null;
   const evidenceOptions = (Object.keys(evidenceLabels) as EvidenceKind[])
-    .filter((kind) => kind !== "product-archive" || archiveAllowed)
+    .filter(
+      (kind) =>
+        kind !== "product-archive" ||
+        (archiveAllowed && dimension.kind === "text"),
+    )
     .map((value) => ({ value, label: evidenceLabels[value] }));
 
   const set = (patch: Partial<Cell>) => cell && onChange({ ...cell, ...patch });
@@ -794,7 +809,7 @@ function CellEditor({
       </div>
       {cell?.status === "known" && (
         <>
-          {archiveAllowed && facts.length > 0 && (
+          {archiveAllowed && dimension.kind === "text" && facts.length > 0 && (
             <div className="space-y-1.5">
               <p className="text-sm font-medium">从产品档案带入</p>
               <div className="flex flex-wrap gap-2">
@@ -897,7 +912,17 @@ function CellEditor({
                 id={`${id}-value`}
                 rows={2}
                 value={cell.value}
-                onChange={(e) => set({ value: e.target.value })}
+                onChange={(e) =>
+                  set({
+                    value: e.target.value,
+                    // Editing an archive fact makes it the user's own text, no longer the archive.
+                    evidence:
+                      cell.evidence?.kind === "product-archive" &&
+                      e.target.value !== cell.evidence.excerpt
+                        ? { ...cell.evidence, kind: "user-material" }
+                        : cell.evidence,
+                  })
+                }
               />
             </Field>
           )}

@@ -203,9 +203,19 @@ fn unknown_stays_unknown_and_known_needs_evidence() {
         .unwrap_err()
         .contains("「竞品 A A-500 · 容量」来源"));
 
+    for amount in ["-1", "0", "abc"] {
+        let mut r = report();
+        r.cells[1].price.as_mut().unwrap().amount = amount.into();
+        let error = save(dir.path(), "report-key-0000006", r).unwrap_err();
+        assert!(
+            error.contains("「竞品 A A-500 · FOB 单价」价格金额"),
+            "{error}"
+        );
+    }
+
     let mut r = report();
-    r.cells[1].price.as_mut().unwrap().amount = "-1".into();
-    assert!(save(dir.path(), "report-key-0000006", r).is_err());
+    r.title = "两行\n标题".into();
+    assert!(save(dir.path(), "report-key-0000008", r).is_err());
 }
 
 #[test]
@@ -216,6 +226,12 @@ fn rejects_ambiguous_subjects_and_bad_structure() {
     assert!(save(dir.path(), "report-key-0000010", r)
         .unwrap_err()
         .contains("重复"));
+
+    // The same name and model from a different company is a different object.
+    let mut r = report();
+    r.subjects[2] = subject(Role::Direct, "竞品 A", "A-500");
+    r.subjects[2].company = "另一家公司".into();
+    assert!(save(dir.path(), "report-key-0000016", r).is_ok());
 
     let mut r = report();
     r.subjects[0].role = Role::Direct;
@@ -259,6 +275,24 @@ fn prices_are_comparable_only_under_the_same_terms_and_never_ranked() {
     assert_eq!(check.reasons.len(), 3, "{:?}", check.reasons);
     assert!(check.reasons.iter().any(|reason| reason.contains("汇率")));
 
+    // Unknown starting quantities never count as the same tier.
+    let mut r = report();
+    for cell in &mut r.cells[1..] {
+        cell.price.as_mut().unwrap().min_quantity = None;
+    }
+    let check = &price_checks(&r)[0];
+    assert!(!check.comparable);
+    assert!(check.reasons[0].contains("起订数量未知"));
+
+    // Prices collected far apart are not the same moment.
+    let mut r = report();
+    r.cells[2].evidence.as_mut().unwrap().observed_on = "2026-01-01".into();
+    let check = &price_checks(&r)[0];
+    assert!(check
+        .reasons
+        .iter()
+        .any(|reason| reason.contains("采集日期")));
+
     let mut r = report();
     r.cells.truncate(2);
     assert!(price_checks(&r)[0].reasons[0].contains("少于两个"));
@@ -289,7 +323,22 @@ fn archive_facts_are_checked_on_save_and_flagged_after_product_changes() {
     let saved = save(dir.path(), "report-key-0000020", r.clone()).unwrap();
     assert_eq!(saved.cell_flags[3], CellFlag::Ok);
 
+    // An archive label cannot cover a value the user typed over, nor a price.
+    let mut edited = r.clone();
+    edited.cells[3].value = "750 mL 超大容量".into();
+    assert!(save(dir.path(), "report-key-0000022", edited)
+        .unwrap_err()
+        .contains("原样带入"));
+    let mut priced_archive = r.clone();
+    priced_archive.cells[1].subject = 0;
+    priced_archive.cells[1].evidence =
+        evidence(EvidenceKind::ProductArchive, "500 mL", "2026-11-01");
+    assert!(save(dir.path(), "report-key-0000023", priced_archive)
+        .unwrap_err()
+        .contains("原样带入"));
+
     let mut forged = r.clone();
+    forged.cells[3].value = "750 mL".into();
     forged.cells[3].evidence.as_mut().unwrap().excerpt = "750 mL".into();
     assert!(save(dir.path(), "report-key-0000021", forged)
         .unwrap_err()

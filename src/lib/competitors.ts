@@ -176,7 +176,7 @@ export function removeAxis(
 }
 
 function escapeCell(text: string): string {
-  return text.replace(/\|/g, "\\|").replace(/\n/g, " ");
+  return text.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\n/g, " ");
 }
 
 /** Plain Markdown for copying. Copies saved text only; it adds no conclusions. */
@@ -196,7 +196,7 @@ export function reportMarkdown(view: ReportView): string {
       let text = escapeCell(cellText(cell));
       if (cell?.evidence) {
         notes.push(
-          `[${notes.length + 1}] ${evidenceLabels[cell.evidence.kind]}｜${cell.evidence.source}｜${cell.evidence.observedOn}｜摘录：${cell.evidence.excerpt.replace(/\n/g, " ")}`,
+          `- [${notes.length + 1}] ${evidenceLabels[cell.evidence.kind]}｜${cell.evidence.source}｜${cell.evidence.observedOn}｜摘录：${cell.evidence.excerpt.replace(/\n/g, " ")}`,
         );
         text += ` [${notes.length}]`;
       }
@@ -219,13 +219,19 @@ export function reportMarkdown(view: ReportView): string {
     "",
     "人工整理的竞品对比，未经 AI 生成；每个已知单元格附来源。",
     "",
+    "## 对象",
+    ...report.subjects.map(
+      (s) =>
+        `- ${subjectLabel(s)}（${roleLabels[s.role]}）${s.company ? `｜企业：${s.company}` : ""}${s.website ? `｜网址：${s.website}` : ""}`,
+    ),
+    "",
     header,
     divider,
     ...rows,
     "",
     ...(checks.length ? ["## 价格可比性", ...checks, ""] : []),
     "## 来源",
-    ...(notes.length ? notes : ["（无）"]),
+    ...(notes.length ? notes : ["- （无）"]),
     "",
     "## 差异摘要（人工）",
     report.summary || "（未填写）",

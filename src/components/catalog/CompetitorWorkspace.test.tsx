@@ -155,6 +155,24 @@ describe("CompetitorWorkspace", { timeout: 15_000 }, () => {
     expect(second).toBe(first);
   });
 
+  it("locks the editor while a save is in flight", async () => {
+    let finish: (view: api.ReportView) => void = () => undefined;
+    vi.mocked(api.saveCompetitorReport).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    render(<CompetitorWorkspace products={products} onEditing={vi.fn()} />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "新建竞品报告" }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "保存报告" }));
+    expect(screen.getByLabelText("报告标题")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "正在保存…" })).toBeDisabled();
+    finish(saved);
+    expect(await screen.findByText("竞品报告已保存到本机。")).toBeVisible();
+  });
+
   it("fills our cell from the product archive with archive evidence", async () => {
     render(<CompetitorWorkspace products={products} onEditing={vi.fn()} />);
     await userEvent.click(
@@ -176,6 +194,11 @@ describe("CompetitorWorkspace", { timeout: 15_000 }, () => {
     expect(
       screen.getByRole("combobox", { name: "证据类型" }),
     ).toHaveTextContent("本方产品档案");
+    // Typing over an archive fact turns it into the user's own material.
+    await userEvent.type(screen.getByLabelText("内容"), " 加厚");
+    expect(
+      screen.getByRole("combobox", { name: "证据类型" }),
+    ).toHaveTextContent("用户材料");
   });
 
   it("shows platform checks, copies sourced Markdown and confirms deletion", async () => {
@@ -193,7 +216,8 @@ describe("CompetitorWorkspace", { timeout: 15_000 }, () => {
     const markdown = vi.mocked(writeText).mock.calls[0][0];
     expect(markdown).toContain("本方 \\| 杯");
     expect(markdown).toContain("500 mL [1]");
-    expect(markdown).toContain("[1] 营销自述｜竞品官网｜2020-01-01");
+    expect(markdown).toContain("- [1] 营销自述｜竞品官网｜2020-01-01");
+    expect(markdown).toContain("## 对象");
     expect(markdown).toContain("未经 AI 生成");
     expect(markdown).not.toMatch(/最便宜|更低|排名第/);
 
