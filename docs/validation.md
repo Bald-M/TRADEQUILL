@@ -2,6 +2,8 @@
 
 环境：macOS Apple Silicon；Node 22.22.2、pnpm 11.19.0、Rust 1.98.0。
 
+本页按阶段保留历史证据。开头的框架结果与待办对应最初框架版本；后续功能以各 Issue 节注明的候选版本和实际平台为准。完整备份恢复的最终候选及安装包结果见下方 #40 节。
+
 增量记录：[Issue #24 本地取材与人工问答草稿](validation/issue24.md)（不代表模型生成已完成）。[Issue #25 竞品对比本地人工阶段](validation/issue25.md)（不代表搜索取证或模型总结已完成）。
 
 ## 已通过
@@ -416,6 +418,117 @@ Windows 实际 WebView 交互、Windows/macOS Intel 实机、发行安装包安�
 ### 未验证
 
 Windows 原生界面、文件对话框和运行流程未在 Windows 实机执行；跨平台编译与测试以本 PR 最新提交的 GitHub Actions 结果为准。未做 NAS 实际传输、真实业务库导入、发布包签名或公证。空间预检、附件文件名 NFC 规范化、完整备份/恢复界面仍按 `backup-restore.md` 与 #81–#83 后续范围处理。
+
+## 2026-11-30：#40 完整本地备份与恢复（实施与验收跟踪）
+
+本节分别记录较早候选的自动化检查、最终候选的完整检查和真实安装包验收。备份与恢复核心、受控桌面 IPC 和数据管理界面已整合。#84 的场景按平台记录在本节末表：macOS 全部实测；Windows 的回滚、中断重启和备份期间拒绝以 Windows CI 的 Rust 测试为依据，Windows 低空间卷未验证。
+
+### 较早集成候选的核心检查
+
+环境：macOS 15.2、Apple Silicon arm64。集成候选 `2ab5ea9`；其 Rust 目录与受测 `7a60205` 完全一致，前端与受测 `add6cfb` 完全一致；关联草稿 PR [#87](https://github.com/Bald-M/TRADEQUILL/pull/87)。所有数据均为隔离临时目录中的合成客户、订单、成本、两版 PDF 原件和嵌套附件。
+
+- `cargo test --lib --manifest-path src-tauri/Cargo.toml --locked -j1 -- --test-threads=1`：107 passed、1 ignored（既有系统钥匙串实测）。本机因其他任务占用内存而串行执行，未修改仓库或 CI 的检查设置。
+- 完整测试包含备份核心 11 项、恢复核心 23 项，以及既有加载数据库与业务回归：覆盖完整业务/原件/版本/附件往返、预览和删除残留排除、真实 schema 2/3/4 迁移到 5、数据库与 ZIP 异常拒绝、NFC、路径冲突、符号链接根目录和只清理本次 `.partial`。
+- 恢复测试逐表比较全部业务行、BLOB 与历史版本（仅排除待确认预览），比对附件哈希，并验证安全备份捕获实际确认时的数据；覆盖令牌取消/过期/重用、来源移走、托管安全备份轮换、各替换故障、日志状态与显式遗留清理。实际权限故障的红绿验证覆盖旧副本读取失败和恢复控制日志删除失败，均会阻止后续业务访问；共享资料原件与页面引用在备份恢复后保持一致。
+- Windows 文件同步句柄按 `FlushFileBuffers` 的写权限要求处理；本地结果仍仅为 macOS 运行证据，Windows 运行与文件对话框不能据此记为通过。
+- `cargo fmt --manifest-path src-tauri/Cargo.toml --check`、`cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings`、`git diff --check` 通过。
+- 读写门测试验证备份先等待已在执行的命令完成，后来到达的命令立即被拒绝；失败回滚要求重启后，排队中的替换也被拒绝。
+- 当时前端候选 `add6cfb` 的 `pnpm typecheck`、`pnpm format:check` 与相关组件/App 窄回归通过；完整前端测试和最终构建在该阶段尚待标准 CI。本机多文件无隔离诊断发生过 mock 相互影响，恢复默认隔离后相关用例通过；worker 启动超时未通过修改测试或门禁绕过。
+
+### 最终候选检查
+
+受测应用代码固定为 [`55e95e5`](https://github.com/Bald-M/TRADEQUILL/commit/55e95e552800b08cc424c5b4e39b0f34ac1169b3)，已整合 schema 5、搜索设置和 PDF 子进程修正。
+
+- 本地 `pnpm build`（含类型检查）、`pnpm format:check`、Rust 格式、Clippy 全目标 `-D warnings`、`git diff --check` 和文档链接检查通过；受影响的前端回归为 6 文件、49 项通过。
+- 完整 `cargo test --manifest-path src-tauri/Cargo.toml --locked -j 1 -- --test-threads=1`：117 项库测试通过、0 失败、1 项既有系统钥匙串实测忽略；binary/doc 目标通过。真实 PDF 子进程集成测试覆盖生产入口、页码、拒绝输入、六类进程故障、超时清理及重试。
+- 取消恢复时暂存目录真实权限故障的 RED→GREEN 回归通过：清理错误会报告原因，令牌仍失效，现有业务数据保持可读；同一候选的 Standards 与 Spec 独立复核无未解决缺陷，保留一项非阻断的重复查询维护建议。
+- [最终候选标准 CI](https://github.com/Bald-M/TRADEQUILL/actions/runs/46386434905)：macOS 和 Windows 的完整前端测试、构建、Rust 检查/测试与无安装包原生构建均通过。
+- [最终候选安装包构建](https://github.com/Bald-M/TRADEQUILL/actions/runs/46386512980)：Windows x64 MSI/NSIS、macOS arm64 DMG 与 macOS Intel DMG 均成功。下列运行证据仅属于实际执行的平台。
+
+### macOS arm64 最终安装包实测
+
+环境：macOS 15.2、Apple Silicon arm64，TradeQuill 0.1.0，应用标识 `com.tradequill.desktop`。从上述工作流的 `TradeQuill_0.1.0_aarch64.dmg` 安装到隔离测试目录；DMG SHA-256 为 `80c9b50bd5d93c81696d1dd9aa93be2d66d56309867a32e3b839e8cfd311d418`。仅给测试子进程设置隔离 `HOME`，先在设置页核对实际数据库路径，再使用合成客户、交易、PDF 和附件；未读取真实业务数据。
+
+- **创建与校验：**通过原生保存对话框创建 `mac-native-55e.tqbackup`（9,054 字节，SHA-256 `3d39dc81ec94ca69677b0654186977499b2a46f3ba4cfb0636bc1593e6c401a8`），再通过原生选择对话框执行校验，界面显示通过。独立检查全部条目、大小、哈希、SQLite 完整性和外键；24 张表的业务行、BLOB 和附件与备份前一致，待确认预览被清空，预览及已删除内容的探针字节未进入压实后的数据库。样本包含 2 位客户、1 份订单、1 份资料、3 个版本引用 2 份内容，以及 2 个附件。
+- **完整恢复与刷新：**退出测试进程后修改合成客户（新增第 3 位）、资料标题、PDF 字节和附件，再启动同一安装包。确认页正确显示客户 3→2；回车默认取消，随后 Tab 到替换按钮并回车。实际替换期间显示进度且确认、取消与关闭按钮禁用；成功后显示安全备份文件名，工作空间重新连接，键盘焦点回到恢复入口。恢复后的全部 24 张表、PDF 原件、版本及附件与原生创建的备份一致；安全备份与替换前业务数据一致（清除待确认预览）。重新进入客户和同 ID 资料详情，旧修改内容消失，无需重启。
+- **旧版本迁移：**分别通过最终包的真实 GUI 恢复 schema 2、3、4 归档到 schema 5，确认页显示升级目标且默认聚焦取消，恢复后重新连接并返回入口焦点。样本来自冻结的历史表结构，分别逐表核对 8、10、19 张原有表的原列和行；schema 4 另核对每版 PDF 字节、版本元数据、历史页联结和附件。全部完整性与外键检查通过，原归档 SHA-256 均未改变。
+- **无效备份拒绝：**通过原生选择对话框逐一提交版本 99、截断、数据库字节篡改（保留原清单哈希并重算 ZIP CRC）、错误清单哈希、清单外条目和 `../outside.txt` 路径穿越归档，均拒绝并给出升级或重选可信备份的提示。普通 ZIP、改成备份后缀的无关 SQLite 和其他产品标识归档也分别被拒绝。整批前后的 24 张表、BLOB、附件指纹及安全备份列表不变，无暂存、恢复日志、旧副本或越界文件残留，全部原归档 SHA-256 未变。
+- **真实空间不足：**将原生保存目标选为测试专用的 32 MiB HFS+ 卷（可用 225,280 字节），收到空间不足及检查保存位置的提示。现有全部业务数据不变，未产生最终备份、`.partial`、暂存或恢复日志残留。
+- **实际替换失败回滚：**校验另一份有效备份后，仅移除该测试准备对象的暂存附件目录，再确认恢复。文件监测捕获真实 `swapping` 日志、原数据库已移入旧副本且原位置暂时不存在；附件移入失败后，界面报告原数据已保留及安全备份文件名。原数据库 inode、全部表、PDF 和附件回到原位，日志、暂存和旧副本清理完成，业务可继续访问。监测未捕获新数据库短暂移入的瞬间，不将该瞬间记为已观察。
+- **实际进程中断与启动恢复：**下一次恢复中，监测到真实 `swapping` 日志及原数据库已在旧副本后，仅暂停并强杀隔离测试 PID（`SIGSTOP`→现场记录→`SIGKILL`）。重新启动同一安装包，原来的 24 张表、PDF 和附件完整恢复，日志与暂存清理，首页显示“上次恢复或加载数据库未完成，已保留恢复前数据。”及恢复前的 2 位客户。此项未覆盖 `committed` 阶段的清理。
+- **重复恢复与保留策略：**连续两次恢复同一份 macOS GUI 创建的备份，均成功、重新连接并返回入口焦点；每次恢复后的完整 24 表、BLOB 和 2 个附件指纹都与来源归档一致。累计执行超过 4 次实际恢复后，安全备份仅保留最新 3 份，每份均独立通过归档条目、哈希、计数、schema 和 SQLite 健康检查。源归档 SHA-256 未变，日志、暂存和旧副本无残留。
+- **窗口与键盘：**浅色 1280 × 820，浅色和深色 900 × 600 均检查；最小窗口截图为 1800 × 1200 像素（2×）。确认摘要和按钮可达，错误原因和下一步可滚动查看。原生创建、校验和恢复选择对话框分别以 Escape 取消；确认页默认取消、回车取消、Tab 后回车替换及恢复后焦点返回均通过。真实界面已观察进行中、成功、失败和拒绝四类状态；这不等于已在安装包中验证备份期间的同进程业务写命令拒绝。
+
+原始应用窗口截图：
+
+- [浅色：创建后校验通过](validation/issue40-backup/mac-light-verified.jpg)。
+- [深色最小窗口：恢复确认](validation/issue40-backup/mac-dark-confirm-min.jpg)、[恢复成功与焦点返回](validation/issue40-backup/mac-dark-restored-min.jpg)、[损坏备份拒绝](validation/issue40-backup/mac-dark-corrupt-rejected-min.jpg)。
+- [浅色最小窗口：真实空间不足](validation/issue40-backup/mac-light-lowspace-min.jpg)、[实际替换失败与回滚](validation/issue40-backup/mac-light-rollback-min.jpg)。
+
+### Windows x64 安装包实测
+
+环境：Windows Server 2025 Datacenter，10.0.26100（build 26100）、x64、交互桌面及 WebView2。安装最终候选工作流生成的 `TradeQuill_0.1.0_x64_en-US.msi`，SHA-256 为 `8fd40e38dedc8709dedc76bf3f60ec2b605bc78c72bbf7fdb57bdc46c777ac2c`；运行真实安装后的 TradeQuill 0.1.0。下列子项来自[安装包 GUI 验收运行](https://github.com/Bald-M/TRADEQUILL/actions/runs/46392191280)，原始日志与指纹的[工作流产物](https://github.com/Bald-M/TRADEQUILL/actions/runs/46392191280/artifacts/15364451311)保留 14 天。
+
+- **schema 4→5：**通过原生文件对话框、确认和实际替换完成升级。独立核对 19 张原有表及资料内容，失败列表为空，目标数据库完整性和外键检查通过；产生安全备份且无暂存或日志残留。已人工复核真实成功界面、工作空间重连、安全备份文件名和入口焦点。
+- **macOS→Windows：**实际选择上面 macOS GUI 创建、SHA-256 为 `3d39dc81ec94ca69677b0654186977499b2a46f3ba4cfb0636bc1593e6c401a8` 的归档，确认后整体恢复。独立比较来源归档与恢复后的指纹：24 张表、BLOB 和 2 个附件完全一致，数据库健康；安全备份存在，暂存及日志清理。已人工复核[真实跨平台恢复结果截图](validation/issue40-backup/windows-mac-cross-restore.png)，显示成功、重连、安全备份文件名及焦点返回。
+
+后续 Windows 安装包 GUI 运行（交互桌面、原生文件对话框、真实安装的 TradeQuill 0.1.0；测试编排在临时分支，不进入产品代码）：
+
+- [运行 46394518008](https://github.com/Bald-M/TRADEQUILL/actions/runs/46394518008)，安装包同上（候选 `55e95e5`，schema 5）。21 个场景依次执行：Windows 原生创建并校验备份（`sourcePlatform=windows`，待确认预览与删除内容探针未进入归档）、修改后完整恢复并无需重启刷新、连续 4 次以上恢复后仅保留 3 份安全备份、schema 2/3→5、高版本/截断/数据库字节篡改/错误哈希/清单外条目/路径穿越/schema 不一致/其他产品/无关数据库/普通 ZIP/改后缀 SQLite 共 11 类拒绝、确认页默认取消与 Escape、浅/深色 900 × 600 最小窗口。脚本对每个场景比对全部表、BLOB、附件指纹和暂存/日志残留，任一不符即令运行失败；本运行成功。
+- [运行 46395572832](https://github.com/Bald-M/TRADEQUILL/actions/runs/46395572832)，同一安装包：准备恢复后真实等待 15 分钟再确认，界面显示“恢复确认已失效”，现有数据与安全备份不变、暂存清理。
+- [运行 46399694836](https://github.com/Bald-M/TRADEQUILL/actions/runs/46399694836)，[`e8f205c` 安装包](https://github.com/Bald-M/TRADEQUILL/actions/runs/46396626473)（MSI SHA-256 `51d874d9044f2986aa59ac19e57dda71f6dbd0434668daa274da954b54685590`；与最终候选 `0311d12` 的应用代码相同，后者只增加测试）：Windows 自建 schema 5 归档恢复并升级到 schema 6；含非空人工答案的 schema 6 归档恢复；schema 6 下 Windows 原生创建、校验、修改后恢复并找回被删除的人工答案。
+- 2026-11-30 人工复核了上述运行的关键截图（校验通过、恢复成功与重新连接、恢复后客户页、路径穿越与高版本拒绝、15 分钟失效、schema 2 升级确认、深色最小窗口确认页），与脚本的数据断言一致。`55e95e5` 运行属于上一候选的安装包；最终应用代码在 Windows 上的 GUI 证据为运行 46399694836。
+
+![Windows 原生创建后校验通过](validation/issue40-backup/windows-backup-verified.png)
+
+截图：[Windows 15 分钟失效](validation/issue40-backup/windows-expiry-rejected.png)、[schema 6 修改后恢复成功](validation/issue40-backup/windows-schema6-restored.png)。
+
+### 最终应用代码的 macOS 补充实测
+
+环境：macOS 15.2、Apple Silicon arm64；[`e8f205c` 安装包](https://github.com/Bald-M/TRADEQUILL/actions/runs/46396626473)的 `TradeQuill_0.1.0_aarch64.dmg`（SHA-256 `2ddc9ea79b597ff8fdebff43f68ff531ac568b58ffa92d0ebb91e9dfa295e4ae`），应用代码与 `0311d12` 相同。为避免界面自动化误操作本机其他 TradeQuill 实例，测试副本只修改 Info.plist 的应用标识并重新临时签名（去签名后的可执行文件仅 Mach-O 头 1 字节不同），数据目录使用独立 HOME 下的合成数据。
+
+- **Windows→macOS：**恢复运行 46399694836 中 Windows GUI 创建的 schema 6 归档，25 张表、BLOB、附件及非空人工答案与来源一致，安全备份与恢复前一致，无残留。另以运行 46394518008 的 Windows 原生 schema 5 归档恢复到空数据，确认页显示“将升级到 schema 6”，恢复成功。
+- **15 分钟失效：**准备恢复后等待 16 分 23 秒再点“替换为此备份”，显示“恢复确认已失效，请重新选择备份”。前后数据指纹（全部表、BLOB、附件、安全备份列表）完全一致，未生成安全备份，暂存目录已删除。
+- **committed 遗留清理：**退出应用后按规格第 4.5 节构造 `committed` 状态（替换数据已就位、原数据在 `.restore-previous/<id>/`、日志为 `committed`）再启动。应用保留替换后的数据（3 位客户），删除日志与旧副本，完整性检查通过，首页无“上次恢复未完成”提示。这是构造的遗留状态，不是在提交瞬间强杀进程。
+- **备份进行中：**加入 1.5 GiB 合成附件后创建备份，约 1 分钟内显示进行中，侧栏导航禁用，点击“客户管理”不跳转；完成后显示文件名、1,610,875,354 字节和 schema 6，导航恢复。独立校验归档条目与清单一致、全部 SHA-256 匹配。后端读写门对并发业务命令的拒绝无法从界面触发，由 Rust 测试覆盖。
+
+截图：[15 分钟失效](validation/issue40-backup/mac-expiry-rejected.jpg)、[备份进行中导航禁用](validation/issue40-backup/mac-busy-backup-nav-blocked.jpg)、[committed 清理后首页](validation/issue40-backup/mac-committed-cleanup-home.jpg)。
+
+### 合入 schema 7 后的检查
+
+合并主分支 #92（竞品对比，schema 7 追加 `competitor_reports`）后，竞品命令同样经过共享读写门；完整恢复测试加入一份竞品报告并验证恢复后逐行一致，schema 5 归档恢复测试确认只追加空表。本机 `cargo test --lib` 133 项通过（1 项既有钥匙串实测忽略）、Clippy 与格式检查通过。上文安装包实测基于 schema 6 应用代码，schema 7 未重新打包和执行 GUI 验收。
+
+### Windows 仅由自动化测试覆盖的场景
+
+以下 Windows 场景未在安装包 GUI 中执行，经用户确认以 Windows CI 的 Rust 测试作为验收依据（`cargo test` 在 `windows-latest` 上运行，见 PR 最新 head 的标准 CI）：
+
+- 替换失败回滚：`safety_backup_failure_and_every_swap_failure_preserve_original_bytes`、`a_commit_sync_failure_preserves_originals_and_never_rolls_back_under_committed_state`。
+- 中断后重启与 `committed` 清理：`startup_recovers_every_partial_rename_and_preserves_true_orphan_originals`、`journal_cleanup_failure_during_startup_never_reports_the_workspace_ready`。
+- 备份期间业务命令拒绝：读写门测试。
+- 空间不足：没有专门的 Windows 自动化测试，按共享的预检代码路径处理，Windows 实际低空间卷未验证。
+- 依赖 Unix 权限位的真实权限故障测试（`#[cfg(unix)]`）不在 Windows 上运行。
+
+### 按平台的完整场景状态（#84）
+
+下表对应[规格第 8 节](backup-restore.md#8-验收场景)。“通过”仅指该平台的实际安装包证据；“仅 Rust 测试”表示经用户确认以 Windows CI 的自动化测试作为该场景依据，未在安装包中实测。
+
+| 场景                                          | macOS arm64 安装包                                                    | Windows x64 安装包                                        |
+| --------------------------------------------- | --------------------------------------------------------------------- | --------------------------------------------------------- |
+| 正常备份及独立校验                            | 通过，含预览和删除内容排除；最终代码另以 1.5 GiB 附件复验             | 通过，原生创建与校验，含预览和删除内容排除；schema 6 复验 |
+| 备份期间业务命令拒绝                          | 界面通过：进行中导航禁用；后端拒绝由 Rust 测试覆盖                    | 仅 Rust 测试（Windows CI）                                |
+| 完整恢复及恢复前安全备份                      | 通过，24 表、BLOB、版本和附件逐项一致；即时刷新                       | 通过，全部表、BLOB、附件一致；无需重启刷新；schema 6 复验 |
+| 跨平台恢复                                    | Windows→macOS 通过（schema 5 与 schema 6 归档）                       | macOS→Windows 通过，含安全备份及清理                      |
+| 低版本备份升级（schema 2、3，补充 4）         | 通过，schema 2/3/4→5；最终代码 5→6                                    | 通过，schema 2/3/4→5；最终代码 5→6                        |
+| 高版本备份拒绝                                | 通过，清单与库均为 99；现有数据不变                                   | 通过，现有数据不变                                        |
+| 截断、字节/哈希改动、清单外条目、路径穿越拒绝 | 通过，五种变体均实际拒绝，业务数据不变且无残留                        | 通过，另含 schema 不一致，业务数据不变且无残留            |
+| 普通 ZIP / 非 TradeQuill 数据库拒绝           | 通过，含无关 SQLite 改后缀及其他产品标识归档                          | 通过，含无关 SQLite 改后缀及其他产品标识归档              |
+| 真实卷空间不足                                | 通过，写入前拒绝且无输出或暂存残留                                    | 未验证（见上节）                                          |
+| 实际替换失败后的回滚                          | 通过，原库实际移开后附件移入失败，全部原数据回位                      | 仅 Rust 测试（Windows CI）                                |
+| 实际中断后重启与 committed 清理               | 通过：`swapping` 强杀后重启恢复；`committed` 以构造的遗留状态验证清理 | 仅 Rust 测试（Windows CI）                                |
+| 重复恢复与最近 3 份安全备份                   | 通过，同源连续两次一致；仅保留最新 3 份且均独立校验通过               | 通过，4 次以上恢复后仅保留 3 份                           |
+| 取消与 15 分钟令牌过期                        | 通过，默认回车及原生 Escape 取消；真实等待 16 分钟后拒绝              | 通过，默认取消与 Escape；真实等待 15 分钟后拒绝           |
+
+较早 `3ca8e13` 安装包的 macOS schema 4→5 恢复和 Windows 原生窗口/文件对话框冒烟不替代本表最终候选结果。macOS Intel 仅完成包构建，未运行。签名、公证和正式发布不在本票平台验收范围内。
 
 ## 公开搜索配置与连接测试（Issue #18，第二个增量）
 

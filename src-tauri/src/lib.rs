@@ -1,4 +1,5 @@
 mod ai;
+mod backup_commands;
 mod catalog;
 mod quote_pdf;
 mod search;
@@ -687,9 +688,16 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(ai::AiRuntime::default())
+        .manage(storage::restore::RestoreRuntime::default())
         .manage(search::SearchRuntime::default())
         .invoke_handler(tauri::generate_handler![
             workspace_status,
+            backup_commands::create_backup,
+            backup_commands::verify_backup,
+            backup_commands::prepare_restore,
+            backup_commands::confirm_restore,
+            backup_commands::cancel_restore,
+            backup_commands::cleanup_restore_previous,
             import_database,
             export_quote_pdf,
             business_snapshot,

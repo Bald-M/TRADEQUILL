@@ -5,15 +5,15 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
     },
     time::Duration,
 };
 
-mod backup;
+pub(crate) mod backup;
 pub mod commerce;
-mod restore;
+pub(crate) mod restore;
 
 pub use restore::import_database;
 
@@ -39,6 +39,8 @@ pub struct WorkspaceStatus {
     attachments_path: String,
     schema_version: i64,
     interrupted_restore: bool,
+    safety_backups_path: String,
+    has_restore_previous: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -227,38 +229,66 @@ pub struct ReminderSummary {
 
 /// Business commands hold this shared; replacing the data holds it exclusively (backup spec 3.1).
 static DATA_GATE: RwLock<()> = RwLock::new(());
+static EXCLUSIVE_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 static ID_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 static NEEDS_RESTART: AtomicBool = AtomicBool::new(false);
 
 /// Fails at once instead of queueing while local data is being replaced.
 pub fn shared_access() -> Result<RwLockReadGuard<'static, ()>, String> {
+    if EXCLUSIVE_REQUESTS.load(Ordering::Acquire) != 0 {
+        return Err("正在备份/恢复，请稍后重试。".into());
+    }
     let guard = match DATA_GATE.try_read() {
         Ok(guard) => guard,
         Err(TryLockError::Poisoned(error)) => error.into_inner(),
-        Err(TryLockError::WouldBlock) => return Err("正在替换本机数据，请稍后重试。".into()),
+        Err(TryLockError::WouldBlock) => return Err("正在备份/恢复，请稍后重试。".into()),
     };
     check_restart_required()?;
+    // A writer may have reserved the gate between the first check and try_read.
+    if EXCLUSIVE_REQUESTS.load(Ordering::Acquire) != 0 {
+        return Err("正在备份/恢复，请稍后重试。".into());
+    }
     Ok(guard)
 }
 
 fn check_restart_required() -> Result<(), String> {
     if NEEDS_RESTART.load(Ordering::Relaxed) {
-        return Err("上次替换本机数据未能回滚，请重启应用以恢复原有数据。".into());
+        return Err("上次数据替换未完成，请重启应用后继续。".into());
     }
     Ok(())
 }
 
-/// After a failed rollback only a restart may touch the data again (startup recovery runs first).
+/// An unfinished replacement must recover on restart before another data operation may run.
 fn block_until_restart() {
     NEEDS_RESTART.store(true, Ordering::Relaxed);
 }
 
-/// Waits for running commands to finish; later commands are rejected until the guard drops.
-fn exclusive_access() -> Result<RwLockWriteGuard<'static, ()>, String> {
+struct ExclusiveRequest;
+
+impl Drop for ExclusiveRequest {
+    fn drop(&mut self) {
+        EXCLUSIVE_REQUESTS.fetch_sub(1, Ordering::Release);
+    }
+}
+
+struct ExclusiveAccess {
+    // Release the gate before unreserving it, including when multiple writers are waiting.
+    _gate: RwLockWriteGuard<'static, ()>,
+    _request: ExclusiveRequest,
+}
+
+/// Reserve before waiting, so arrival order does not depend on the OS's RwLock policy.
+fn exclusive_access() -> Result<ExclusiveAccess, String> {
+    check_restart_required()?;
+    EXCLUSIVE_REQUESTS.fetch_add(1, Ordering::AcqRel);
+    let request = ExclusiveRequest;
     let guard = DATA_GATE.write().unwrap_or_else(|error| error.into_inner());
     check_restart_required()?;
-    Ok(guard)
+    Ok(ExclusiveAccess {
+        _gate: guard,
+        _request: request,
+    })
 }
 
 fn unique_id() -> String {
@@ -426,6 +456,11 @@ fn initialize_database(data_dir: &Path) -> Result<WorkspaceStatus, String> {
             attachments_path: attachments_path.to_string_lossy().into_owned(),
             schema_version: SCHEMA_VERSION,
             interrupted_restore: restore::ROLLED_BACK.load(Ordering::Relaxed),
+            safety_backups_path: data_dir
+                .join(backup::SAFETY_BACKUPS)
+                .to_string_lossy()
+                .into_owned(),
+            has_restore_previous: restore::has_restore_previous(data_dir),
         })
     };
     initialize().map_err(|error| format!("无法打开本地工作区：{error}"))

@@ -1,14 +1,16 @@
 # 完整本地备份与恢复：实施规格
 
-需求来源：[#40](https://github.com/Bald-M/TRADEQUILL/issues/40)。本文是设计规格，备份与恢复**尚未实现**；其中读写门、恢复前安全备份（第 3.1–3.3、4.3 节，不含剩余空间检查与 NFC 规范化）、日志化替换与回滚（第 4.4 节）和启动遗留处理（第 4.5 节，`.restore-previous/` 的设置页提示除外）已随 [#75](https://github.com/Bald-M/TRADEQUILL/issues/75) 的「加载数据库文件」实现，代码在 `src-tauri/src/storage/backup.rs` 与 `restore.rs`，#81、#82 复用。与本规格的已知差异：安全备份在独占锁内完成打包（第 3.1 节第 5 步要求锁外打包，替换前不允许写入，故保留）；加载和重新连接期间前端禁用业务导航，其他并发 IPC 由后端提示稍后重试；确认用系统原生确认框，不含第 4.3 节的确认页和数量对比；加载单个数据库文件时附件目录替换为空目录（当前没有代码写入附件）；在实施切分逐项验收前，界面继续显示占位，README 中“退出应用后复制整个应用数据目录”的临时方式保持有效。
+需求来源：[#40](https://github.com/Bald-M/TRADEQUILL/issues/40)。本文记录已确认的实施规格；备份核心（#81）、恢复核心（#82）和数据管理界面（#83）已接入，完整安装包验收仍按 [验收记录](validation.md) 逐项执行，未执行的场景不能视为通过。Windows 运行和双向跨平台恢复仍待实际验证。
 
-规格最初以 schema 4 为基线；当前 `SCHEMA_VERSION` 为 5，知识内容复用结构见 [内容存储方案](knowledge-content-storage.md)，备份仍完整复制同一个数据库。第 9 节的设计决定已于 2026-11-30 确认。
+“加载数据库文件”（#75）与完整恢复共用读写门、恢复前安全备份、日志化替换和启动恢复管线。单独加载数据库仍把附件替换为空目录；完整备份恢复则保留归档中的附件。
+
+规格最初以 schema 4 为基线；当前 `SCHEMA_VERSION` 为 6。schema 5 的知识内容复用结构见 [内容存储方案](knowledge-content-storage.md)，schema 6 追加的人工问答及引用快照见 [问答草稿规格](knowledge-answers.md)；备份仍完整复制同一个数据库。第 9 节的设计决定已于 2026-11-30 确认。
 
 ## 1. 现状
 
 - 应用数据目录由 Tauri 按 `com.tradequill.desktop` 决定（macOS `~/Library/Application Support/com.tradequill.desktop/`，Windows `%APPDATA%/com.tradequill.desktop/`），内含 `tradequill.sqlite3` 和 `attachments/`。
 - 所有业务数据在一个 SQLite 文件中：客户、询盘、报价、样品、跟进、提醒去重、产品、供应商、报价版本、订单与成本，以及知识资料。资料原件（`knowledge_contents.file_bytes`）、解析文本（`knowledge_content_pages`）和历史版本引用（`knowledge_versions.content_id`）都存于 SQLite，去重后的资料内容与待确认预览合计上限 500 MiB。
-- `attachments/` 在启动时创建，当前没有任何代码写入，目录为空。
+- `attachments/` 在启动时创建，尚无独立业务附件录入界面；完整备份与恢复保留并替换其中的全部文件。
 - 数据库使用默认回滚日志模式（未启用 WAL），每个 IPC 命令单独打开连接、执行后关闭，没有常驻连接；`busy_timeout` 为 5 秒，`foreign_keys` 开启，资料连接开启 `secure_delete`。
 - 迁移在一个 `IMMEDIATE` 事务中按 `PRAGMA user_version` 逐级执行，高于当前支持版本时拒绝打开。
 - 主题偏好存于 WebView localStorage 的 `tradequill-theme`，不经过 Rust。
@@ -18,7 +20,7 @@
 
 | 内容                                         | 是否纳入 | 说明                                                                         |
 | -------------------------------------------- | -------- | ---------------------------------------------------------------------------- |
-| `tradequill.sqlite3` 全部业务表              | 纳入     | 含资料原件、解析文本、全部历史版本和订单成本历史                             |
+| `tradequill.sqlite3` 全部业务表              | 纳入     | 含资料原件、解析文本、全部历史版本、订单成本历史及人工问答和引用快照         |
 | `attachments/` 下全部文件                    | 纳入     | 当前为空；以后写入的附件自动纳入，不需要改格式                               |
 | `knowledge_import_previews`（15 分钟待确认） | 不纳入   | 临时数据，快照中清空，恢复后需要重新预览                                     |
 | 已删除资料残留                               | 不纳入   | 快照用 `VACUUM INTO` 重建，不复制空闲页                                      |
@@ -38,7 +40,7 @@
 快照步骤：
 
 1. 取独占锁，打开一条连接，确认没有遗留的热日志（打开并读取一次，让 SQLite 自行回滚；之后同目录不应存在 `tradequill.sqlite3-journal`）。
-2. 执行 `VACUUM INTO '<数据目录>/.backup-staging/<id>/tradequill.sqlite3'`，得到一致、紧凑、不含空闲页的副本。
+2. 执行 `VACUUM INTO '<数据目录>/.backup-staging/<id>/data/tradequill.sqlite3'`，得到一致、紧凑、不含空闲页的副本。
 3. 在副本上执行 `DELETE FROM knowledge_import_previews` 和 `VACUUM`，再执行 `PRAGMA integrity_check` 与 `PRAGMA foreign_key_check`，任何一项不是干净结果就中止并报错。
 4. 读取副本的 `user_version` 和 `app_metadata.product`，连同记录计数写入清单。
 5. 释放独占锁。打包和写出目标文件在锁外进行，只读取暂存副本和 `attachments/` 的拷贝。
@@ -63,7 +65,7 @@ attachments/<相对路径>
   "formatVersion": 1,
   "product": "TradeQuill",
   "appVersion": "0.1.0",
-  "schemaVersion": 4,
+  "schemaVersion": 6,
   "createdAt": "2026-11-29T08:00:00.000Z",
   "sourcePlatform": "macos",
   "counts": { "customers": 0, "orders": 0, "knowledgeDocuments": 0 },
@@ -109,6 +111,7 @@ attachments/<相对路径>
 - 确认页明确写出“当前全部客户、交易与资料将被备份内容替换”，主按钮为“替换为此备份”，默认焦点在“取消”。
 - 用户确认后，先按第 3 节流程为当前数据创建**恢复前安全备份**，写入 `<数据目录>/safety-backups/恢复前-YYYYMMDD-HHmmss.tqbackup`，并完成校验。安全备份失败则终止恢复。
 - `safety-backups/` 保留最近 3 份，更早的在新的安全备份校验通过后删除。设置页显示该目录，并可直接用“恢复”选择其中的文件。
+- 从 `safety-backups/` 选择较早的备份时，先完成暂存校验，再创建恢复前安全备份；旧归档可能按最近 3 份的规则轮换删除，本次恢复继续使用已校验的暂存副本。该目录之外的来源归档只读、不修改。
 
 ### 4.4 替换与回滚
 
@@ -121,6 +124,10 @@ attachments/<相对路径>
 5. 把日志改为 `"state": "committed"` 并 `fsync`，然后删除 `.restore-previous/<id>/`、暂存目录和日志。
 
 第 2–4 步任一步失败：把 `.restore-previous/<id>/` 中的内容移回原位，删除日志，向用户报告“恢复失败，已保留原有数据”，并给出安全备份文件名。
+
+第 5 步的 `committed` 日志已经安装、但目录同步失败时，保留日志和原数据副本，阻止继续访问业务数据，并提示重启应用后依据日志处理。此时不宣称恢复成功或已回滚，也不在磁盘仍为 `committed` 状态时开始回滚，避免重启清理误删回滚所需的原数据。
+
+回滚或恢复控制日志的清理失败时，同样保留尚存副本并阻止后续业务访问，提示重启处理；权限或读取错误不能当作文件不存在。日志删除并完成相应目录同步后，旧副本和暂存目录再做清理；未能删除的旧副本按第 4.5 节保留并在设置页提示。
 
 恢复成功后释放锁，前端重新加载全部业务状态（重新调用 `workspace_status` 与各工作区快照），不需要重启应用。当天提醒去重记录随备份恢复，提醒按恢复后的数据重新计算。
 
@@ -208,7 +215,7 @@ Rust 单元/集成测试覆盖第 4.2 节每条拒绝规则、第 4.4 节每个�
 
 ## 10. 实施切分
 
-按以下顺序拆成独立 issue，每项单独验收：
+以下切分对应 #81–#84，每项单独验收。前三项代码已整合，平台验收按实际执行结果记录：
 
 1. **备份核心（Rust）**：读写门、`VACUUM INTO` 快照、`.tqbackup` 打包与校验、`create_backup`/`verify_backup` 命令及测试。不含界面。
 2. **恢复核心（Rust）**：第 4.2 节校验与暂存迁移、安全备份、日志化替换与回滚、启动时遗留状态处理、`prepare_restore`/`confirm_restore`/`cancel_restore` 命令，以及故障注入测试。依赖 1。

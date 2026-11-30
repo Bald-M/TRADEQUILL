@@ -34,6 +34,8 @@ import { CustomerWorkspace } from "@/components/business/CustomerWorkspace";
 import { FollowUpWorkspace } from "@/components/business/FollowUpWorkspace";
 import { CatalogWorkspace } from "@/components/catalog/CatalogWorkspace";
 import { AiSettingsCard } from "@/components/settings/AiSettingsCard";
+import { BackupWorkspace } from "@/components/backup/BackupWorkspace";
+import { SafetyBackupsCard } from "@/components/backup/SafetyBackupsCard";
 import { SearchSettingsCard } from "@/components/settings/SearchSettingsCard";
 import { useTheme } from "@/hooks/use-theme";
 import { useDailyReminder } from "@/hooks/use-daily-reminder";
@@ -81,6 +83,9 @@ function App() {
   const [storage, setStorage] = useState<StorageState>({ kind: "loading" });
   const [business, setBusiness] = useState<BusinessState>({ kind: "idle" });
   const [attempt, setAttempt] = useState(0);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
+  const importing = useRef(false);
   const [importState, setImportState] = useState<ImportState>({
     kind: "idle",
   });
@@ -121,8 +126,7 @@ function App() {
   const { dark, toggleTheme } = useTheme();
   const activePage = pages.find((item) => item.id === page)!;
   const workspaceBusy =
-    importState.kind === "busy" ||
-    (importState.kind === "done" && storage.kind === "loading");
+    backupBusy || reconnecting || importState.kind === "busy";
   const reminderMessage = useDailyReminder(
     storage.kind === "ready" && !workspaceBusy,
     attempt,
@@ -196,12 +200,39 @@ function App() {
     await Promise.all([refreshBusiness(), refreshCommerce()]);
   };
 
-  const retry = () => {
+  const retry = useCallback(() => {
+    setReconnecting(true);
     setStorage({ kind: "loading" });
     setAttempt((value) => value + 1);
+  }, []);
+
+  const reconnectWorkspace = useCallback(() => {
+    // A replacement may commit before returning an error. Drop old replies and
+    // module sessions, then let workspace_status determine which data is usable.
+    snapshotVersion.current += 1;
+    setBusiness({ kind: "idle" });
+    setCommerce(null);
+    setCommerceError("");
+    setCommerceLoading(false);
+    setCommerceRoute({ kind: "products" });
+    setBusinessSection("followups");
+    setCatalogEditing(false);
+    setCommerceEditing(false);
+    retry();
+  }, [retry]);
+
+  useEffect(() => {
+    if (storage.kind !== "loading") setReconnecting(false);
+  }, [storage.kind]);
+
+  const refreshWorkspaceStatus = async () => {
+    const data = await getWorkspaceStatus();
+    setStorage({ kind: "ready", data });
   };
 
   const loadDatabase = async () => {
+    if (importing.current || workspaceBusy || storage.kind !== "ready") return;
+    importing.current = true;
     setImportState({ kind: "busy" });
     try {
       const backup = await importDatabase();
@@ -209,19 +240,19 @@ function App() {
         setImportState({ kind: "idle" });
         return;
       }
-      // IPC response delivery is outside the Rust data gate. A late response from
-      // the previous database must not overwrite the newly connected workspace.
-      snapshotVersion.current += 1;
       setImportState({
         kind: "done",
         message: `已加载所选数据库。原数据的安全备份：safety-backups/${backup}`,
       });
-      retry();
+      reconnectWorkspace();
     } catch (error) {
       setImportState({
         kind: "error",
         message: error instanceof Error ? error.message : String(error),
       });
+      reconnectWorkspace();
+    } finally {
+      importing.current = false;
     }
   };
 
@@ -385,7 +416,7 @@ function App() {
               className="flex items-center gap-3 rounded-lg border bg-muted/40 p-4 text-sm"
             >
               <CircleAlert className="size-4 shrink-0" aria-hidden="true" />
-              上次加载数据库未完成，已保留加载前的数据。
+              上次恢复或加载数据库未完成，已保留恢复前数据。
             </p>
           )}
 
@@ -516,9 +547,9 @@ function App() {
                           const overdueCount = business.data.tasks.filter(
                             (task) => taskBucket(task, today) === "overdue",
                           ).length;
-                          return `今日有 ${todayCount} 项待办，另有 ${overdueCount} 项逾期未完成。数据导入导出与完整备份仍在规划中。`;
+                          return `今日有 ${todayCount} 项待办，另有 ${overdueCount} 项逾期未完成。可在数据管理中创建、校验和恢复完整备份。`;
                         })()
-                      : "正在读取客户与业务记录。数据导入导出与完整备份仍在规划中。"}
+                      : "正在读取客户与业务记录。完整备份与恢复位于数据管理，CSV / Excel 导入导出仍未实现。"}
                   </p>
                 </CardContent>
               </Card>
@@ -627,21 +658,13 @@ function App() {
           )}
 
           {page === "data" && (
-            <Card className="shadow-none">
-              <CardContent className="flex min-h-80 flex-col items-center justify-center p-10 text-center">
-                <activePage.icon
-                  className="mb-5 size-9 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <h2 className="text-lg font-medium">数据管理，即将就绪</h2>
-                <p className="mt-3 max-w-md text-sm leading-7 text-muted-foreground">
-                  导入、导出与完整备份尚未实现。业务表格与包含附件的完整备份将分别提供。
-                </p>
-                <Badge variant="outline" className="mt-5">
-                  规划中
-                </Badge>
-              </CardContent>
-            </Card>
+            <BackupWorkspace
+              disabled={storage.kind !== "ready" || workspaceBusy}
+              onBusyChange={setBackupBusy}
+              onRestored={reconnectWorkspace}
+              onRestoreFailed={reconnectWorkspace}
+              connectionState={storage.kind}
+            />
           )}
 
           {page === "settings" && (
@@ -703,9 +726,7 @@ function App() {
                     <Button
                       variant="outline"
                       className="shrink-0"
-                      disabled={
-                        storage.kind !== "ready" || importState.kind === "busy"
-                      }
+                      disabled={storage.kind !== "ready" || workspaceBusy}
                       aria-busy={importState.kind === "busy"}
                       onClick={() => void loadDatabase()}
                     >
@@ -721,7 +742,9 @@ function App() {
                     </Button>
                   </div>
                   <div role="status">
-                    {workspaceBusy && (
+                    {(importState.kind === "busy" ||
+                      (importState.kind === "done" &&
+                        storage.kind === "loading")) && (
                       <p className="text-sm text-muted-foreground">
                         正在加载数据库并刷新工作空间，请稍候。完成前暂时无法编辑业务数据。
                       </p>
@@ -752,10 +775,19 @@ function App() {
                 <Separator />
                 <p className="text-sm leading-6 text-muted-foreground">
                   不进行云端同步或遥测；AI
-                  服务默认关闭，可在下方自行配置。数据库文件只能手动加载，不会自动同步；完整备份功能尚在规划中。
+                  服务默认关闭，可在下方自行配置。数据库文件只能手动加载，不会自动同步；完整备份与恢复请前往「数据管理」。
                 </p>
               </CardContent>
             </Card>
+          )}
+
+          {page === "settings" && storage.kind === "ready" && (
+            <SafetyBackupsCard
+              status={storage.data}
+              disabled={workspaceBusy}
+              onBusyChange={setBackupBusy}
+              onCleaned={refreshWorkspaceStatus}
+            />
           )}
 
           {page === "settings" && storage.kind === "ready" && (
