@@ -1,4 +1,5 @@
 mod ai;
+mod backup_commands;
 mod catalog;
 mod quote_pdf;
 mod storage;
@@ -537,6 +538,8 @@ pub fn run() {
         .manage(ai::AiRuntime::default())
         .invoke_handler(tauri::generate_handler![
             workspace_status,
+            backup_commands::create_backup,
+            backup_commands::verify_backup,
             import_database,
             export_quote_pdf,
             business_snapshot,
