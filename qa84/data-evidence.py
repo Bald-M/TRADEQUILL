@@ -114,6 +114,10 @@ def mutate(root, delete_answer_drafts=False):
     owned_data(root, write=True)
     answer_count = None
     with closing(sqlite3.connect(root / "tradequill.sqlite3")) as db, db:
+        content = db.execute("SELECT id,file_bytes FROM knowledge_contents ORDER BY id LIMIT 1").fetchone()
+        changed_blob = b"QA84 altered synthetic BLOB"
+        if content is None or content[1] == changed_blob:
+            raise ValueError("Restore proof requires an existing BLOB with a real before/after byte change")
         if delete_answer_drafts:
             answer_count = db.execute("SELECT count(*) FROM knowledge_answers").fetchone()[0]
             if answer_count < 1:
@@ -121,12 +125,15 @@ def mutate(root, delete_answer_drafts=False):
             db.execute("DELETE FROM knowledge_answers")
         customer_id, original_name = db.execute("SELECT id,name FROM customers ORDER BY id LIMIT 1").fetchone()
         db.execute("UPDATE customers SET name=?,notes=? WHERE id=?", ("QA84 Mutated Buyer", "Synthetic offline mutation before GUI restore", customer_id))
-        db.execute("UPDATE knowledge_contents SET file_bytes=? WHERE id=(SELECT min(id) FROM knowledge_contents)", (b"QA84 altered synthetic BLOB",))
+        changed = db.execute("UPDATE knowledge_contents SET file_bytes=? WHERE id=?", (changed_blob, content[0]))
+        if changed.rowcount != 1:
+            raise ValueError("Expected exactly one synthetic BLOB mutation")
     attachments = sorted(p for p in (root / "attachments").rglob("*") if p.is_file())
     if not attachments:
         raise ValueError("Expected seeded attachment")
     attachments[0].write_bytes(b"QA84 altered synthetic attachment")
-    return {"originalName": original_name, "mutatedName": "QA84 Mutated Buyer", "customerId": customer_id, "deletedAnswerDrafts": answer_count}
+    return {"originalName": original_name, "mutatedName": "QA84 Mutated Buyer", "customerId": customer_id, "deletedAnswerDrafts": answer_count,
+            "blobSha256Before": sha(content[1]), "blobSha256After": sha(changed_blob)}
 
 
 def schema5_preserved_on6(archive_path, current):
