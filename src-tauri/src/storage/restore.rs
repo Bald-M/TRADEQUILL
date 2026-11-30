@@ -125,7 +125,26 @@ pub(super) fn import_with(
 
 /// Validates the selected file and prepares a migrated copy plus an empty `attachments/`.
 fn stage_database(source: &Path, staging: &Path) -> Result<(), String> {
-    let source = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)
+    // The selected file may sit in a shared folder: SQLite only ever opens a local copy, so it
+    // never creates journal or WAL sidecars next to the source (AGENTS.md data boundary).
+    for suffix in ["-journal", "-wal"] {
+        let mut sidecar = source.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        if Path::new(&sidecar).exists() {
+            return Err(
+                "所选文件旁有未完成的写入记录，请先在对方电脑完全退出 TradeQuill 后重新复制。"
+                    .into(),
+            );
+        }
+    }
+    fs::create_dir_all(staging).map_err(|error| error.to_string())?;
+    let copy = staging.join("selected.sqlite3");
+    io::copy(
+        &mut File::open(source).map_err(|_| "无法读取所选文件。".to_string())?,
+        &mut File::create(&copy).map_err(|error| error.to_string())?,
+    )
+    .map_err(|_| "无法读取所选文件。".to_string())?;
+    let source = Connection::open_with_flags(&copy, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|_| "无法读取所选文件。".to_string())?;
     let integrity: Option<String> = source
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
@@ -150,11 +169,11 @@ fn stage_database(source: &Path, staging: &Path) -> Result<(), String> {
     if version > SCHEMA_VERSION {
         return Err("所选数据库由更新版本的 TradeQuill 创建，请升级应用后再加载。".into());
     }
-    fs::create_dir_all(staging).map_err(|error| error.to_string())?;
     source
         .execute("VACUUM INTO ?1", [staging.join(DATABASE).to_string_lossy()])
         .map_err(|error| format!("无法复制所选数据库：{error}。"))?;
     drop(source);
+    let _ = fs::remove_file(&copy);
     initialize_database(staging).map_err(|_| "所选数据库无法升级到当前版本。".to_string())?;
     let staged =
         configured_connection(&staging.join(DATABASE)).map_err(|error| error.to_string())?;

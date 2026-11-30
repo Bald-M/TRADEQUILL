@@ -638,6 +638,59 @@ fn imports_and_migrates_selected_database_after_safety_backup() {
     assert!(target.0.join("attachments").is_dir());
 }
 
+fn folder_listing(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn opens_only_a_local_copy_of_a_shared_wal_database() {
+    let _serial = gate_serial();
+    let source = current_source("Remote contact");
+    let source_file = source.0.join("tradequill.sqlite3");
+    let connection = Connection::open(&source_file).unwrap();
+    let mode: String = connection
+        .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    drop(connection);
+    let before = folder_listing(&source.0);
+    let bytes = fs::read(&source_file).unwrap();
+    let target = local_target();
+
+    import_database(target.0.clone(), &source_file).expect("import");
+
+    assert_eq!(customer_names(&target), vec!["Remote contact"]);
+    assert_eq!(
+        folder_listing(&source.0),
+        before,
+        "no sidecars next to the source"
+    );
+    assert_eq!(fs::read(&source_file).unwrap(), bytes);
+}
+
+#[test]
+fn rejects_a_shared_file_that_is_still_being_written() {
+    let _serial = gate_serial();
+    let source = current_source("Remote contact");
+    let source_file = source.0.join("tradequill.sqlite3");
+    fs::write(source.0.join("tradequill.sqlite3-journal"), b"pending").unwrap();
+    let target = local_target();
+
+    let error = import_database(target.0.clone(), &source_file).expect_err("must reject");
+
+    assert!(
+        error.contains("未完成的写入记录") && error.contains("本机数据未改动"),
+        "{error}"
+    );
+    assert_eq!(customer_names(&target), vec!["Local contact"]);
+    assert!(restore::leftovers(&target.0).is_empty());
+}
+
 #[test]
 fn rejects_invalid_databases_without_touching_local_data() {
     let _serial = gate_serial();
