@@ -47,15 +47,17 @@ export function SearchSettingsCard() {
   const generation = useRef(0);
   const writing = useRef(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (resetDraft = true) => {
+    const id = ++generation.current;
     try {
       const next = await getSearchStatus();
+      if (id !== generation.current) return;
       setStatus(next);
-      setEnabled(next.settings.enabled);
+      if (resetDraft) setEnabled(next.settings.enabled);
       setError("");
       setTest(next.testRunning ? { kind: "background" } : { kind: "idle" });
     } catch (failure) {
-      setError(errorText(failure));
+      if (id === generation.current) setError(errorText(failure));
     }
   }, []);
 
@@ -81,7 +83,7 @@ export function SearchSettingsCard() {
     setError("");
     setMessage("");
     generation.current += 1;
-    setTest({ kind: "idle" });
+    setTest(running ? { kind: "background" } : { kind: "idle" });
     try {
       await operation();
       if (clearKey) setKey("");
@@ -126,13 +128,21 @@ export function SearchSettingsCard() {
   };
 
   const cancel = async () => {
+    if (writing.current) return;
+    writing.current = true;
+    setBusy(true);
+    const id = ++generation.current;
+    setTest({ kind: "background" });
     try {
       await cancelSearchTest();
-      generation.current += 1;
+      if (id !== generation.current) return;
       setTest({ kind: "idle" });
       setMessage("搜索测试已结束。已发送的查询无法撤回。");
     } catch (failure) {
-      setError(errorText(failure));
+      if (id === generation.current) setError(errorText(failure));
+    } finally {
+      writing.current = false;
+      setBusy(false);
     }
   };
 
@@ -348,7 +358,11 @@ export function SearchSettingsCard() {
                   </Button>
                 )}
                 {test.kind === "background" && (
-                  <Button variant="ghost" onClick={() => void load()}>
+                  <Button
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => void load(false)}
+                  >
                     刷新搜索状态
                   </Button>
                 )}

@@ -590,8 +590,12 @@ async fn test_search_connection(
 }
 
 #[tauri::command]
-fn cancel_search_test(runtime: tauri::State<'_, search::SearchRuntime>) -> Result<bool, String> {
-    runtime.cancel()
+async fn cancel_search_test(app: tauri::AppHandle) -> Result<bool, String> {
+    let handle = app.clone();
+    settings_blocking(&app, move |_| {
+        handle.state::<search::SearchRuntime>().cancel()
+    })
+    .await
 }
 
 pub fn run() {

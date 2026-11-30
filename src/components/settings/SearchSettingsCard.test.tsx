@@ -216,3 +216,66 @@ it("lets a corrupt settings file be repaired and explains preview failures", asy
   render(<SearchSettingsCard />);
   expect(await screen.findByRole("alert")).toHaveTextContent("界面预览");
 });
+
+it("ignores a background status reply arriving after search was disabled", async () => {
+  vi.mocked(search.getSearchStatus).mockResolvedValueOnce({
+    ...ready,
+    testRunning: true,
+  });
+  render(<SearchSettingsCard />);
+  await screen.findByText(/上次的搜索测试仍在进行/);
+  let resolve!: (value: search.SearchStatus) => void;
+  vi.mocked(search.getSearchStatus).mockReturnValueOnce(
+    new Promise((done) => {
+      resolve = done;
+    }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "刷新搜索状态" }));
+  await userEvent.click(screen.getByRole("checkbox", { name: /启用公开搜索/ }));
+  vi.mocked(search.getSearchStatus).mockResolvedValue({
+    ...ready,
+    settings: { enabled: false },
+  });
+  await userEvent.click(screen.getByRole("button", { name: "保存搜索设置" }));
+  expect(await screen.findByText("搜索未启用")).toBeVisible();
+  await act(async () => resolve({ ...ready, testRunning: true }));
+  expect(screen.getByText("搜索未启用")).toBeVisible();
+  expect(
+    screen.getByRole("checkbox", { name: /启用公开搜索/ }),
+  ).not.toBeChecked();
+  expect(screen.queryByRole("button", { name: "取消搜索测试" })).toBeNull();
+});
+
+it("preserves the unsaved switch when refreshing only the running status", async () => {
+  vi.mocked(search.getSearchStatus).mockResolvedValue({
+    ...ready,
+    testRunning: true,
+  });
+  render(<SearchSettingsCard />);
+  await screen.findByText(/上次的搜索测试仍在进行/);
+  await userEvent.click(screen.getByRole("checkbox", { name: /启用公开搜索/ }));
+  await userEvent.click(screen.getByRole("button", { name: "刷新搜索状态" }));
+  await waitFor(() => expect(search.getSearchStatus).toHaveBeenCalledTimes(2));
+  expect(
+    screen.getByRole("checkbox", { name: /启用公开搜索/ }),
+  ).not.toBeChecked();
+  expect(screen.getByRole("button", { name: "保存搜索设置" })).toBeEnabled();
+});
+
+it("keeps cancellation available when a write and its status refresh both fail", async () => {
+  vi.mocked(search.testSearchConnection).mockReturnValue(new Promise(() => {}));
+  render(<SearchSettingsCard />);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "测试搜索连接" }),
+  );
+  vi.mocked(search.saveSearchSettings).mockRejectedValue("设置写入失败");
+  vi.mocked(search.getSearchStatus).mockRejectedValue("状态读取失败");
+  await userEvent.click(screen.getByRole("checkbox", { name: /启用公开搜索/ }));
+  await userEvent.click(screen.getByRole("button", { name: "保存搜索设置" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("设置写入失败");
+  const cancel = await screen.findByRole("button", { name: "取消搜索测试" });
+  await waitFor(() => expect(cancel).toBeEnabled());
+  vi.mocked(search.cancelSearchTest).mockResolvedValue(true);
+  await userEvent.click(cancel);
+  expect(search.cancelSearchTest).toHaveBeenCalledOnce();
+});
