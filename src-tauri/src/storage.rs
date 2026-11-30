@@ -1,16 +1,24 @@
 use chrono::{NaiveDate, NaiveDateTime};
-use rusqlite::{
-    backup::Backup, params, Connection, OpenFlags, OptionalExtension, Transaction,
-    TransactionBehavior,
-};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
+    },
     time::Duration,
 };
 
+mod backup;
 pub mod commerce;
+mod restore;
+
+pub use restore::import_database;
+
+const DATABASE: &str = "tradequill.sqlite3";
+const ATTACHMENTS: &str = "attachments";
 
 const SCHEMA_VERSION: i64 = 4;
 const FOLLOW_UP_STAGES: [&str; 6] = ["new", "contacted", "quoted", "sampling", "won", "paused"];
@@ -30,6 +38,7 @@ pub struct WorkspaceStatus {
     database_path: String,
     attachments_path: String,
     schema_version: i64,
+    interrupted_restore: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -217,12 +226,57 @@ pub struct ReminderSummary {
 }
 
 /// Initialize only the application-owned directory. Never accept a path from the UI.
+/// Business commands hold this shared; replacing the data holds it exclusively (backup spec 3.1).
+static DATA_GATE: RwLock<()> = RwLock::new(());
+static ID_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// Fails at once instead of queueing while local data is being replaced.
+pub fn shared_access() -> Result<RwLockReadGuard<'static, ()>, String> {
+    match DATA_GATE.try_read() {
+        Ok(guard) => Ok(guard),
+        Err(TryLockError::Poisoned(error)) => Ok(error.into_inner()),
+        Err(TryLockError::WouldBlock) => Err("正在替换本机数据，请稍后重试。".into()),
+    }
+}
+
+/// Waits for running commands to finish; later commands are rejected until the guard drops.
+fn exclusive_access() -> RwLockWriteGuard<'static, ()> {
+    DATA_GATE.write().unwrap_or_else(|error| error.into_inner())
+}
+
+fn unique_id() -> String {
+    format!(
+        "{}-{}",
+        chrono::Utc::now().format("%Y%m%d%H%M%S%3f"),
+        ID_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// Removes a staging folder (and its parent once empty) on every exit path, so a failure leaves
+/// no copy behind.
+struct StagingDir(PathBuf);
+
+impl Drop for StagingDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+        if let Some(parent) = self.0.parent() {
+            let _ = fs::remove_dir(parent);
+        }
+    }
+}
+
 pub fn initialize(data_dir: PathBuf) -> Result<WorkspaceStatus, String> {
+    fs::create_dir_all(&data_dir).map_err(|error| format!("无法打开本地工作区：{error}"))?;
+    restore::recover(&data_dir)?;
+    initialize_database(&data_dir)
+}
+
+fn initialize_database(data_dir: &Path) -> Result<WorkspaceStatus, String> {
     let initialize = || -> Result<WorkspaceStatus, Box<dyn std::error::Error>> {
-        fs::create_dir_all(&data_dir)?;
+        fs::create_dir_all(data_dir)?;
         let attachments_path = data_dir.join("attachments");
         fs::create_dir_all(&attachments_path)?;
-        let database_path = data_dir.join("tradequill.sqlite3");
+        let database_path = data_dir.join(DATABASE);
         let mut connection = configured_connection(&database_path)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut version: i64 =
@@ -338,90 +392,17 @@ pub fn initialize(data_dir: PathBuf) -> Result<WorkspaceStatus, String> {
             database_path: database_path.to_string_lossy().into_owned(),
             attachments_path: attachments_path.to_string_lossy().into_owned(),
             schema_version: SCHEMA_VERSION,
+            interrupted_restore: restore::ROLLED_BACK.load(Ordering::Relaxed),
         })
     };
     initialize().map_err(|error| format!("无法打开本地工作区：{error}"))
 }
 
-fn configured_connection(path: &PathBuf) -> rusqlite::Result<Connection> {
+fn configured_connection(path: &Path) -> rusqlite::Result<Connection> {
     let connection = Connection::open(path)?;
     connection.busy_timeout(Duration::from_secs(5))?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
     Ok(connection)
-}
-
-/// Removes the import staging folder on every exit path, so a failed import leaves no copy behind.
-struct StagingDir(PathBuf);
-
-impl Drop for StagingDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-/// Replace the application database with a validated copy of a user-selected file.
-/// The selected file is opened read-only and only copied; it is never kept in use or written.
-/// Returns the path of the backup taken from the previous database.
-pub fn import_database(data_dir: PathBuf, source: &Path) -> Result<String, String> {
-    initialize(data_dir.clone())?;
-    let import = || -> Result<String, String> {
-        let source = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|_| "无法读取所选文件。".to_string())?;
-        let integrity: Option<String> = source
-            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
-            .ok();
-        if integrity.as_deref() != Some("ok") {
-            return Err("所选文件不是完整的数据库，可能已损坏或还在同步中，请稍后重试。".into());
-        }
-        let product: Option<String> = source
-            .query_row(
-                "SELECT value FROM app_metadata WHERE key = 'product'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .unwrap_or(None);
-        if product.as_deref() != Some("TradeQuill") {
-            return Err("所选文件不是 TradeQuill 数据库。".into());
-        }
-        let version: i64 = source
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .map_err(|error| error.to_string())?;
-        if version > SCHEMA_VERSION {
-            return Err("所选数据库由更新版本的 TradeQuill 创建，请升级应用后再加载。".into());
-        }
-
-        // Copy and migrate in a staging folder first, so a failure leaves the current data untouched.
-        let staging = StagingDir(data_dir.join("import-staging"));
-        let _ = fs::remove_dir_all(&staging.0);
-        fs::create_dir_all(&staging.0).map_err(|error| error.to_string())?;
-        let staged = staging.0.join("tradequill.sqlite3");
-        source
-            .execute("VACUUM INTO ?1", [staged.to_string_lossy()])
-            .map_err(|error| format!("无法复制所选数据库：{error}"))?;
-        drop(source);
-        initialize(staging.0.clone()).map_err(|_| "所选数据库无法升级到当前版本。".to_string())?;
-
-        let backups_dir = data_dir.join("backups");
-        fs::create_dir_all(&backups_dir).map_err(|error| error.to_string())?;
-        let backup = backups_dir.join(format!(
-            "tradequill-{}.sqlite3",
-            chrono::Local::now().format("%Y%m%d-%H%M%S-%3f")
-        ));
-        let replace = || -> rusqlite::Result<()> {
-            let mut live = configured_connection(&data_dir.join("tradequill.sqlite3"))?;
-            live.execute("VACUUM INTO ?1", [backup.to_string_lossy()])?;
-            // The online backup API writes through SQLite's own locking and journal, so other
-            // connections never see a half-replaced file and Windows file sharing rules don't apply.
-            let staged = Connection::open_with_flags(&staged, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            let result =
-                Backup::new(&staged, &mut live)?.run_to_completion(256, Duration::ZERO, None);
-            result
-        };
-        replace().map_err(|error| format!("无法替换本机数据库，本机数据未改动：{error}"))?;
-        Ok(backup.to_string_lossy().into_owned())
-    };
-    import().map_err(|error| format!("加载数据库失败：{error}"))
 }
 
 pub(crate) fn open(data_dir: PathBuf) -> Result<Connection, String> {

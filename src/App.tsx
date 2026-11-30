@@ -194,13 +194,13 @@ function App() {
       }
       setImportState({
         kind: "done",
-        message: `已加载所选数据库，原数据已备份为 ${backup}。`,
+        message: `已加载所选数据库。原数据的安全备份：${backup}`,
       });
       retry();
     } catch (error) {
       setImportState({
         kind: "error",
-        message: `${error instanceof Error ? error.message : String(error)} 本机数据未改动。`,
+        message: error instanceof Error ? error.message : String(error),
       });
     }
   };
@@ -356,6 +356,16 @@ function App() {
                 </>
               )}
             </div>
+          )}
+
+          {storage.kind === "ready" && storage.data.interruptedRestore && (
+            <p
+              role="status"
+              className="flex items-center gap-3 rounded-lg border bg-muted/40 p-4 text-sm"
+            >
+              <CircleAlert className="size-4 shrink-0" aria-hidden="true" />
+              上次加载数据库未完成，已保留加载前的数据。
+            </p>
           )}
 
           {storage.kind === "ready" && business.kind === "error" && (
@@ -665,7 +675,8 @@ function App() {
                       </h3>
                       <p className="mt-1 text-sm leading-6 text-muted-foreground">
                         从项目根目录或 NAS 选择 TradeQuill
-                        数据库文件（tradequill.sqlite3），用它替换本机数据。只读取一次，不会同步，也不修改所选文件；替换前自动备份本机数据。
+                        数据库文件（tradequill.sqlite3），用它替换本机数据。只读取一次，不会同步，也不修改所选文件；替换前自动生成安全备份（.tqbackup，保留最近
+                        3 份）。
                       </p>
                     </div>
                     <Button

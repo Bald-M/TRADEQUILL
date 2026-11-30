@@ -564,33 +564,19 @@ fn customer_names(root: &TempData) -> Vec<String> {
         .collect()
 }
 
-#[test]
-fn imports_and_migrates_selected_database_after_backup() {
-    let source = TempData::new();
-    drop(legacy_schema2(&source));
-    let source_file = source.0.join("tradequill.sqlite3");
-    let source_bytes = fs::read(&source_file).expect("source bytes");
-    let source_modified = fs::metadata(&source_file).unwrap().modified().unwrap();
-    let target = TempData::new();
-    save_customer(target.0.clone(), customer("Local contact")).expect("local customer");
-
-    let backup = import_database(target.0.clone(), &source_file).expect("import");
-
-    assert_eq!(customer_names(&target), vec!["Legacy contact"]);
-    assert_eq!(
-        initialize(target.0.clone()).unwrap().schema_version,
-        SCHEMA_VERSION
-    );
-    assert_eq!(
-        fs::read(&source_file).unwrap(),
-        source_bytes,
-        "source untouched"
-    );
-    assert_eq!(
-        fs::metadata(&source_file).unwrap().modified().unwrap(),
-        source_modified
-    );
-    let backup_names: Vec<String> = Connection::open(&backup)
+fn backup_customer_names(backup: &Path) -> Vec<String> {
+    let manifest = backup::verify_archive(backup).expect("safety backup verifies");
+    assert_eq!(manifest.schema_version, SCHEMA_VERSION);
+    let extracted = TempData::new();
+    fs::create_dir_all(&extracted.0).unwrap();
+    let database = extracted.0.join("backup.sqlite3");
+    let mut archive = zip::ZipArchive::new(fs::File::open(backup).unwrap()).unwrap();
+    std::io::copy(
+        &mut archive.by_name("data/tradequill.sqlite3").unwrap(),
+        &mut fs::File::create(&database).unwrap(),
+    )
+    .unwrap();
+    let names: Vec<String> = Connection::open(&database)
         .unwrap()
         .prepare("SELECT name FROM customers")
         .unwrap()
@@ -598,14 +584,57 @@ fn imports_and_migrates_selected_database_after_backup() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(backup_names, vec!["Local contact"]);
-    assert!(!target.0.join("import-staging").exists());
+    assert_eq!(manifest.counts.customers, names.len() as i64);
+    names
+}
+
+fn local_target() -> TempData {
+    let target = TempData::new();
+    save_customer(target.0.clone(), customer("Local contact")).expect("local customer");
+    target
+}
+
+fn current_source(name: &str) -> TempData {
+    let source = TempData::new();
+    save_customer(source.0.clone(), customer(name)).expect("source customer");
+    source
+}
+
+#[test]
+fn imports_and_migrates_selected_database_after_safety_backup() {
+    let source = TempData::new();
+    drop(legacy_schema2(&source));
+    let source_file = source.0.join("tradequill.sqlite3");
+    let source_bytes = fs::read(&source_file).expect("source bytes");
+    let source_modified = fs::metadata(&source_file).unwrap().modified().unwrap();
+    let target = local_target();
+
+    let backup = PathBuf::from(import_database(target.0.clone(), &source_file).expect("import"));
+
+    assert_eq!(customer_names(&target), vec!["Legacy contact"]);
+    assert_eq!(
+        initialize(target.0.clone()).unwrap().schema_version,
+        SCHEMA_VERSION
+    );
+    assert_eq!(fs::read(&source_file).unwrap(), source_bytes);
+    assert_eq!(
+        fs::metadata(&source_file).unwrap().modified().unwrap(),
+        source_modified
+    );
+    assert_eq!(backup.parent().unwrap(), target.0.join("safety-backups"));
+    let name = backup.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        name.starts_with("恢复前-") && name.ends_with(".tqbackup"),
+        "{name}"
+    );
+    assert_eq!(backup_customer_names(&backup), vec!["Local contact"]);
+    assert!(restore::leftovers(&target.0).is_empty());
+    assert!(target.0.join("attachments").is_dir());
 }
 
 #[test]
 fn rejects_invalid_databases_without_touching_local_data() {
-    let target = TempData::new();
-    save_customer(target.0.clone(), customer("Local contact")).expect("local customer");
+    let target = local_target();
     let other = TempData::new();
     fs::create_dir_all(&other.0).unwrap();
 
@@ -631,12 +660,11 @@ fn rejects_invalid_databases_without_touching_local_data() {
     ] {
         let error = import_database(target.0.clone(), file).expect_err("must reject");
         assert!(error.contains(expected), "{error}");
+        assert!(error.contains("本机数据未改动"), "{error}");
         assert_eq!(customer_names(&target), vec!["Local contact"]);
     }
-    assert!(
-        !target.0.join("backups").exists(),
-        "no backup before validation passes"
-    );
+    assert!(!target.0.join("safety-backups").exists());
+    assert!(restore::leftovers(&target.0).is_empty());
 }
 
 #[test]
@@ -647,16 +675,114 @@ fn migration_failure_keeps_local_data_and_removes_staging() {
         .execute("CREATE TABLE knowledge_pages (conflict TEXT)", [])
         .expect("simulate incompatible table");
     drop(connection);
-    let target = TempData::new();
-    save_customer(target.0.clone(), customer("Local contact")).expect("local customer");
+    let target = local_target();
 
     let error = import_database(target.0.clone(), &source.0.join("tradequill.sqlite3"))
         .expect_err("migration must fail");
 
     assert!(error.contains("无法升级到当前版本"), "{error}");
     assert_eq!(customer_names(&target), vec!["Local contact"]);
-    assert!(!target.0.join("import-staging").exists());
-    assert!(!target.0.join("backups").exists());
+    assert!(!target.0.join("safety-backups").exists());
+    assert!(restore::leftovers(&target.0).is_empty());
+}
+
+#[test]
+fn failed_replacement_rolls_back_at_every_step() {
+    let source = current_source("Remote contact");
+    for step in [
+        restore::Step::MovedAside,
+        restore::Step::MovedIn,
+        restore::Step::Opened,
+    ] {
+        let target = local_target();
+        let fail = move |at: restore::Step| {
+            if at == step {
+                Err("模拟故障".to_string())
+            } else {
+                Ok(())
+            }
+        };
+        let error = restore::import_with(
+            target.0.clone(),
+            &source.0.join("tradequill.sqlite3"),
+            &fail,
+        )
+        .expect_err("injected failure");
+
+        assert!(
+            error.contains("模拟故障") && error.contains("已保留原有数据"),
+            "{error}"
+        );
+        assert!(error.contains("恢复前-"), "{error}");
+        assert_eq!(customer_names(&target), vec!["Local contact"], "{step:?}");
+        assert!(restore::leftovers(&target.0).is_empty(), "{step:?}");
+        assert!(target.0.join("attachments").is_dir(), "{step:?}");
+        let backups = fs::read_dir(target.0.join("safety-backups"))
+            .unwrap()
+            .count();
+        assert_eq!(backups, 1, "{step:?}");
+    }
+}
+
+#[test]
+fn restart_rolls_back_a_killed_swap_and_finishes_a_committed_one() {
+    let remote = current_source("Remote contact");
+    let remote_db = remote.0.join("tradequill.sqlite3");
+
+    let target = local_target();
+    restore::simulate_killed_swap(&target.0, &remote_db, false);
+    assert!(initialize(target.0.clone()).unwrap().interrupted_restore);
+    assert_eq!(customer_names(&target), vec!["Local contact"]);
+    assert!(restore::leftovers(&target.0).is_empty());
+
+    let target = local_target();
+    restore::simulate_killed_swap(&target.0, &remote_db, true);
+    initialize(target.0.clone()).unwrap();
+    assert_eq!(customer_names(&target), vec!["Remote contact"]);
+    assert!(restore::leftovers(&target.0).is_empty());
+}
+
+#[test]
+fn startup_removes_staging_but_keeps_previous_data_without_journal() {
+    let target = TempData::new();
+    for folder in [
+        ".restore-staging/old",
+        ".backup-staging/old",
+        ".restore-previous/old",
+    ] {
+        fs::create_dir_all(target.0.join(folder)).unwrap();
+    }
+    initialize(target.0.clone()).unwrap();
+    assert_eq!(restore::leftovers(&target.0), vec![".restore-previous"]);
+}
+
+#[test]
+fn keeps_only_the_three_newest_safety_backups() {
+    let target = local_target();
+    let source = current_source("Remote contact");
+    let mut created = Vec::new();
+    for _ in 0..4 {
+        created.push(PathBuf::from(
+            import_database(target.0.clone(), &source.0.join("tradequill.sqlite3"))
+                .expect("import"),
+        ));
+    }
+    let mut kept: Vec<PathBuf> = fs::read_dir(target.0.join("safety-backups"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    kept.sort();
+    let mut newest = created[1..].to_vec();
+    newest.sort();
+    assert_eq!(kept, newest);
+}
+
+#[test]
+fn commands_are_rejected_while_data_is_replaced() {
+    let exclusive = exclusive_access();
+    let error = shared_access().expect_err("gate is held");
+    assert!(error.contains("请稍后重试"), "{error}");
+    drop(exclusive);
 }
 
 mod commerce;

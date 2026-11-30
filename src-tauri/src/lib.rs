@@ -11,10 +11,20 @@ fn app_data_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     app.path().app_data_dir().map_err(|error| error.to_string())
 }
 
+/// Runs a business-data operation off the main thread while holding the shared data gate.
+fn storage_task<T: Send + 'static>(
+    operation: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> tauri::async_runtime::JoinHandle<Result<T, String>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _access = storage::shared_access()?;
+        operation()
+    })
+}
+
 #[tauri::command]
 async fn workspace_status(app: tauri::AppHandle) -> Result<storage::WorkspaceStatus, String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || storage::initialize(data_dir))
+    storage_task(move || storage::initialize(data_dir))
         .await
         .map_err(|error| format!("本地存储任务失败：{error}"))?
 }
@@ -22,7 +32,7 @@ async fn workspace_status(app: tauri::AppHandle) -> Result<storage::WorkspaceSta
 #[tauri::command]
 async fn business_snapshot(app: tauri::AppHandle) -> Result<storage::BusinessSnapshot, String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || storage::business_snapshot(data_dir))
+    storage_task(move || storage::business_snapshot(data_dir))
         .await
         .map_err(|error| format!("本地存储任务失败：{error}"))?
 }
@@ -30,7 +40,7 @@ async fn business_snapshot(app: tauri::AppHandle) -> Result<storage::BusinessSna
 #[tauri::command]
 async fn save_customer(app: tauri::AppHandle, input: storage::CustomerInput) -> Result<(), String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || storage::save_customer(data_dir, input))
+    storage_task(move || storage::save_customer(data_dir, input))
         .await
         .map_err(|error| format!("本地存储任务失败：{error}"))?
 }
@@ -38,7 +48,7 @@ async fn save_customer(app: tauri::AppHandle, input: storage::CustomerInput) -> 
 #[tauri::command]
 async fn save_inquiry(app: tauri::AppHandle, input: storage::InquiryInput) -> Result<(), String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || storage::save_inquiry(data_dir, input))
+    storage_task(move || storage::save_inquiry(data_dir, input))
         .await
         .map_err(|error| format!("本地存储任务失败：{error}"))?
 }
@@ -46,7 +56,7 @@ async fn save_inquiry(app: tauri::AppHandle, input: storage::InquiryInput) -> Re
 #[tauri::command]
 async fn save_quote(app: tauri::AppHandle, input: storage::QuoteInput) -> Result<(), String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || storage::save_quote(data_dir, input))
+    storage_task(move || storage::save_quote(data_dir, input))
         .await
         .map_err(|error| format!("本地存储任务失败：{error}"))?
 }
@@ -54,7 +64,7 @@ async fn save_quote(app: tauri::AppHandle, input: storage::QuoteInput) -> Result
 #[tauri::command]
 async fn save_sample(app: tauri::AppHandle, input: storage::SampleInput) -> Result<(), String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || storage::save_sample(data_dir, input))
+    storage_task(move || storage::save_sample(data_dir, input))
         .await
         .map_err(|error| format!("本地存储任务失败：{error}"))?
 }
@@ -65,7 +75,7 @@ async fn append_sample_progress(
     input: storage::SampleProgressInput,
 ) -> Result<(), String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || storage::append_sample_progress(data_dir, input))
+    storage_task(move || storage::append_sample_progress(data_dir, input))
         .await
         .map_err(|error| format!("本地存储任务失败：{error}"))?
 }
@@ -76,7 +86,7 @@ async fn update_sample_shipment(
     input: storage::SampleShipmentInput,
 ) -> Result<(), String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || storage::update_sample_shipment(data_dir, input))
+    storage_task(move || storage::update_sample_shipment(data_dir, input))
         .await
         .map_err(|error| format!("本地存储任务失败：{error}"))?
 }
@@ -87,7 +97,7 @@ async fn save_follow_up_task(
     input: storage::FollowUpTaskInput,
 ) -> Result<(), String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || storage::save_follow_up_task(data_dir, input))
+    storage_task(move || storage::save_follow_up_task(data_dir, input))
         .await
         .map_err(|error| format!("本地存储任务失败：{error}"))?
 }
@@ -99,11 +109,9 @@ async fn set_follow_up_task_completed(
     completed: bool,
 ) -> Result<(), String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        storage::set_follow_up_task_completed(data_dir, task_id, completed)
-    })
-    .await
-    .map_err(|error| format!("本地存储任务失败：{error}"))?
+    storage_task(move || storage::set_follow_up_task_completed(data_dir, task_id, completed))
+        .await
+        .map_err(|error| format!("本地存储任务失败：{error}"))?
 }
 
 #[tauri::command]
@@ -113,17 +121,15 @@ async fn due_reminder(
     local_date_time: String,
 ) -> Result<Option<storage::ReminderSummary>, String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        storage::due_reminder(data_dir, local_date, local_date_time)
-    })
-    .await
-    .map_err(|error| format!("本地存储任务失败：{error}"))?
+    storage_task(move || storage::due_reminder(data_dir, local_date, local_date_time))
+        .await
+        .map_err(|error| format!("本地存储任务失败：{error}"))?
 }
 
 #[tauri::command]
 async fn mark_reminder_sent(app: tauri::AppHandle, local_date: String) -> Result<(), String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || storage::mark_reminder_sent(data_dir, local_date))
+    storage_task(move || storage::mark_reminder_sent(data_dir, local_date))
         .await
         .map_err(|error| format!("本地存储任务失败：{error}"))?
 }
@@ -131,7 +137,7 @@ async fn mark_reminder_sent(app: tauri::AppHandle, local_date: String) -> Result
 #[tauri::command]
 async fn commerce_snapshot(app: tauri::AppHandle) -> Result<commerce::CommerceSnapshot, String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || commerce::commerce_snapshot(data_dir))
+    storage_task(move || commerce::commerce_snapshot(data_dir))
         .await
         .map_err(|error| format!("本地业务任务失败：{error}"))?
 }
@@ -142,7 +148,7 @@ async fn save_commerce_product(
     input: commerce::ProductInput,
 ) -> Result<i64, String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || commerce::save_product(data_dir, input))
+    storage_task(move || commerce::save_product(data_dir, input))
         .await
         .map_err(|error| format!("本地业务任务失败：{error}"))?
 }
@@ -153,7 +159,7 @@ async fn save_supplier(
     input: commerce::SupplierInput,
 ) -> Result<i64, String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || commerce::save_supplier(data_dir, input))
+    storage_task(move || commerce::save_supplier(data_dir, input))
         .await
         .map_err(|error| format!("本地业务任务失败：{error}"))?
 }
@@ -161,7 +167,7 @@ async fn save_supplier(
 #[tauri::command]
 async fn save_offer(app: tauri::AppHandle, input: commerce::OfferInput) -> Result<i64, String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || commerce::save_offer(data_dir, input))
+    storage_task(move || commerce::save_offer(data_dir, input))
         .await
         .map_err(|error| format!("本地业务任务失败：{error}"))?
 }
@@ -169,7 +175,7 @@ async fn save_offer(app: tauri::AppHandle, input: commerce::OfferInput) -> Resul
 #[tauri::command]
 async fn save_seller(app: tauri::AppHandle, seller: String) -> Result<(), String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || commerce::save_seller(data_dir, seller))
+    storage_task(move || commerce::save_seller(data_dir, seller))
         .await
         .map_err(|error| format!("本地业务任务失败：{error}"))?
 }
@@ -180,7 +186,7 @@ async fn save_structured_quote(
     input: commerce::StructuredQuoteInput,
 ) -> Result<i64, String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || commerce::save_structured_quote(data_dir, input))
+    storage_task(move || commerce::save_structured_quote(data_dir, input))
         .await
         .map_err(|error| format!("本地业务任务失败：{error}"))?
 }
@@ -191,7 +197,7 @@ async fn get_quote_document(
     quote_id: i64,
 ) -> Result<commerce::QuoteDocument, String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || commerce::get_quote_document(data_dir, quote_id))
+    storage_task(move || commerce::get_quote_document(data_dir, quote_id))
         .await
         .map_err(|error| format!("本地业务任务失败：{error}"))?
 }
@@ -203,17 +209,15 @@ async fn create_order(
     ordered_on: String,
 ) -> Result<i64, String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        commerce::create_order(data_dir, quote_id, ordered_on)
-    })
-    .await
-    .map_err(|error| format!("本地业务任务失败：{error}"))?
+    storage_task(move || commerce::create_order(data_dir, quote_id, ordered_on))
+        .await
+        .map_err(|error| format!("本地业务任务失败：{error}"))?
 }
 
 #[tauri::command]
 async fn update_order(app: tauri::AppHandle, input: commerce::OrderUpdate) -> Result<(), String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || commerce::update_order(data_dir, input))
+    storage_task(move || commerce::update_order(data_dir, input))
         .await
         .map_err(|error| format!("本地业务任务失败：{error}"))?
 }
@@ -224,7 +228,7 @@ async fn transition_order(
     input: commerce::OrderTransition,
 ) -> Result<(), String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || commerce::transition_order(data_dir, input))
+    storage_task(move || commerce::transition_order(data_dir, input))
         .await
         .map_err(|error| format!("本地业务任务失败：{error}"))?
 }
@@ -235,7 +239,7 @@ async fn save_order_costs(
     input: commerce::CostsInput,
 ) -> Result<(), String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || commerce::save_order_costs(data_dir, input))
+    storage_task(move || commerce::save_order_costs(data_dir, input))
         .await
         .map_err(|error| format!("本地业务任务失败：{error}"))?
 }
@@ -246,7 +250,7 @@ async fn order_history(
     order_id: i64,
 ) -> Result<Vec<commerce::OrderEvent>, String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || commerce::order_history(data_dir, order_id))
+    storage_task(move || commerce::order_history(data_dir, order_id))
         .await
         .map_err(|error| format!("本地业务任务失败：{error}"))?
 }
@@ -260,7 +264,7 @@ async fn draft_cost_from_offer(
     occurred_on: String,
 ) -> Result<commerce::CostEntry, String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    storage_task(move || {
         commerce::draft_cost_from_offer(data_dir, order_id, line_index, offer_id, occurred_on)
     })
     .await
@@ -273,7 +277,7 @@ async fn order_report(
     filter: commerce::ReportFilter,
 ) -> Result<commerce::OrderReport, String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || commerce::order_report(data_dir, filter))
+    storage_task(move || commerce::order_report(data_dir, filter))
         .await
         .map_err(|error| format!("本地业务任务失败：{error}"))?
 }
@@ -298,7 +302,7 @@ async fn import_database(app: tauri::AppHandle) -> Result<Option<String>, String
         let path = selected.into_path().map_err(|error| error.to_string())?;
         let mut confirm = app
             .dialog()
-            .message("加载后，本机当前数据会被所选文件的数据替换（替换前自动备份）。所选文件只读取，不会被修改或同步。")
+            .message("加载后，本机当前全部客户、交易与资料会被所选文件的数据替换。替换前自动生成安全备份，保存在应用数据目录的 safety-backups/。所选文件只读取，不会被修改或同步。")
             .title("确认加载数据库")
             .kind(MessageDialogKind::Warning)
             .buttons(MessageDialogButtons::OkCancelCustom(
@@ -321,7 +325,10 @@ async fn import_database(app: tauri::AppHandle) -> Result<Option<String>, String
 async fn export_quote_pdf(app: tauri::AppHandle, quote_id: i64) -> Result<Option<String>, String> {
     let data_dir = app_data_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let quote = commerce::get_quote_document(data_dir, quote_id)?;
+        let quote = {
+            let _access = storage::shared_access()?;
+            commerce::get_quote_document(data_dir, quote_id)?
+        };
         let bytes = quote_pdf::render(&quote)?;
         let Some(selected) = app
             .dialog()
@@ -351,7 +358,7 @@ async fn catalog_task<T: Send + 'static>(
     operation: impl FnOnce(std::path::PathBuf) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     let data_dir = app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || operation(data_dir))
+    storage_task(move || operation(data_dir))
         .await
         .map_err(|_| "本地资料任务未完成，请重试。".to_string())?
 }

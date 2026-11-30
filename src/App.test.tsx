@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getBusinessSnapshot, saveCustomer } from "@/lib/business";
@@ -42,6 +48,7 @@ describe("App business refresh", () => {
       databasePath: "/tmp/tradequill.sqlite3",
       attachmentsPath: "/tmp/attachments",
       schemaVersion: 2,
+      interruptedRestore: false,
     });
     mockedGetBusinessSnapshot
       .mockResolvedValueOnce({
@@ -84,6 +91,7 @@ describe("Settings database import", () => {
       databasePath: "/tmp/tradequill.sqlite3",
       attachmentsPath: "/tmp/attachments",
       schemaVersion: 4,
+      interruptedRestore: false,
     });
     mockedGetBusinessSnapshot.mockResolvedValue({
       customers: [],
@@ -103,14 +111,16 @@ describe("Settings database import", () => {
   }
 
   it("reconnects the workspace and shows the backup after loading", async () => {
-    mockedImportDatabase.mockResolvedValue("/tmp/backups/tradequill-1.sqlite3");
+    mockedImportDatabase.mockResolvedValue(
+      "/tmp/safety-backups/恢复前-20261130-101010.tqbackup",
+    );
     const user = await openSettings();
 
     await user.click(screen.getByRole("button", { name: "选择文件…" }));
 
     expect(
       await screen.findByText(
-        /原数据已备份为 \/tmp\/backups\/tradequill-1\.sqlite3/,
+        /安全备份：\/tmp\/safety-backups\/恢复前-20261130-101010\.tqbackup/,
       ),
     ).toBeInTheDocument();
     await waitFor(() =>
@@ -120,14 +130,15 @@ describe("Settings database import", () => {
 
   it("keeps the workspace and explains the failure", async () => {
     mockedImportDatabase.mockRejectedValue(
-      "加载数据库失败：所选文件不是 TradeQuill 数据库。",
+      "所选文件不是 TradeQuill 数据库。本机数据未改动。",
     );
     const user = await openSettings();
 
     await user.click(screen.getByRole("button", { name: "选择文件…" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "所选文件不是 TradeQuill 数据库。 本机数据未改动。",
+    const section = screen.getByRole("region", { name: "加载数据库文件" });
+    expect(await within(section).findByRole("alert")).toHaveTextContent(
+      "所选文件不是 TradeQuill 数据库。本机数据未改动。",
     );
     expect(mockedGetWorkspaceStatus).toHaveBeenCalledOnce();
   });
@@ -141,7 +152,22 @@ describe("Settings database import", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "选择文件…" })).toBeEnabled(),
     );
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    const section = screen.getByRole("region", { name: "加载数据库文件" });
+    expect(within(section).queryByRole("alert")).not.toBeInTheDocument();
     expect(mockedGetWorkspaceStatus).toHaveBeenCalledOnce();
+  });
+
+  it("tells the user when startup rolled back an interrupted load", async () => {
+    mockedGetWorkspaceStatus.mockResolvedValue({
+      databasePath: "/tmp/tradequill.sqlite3",
+      attachmentsPath: "/tmp/attachments",
+      schemaVersion: 4,
+      interruptedRestore: true,
+    });
+    render(<App />);
+
+    expect(
+      await screen.findByText("上次加载数据库未完成，已保留加载前的数据。"),
+    ).toBeInTheDocument();
   });
 });

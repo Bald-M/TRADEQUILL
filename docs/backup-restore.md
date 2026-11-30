@@ -1,6 +1,6 @@
 # 完整本地备份与恢复：实施规格
 
-需求来源：[#40](https://github.com/Bald-M/TRADEQUILL/issues/40)。本文是设计规格，备份与恢复**尚未实现**；在实施切分逐项验收前，界面继续显示占位，README 中“退出应用后复制整个应用数据目录”的临时方式保持有效。
+需求来源：[#40](https://github.com/Bald-M/TRADEQUILL/issues/40)。本文是设计规格，备份与恢复**尚未实现**；其中读写门、恢复前安全备份（第 3.1–3.3、4.3 节，不含剩余空间检查与 NFC 规范化）、日志化替换与回滚（第 4.4 节）和启动遗留处理（第 4.5 节，`.restore-previous/` 的设置页提示除外）已随 [#75](https://github.com/Bald-M/TRADEQUILL/issues/75) 的「加载数据库文件」实现，代码在 `src-tauri/src/storage/backup.rs` 与 `restore.rs`，#81、#82 复用；在实施切分逐项验收前，界面继续显示占位，README 中“退出应用后复制整个应用数据目录”的临时方式保持有效。
 
 规格以 schema 4（`src-tauri/src/storage.rs` 的 `SCHEMA_VERSION`）为基线。第 9 节的设计决定已于 2026-11-30 确认。
 

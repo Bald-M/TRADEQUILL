@@ -51,6 +51,7 @@ beforeEach(() => {
     databasePath: "/tmp/tradequill.sqlite3",
     attachmentsPath: "/tmp/attachments",
     schemaVersion: 3,
+    interruptedRestore: false,
   });
   vi.mocked(getBusinessSnapshot).mockResolvedValue({
     customers: [],
