@@ -4,7 +4,7 @@
 
 本页按阶段保留历史证据。开头的框架结果与待办对应最初框架版本；后续功能以各 Issue 节注明的候选版本和实际平台为准。完整备份恢复的最终候选及安装包结果见下方 #40 节。
 
-增量记录：[Issue #24 本地取材与人工问答草稿](validation/issue24.md)（不代表模型生成已完成）。
+增量记录：[Issue #24 本地取材与人工问答草稿](validation/issue24.md)（不代表模型生成已完成）。[Issue #25 竞品对比本地人工阶段](validation/issue25.md)（不代表搜索取证或模型总结已完成）。
 
 ## 已通过
 
@@ -493,6 +493,10 @@ Windows 原生界面、文件对话框和运行流程未在 Windows 实机执行
 - **备份进行中：**加入 1.5 GiB 合成附件后创建备份，约 1 分钟内显示进行中，侧栏导航禁用，点击“客户管理”不跳转；完成后显示文件名、1,610,875,354 字节和 schema 6，导航恢复。独立校验归档条目与清单一致、全部 SHA-256 匹配。后端读写门对并发业务命令的拒绝无法从界面触发，由 Rust 测试覆盖。
 
 截图：[15 分钟失效](validation/issue40-backup/mac-expiry-rejected.jpg)、[备份进行中导航禁用](validation/issue40-backup/mac-busy-backup-nav-blocked.jpg)、[committed 清理后首页](validation/issue40-backup/mac-committed-cleanup-home.jpg)。
+
+### 合入 schema 7 后的检查
+
+合并主分支 #92（竞品对比，schema 7 追加 `competitor_reports`）后，竞品命令同样经过共享读写门；完整恢复测试加入一份竞品报告并验证恢复后逐行一致，schema 5 归档恢复测试确认只追加空表。本机 `cargo test --lib` 133 项通过（1 项既有钥匙串实测忽略）、Clippy 与格式检查通过。上文安装包实测基于 schema 6 应用代码，schema 7 未重新打包和执行 GUI 验收。
 
 ### Windows 仅由自动化测试覆盖的场景
 

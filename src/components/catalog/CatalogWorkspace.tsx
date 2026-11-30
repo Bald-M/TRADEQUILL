@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { BookOpen, FileQuestionMark, Package, RefreshCw } from "lucide-react";
+import {
+  BookOpen,
+  Columns3,
+  FileQuestionMark,
+  Package,
+  RefreshCw,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import {
@@ -11,15 +17,16 @@ import { ErrorNotice } from "./CatalogForms";
 import { ProductWorkspace } from "./ProductWorkspace";
 import { KnowledgeWorkspace } from "./KnowledgeWorkspace";
 import { AnswerWorkspace } from "./AnswerWorkspace";
+import { CompetitorWorkspace } from "./CompetitorWorkspace";
 
 export function CatalogWorkspace({
   onEditing,
 }: {
   onEditing?: (editing: boolean) => void;
 } = {}) {
-  const [section, setSection] = useState<"products" | "knowledge" | "answers">(
-    "products",
-  );
+  const [section, setSection] = useState<
+    "products" | "knowledge" | "answers" | "competitors"
+  >("products");
   const [snapshot, setSnapshot] = useState<CatalogSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -61,7 +68,10 @@ export function CatalogWorkspace({
       <div className="flex justify-end">
         <Button
           variant="outline"
-          disabled={loading || (editing && section !== "answers")}
+          disabled={
+            loading ||
+            (editing && section !== "answers" && section !== "competitors")
+          }
           onClick={() => {
             void refresh().catch(() => {});
           }}
@@ -103,6 +113,15 @@ export function CatalogWorkspace({
           <FileQuestionMark aria-hidden="true" />
           问答草稿
         </Button>
+        <Button
+          variant={section === "competitors" ? "default" : "outline"}
+          aria-pressed={section === "competitors"}
+          disabled={editing}
+          onClick={() => setSection("competitors")}
+        >
+          <Columns3 aria-hidden="true" />
+          竞品对比
+        </Button>
       </div>
       {editing && (
         <p className="text-xs text-muted-foreground">
@@ -129,6 +148,11 @@ export function CatalogWorkspace({
             products={snapshot.products}
             documents={snapshot.documents}
             refresh={refresh}
+            onEditing={setEditing}
+          />
+        ) : section === "competitors" ? (
+          <CompetitorWorkspace
+            products={snapshot.products}
             onEditing={setEditing}
           />
         ) : (

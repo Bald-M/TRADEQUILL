@@ -503,6 +503,43 @@ async fn delete_knowledge_answer(app: tauri::AppHandle, answer_id: i64) -> Resul
     .await
 }
 
+#[tauri::command]
+async fn list_competitor_reports(
+    app: tauri::AppHandle,
+) -> Result<Vec<catalog::competitors::ReportView>, String> {
+    catalog_task(app, catalog::competitors::list_reports).await
+}
+
+#[tauri::command]
+async fn save_competitor_report(
+    app: tauri::AppHandle,
+    input: catalog::competitors::SaveInput,
+) -> Result<catalog::competitors::ReportView, String> {
+    catalog_task(app, move |path| {
+        catalog::competitors::save_report(path, input)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn delete_competitor_report(app: tauri::AppHandle, report_id: i64) -> Result<(), String> {
+    catalog_task(app, move |path| {
+        catalog::competitors::delete_report(path, report_id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn competitor_product_facts(
+    app: tauri::AppHandle,
+    product_id: i64,
+) -> Result<Vec<catalog::competitors::ProductFact>, String> {
+    catalog_task(app, move |path| {
+        catalog::competitors::product_facts(path, product_id)
+    })
+    .await
+}
+
 async fn settings_blocking<T: Send + 'static>(
     app: &tauri::AppHandle,
     operation: impl FnOnce(std::path::PathBuf) -> Result<T, String> + Send + 'static,
@@ -703,6 +740,10 @@ pub fn run() {
             save_knowledge_answer,
             locate_answer_source,
             delete_knowledge_answer,
+            list_competitor_reports,
+            save_competitor_report,
+            delete_competitor_report,
+            competitor_product_facts,
             ai_status,
             save_ai_settings,
             set_ai_credential,

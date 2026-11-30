@@ -251,7 +251,7 @@ fn validate_scope(conn: &Connection, scope: &Scope) -> Result<(), String> {
     Ok(())
 }
 
-fn product_fields(product: &super::ProductRecord) -> Vec<(String, String, String)> {
+pub(crate) fn product_fields(product: &super::ProductRecord) -> Vec<(String, String, String)> {
     let mut fields = vec![
         ("sku".into(), "产品编号".into(), product.sku.clone()),
         ("name".into(), "产品名称".into(), product.name.clone()),
