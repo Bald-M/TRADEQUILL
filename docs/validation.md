@@ -285,9 +285,33 @@ Windows 实际 WebView 交互、字体、安装及系统窗口行为仍未执行
 - 未在桌面界面中保存/清除真实 Key（钥匙串读写由上面的 ignored 测试验证）；900 × 600 窗口未单独检查。
 - Windows 编译、运行和凭据管理器读写未在 Windows 环境验证。
 
+## 共用输入框、多行文本、复选框与文件入口（Issue #28）
+
+环境：macOS Apple Silicon；2026-11-30。`pnpm tauri build --debug --bundles app` 生成调试 `.app`，以临时 `HOME` 启动，数据目录指向隔离的空数据库，未读写真实工作区数据。
+
+### 自动验证
+
+- `pnpm build`（含类型检查）通过；`pnpm test` 通过 16 个文件、100 项，新增 `form-controls.test.tsx` 覆盖标签与错误描述、`inputMode`、数字 spinbutton、复选框标签点击/空格切换/禁用、文件名显示、取消选择不回调和同一文件重选。
+- 改动文件 Prettier 检查通过；未改 Rust，Rust 检查以 PR Checks 为准。
+
+### 真实桌面（macOS WKWebView）
+
+1. 深色 1280×820：客户表单空提交后，姓名与无效邮箱字段显示错误边框和描述，已填内容保留；知识资料文件入口在缺文件时同样显示错误边框。
+2. 编辑资料时检索区 fieldset 禁用，复选框与输入框显示禁用态；选中复选框为主题填充加勾选图标。
+3. 标签点击切换「全部产品」并即时显示单产品列表提示；Tab 到达复选框后空格切换。初版焦点环在深色主题几乎不可见，已改为带偏移的实色焦点环并复验。窗口处于后台时 WebKit 不绘制焦点样式，复验在前台窗口进行。
+4. 浅色 900×600：多行正文错误态、文件入口按钮与「未选择文件」显示正常，无横向滚动。
+5. 通过系统打开面板选择长文件名 TXT：文件名完整换行显示，错误清除并出现提取预览；再次打开面板后取消，文件名与预览保留。
+
+截图使用隔离空数据库与合成资料：[深色客户错误态](validation/issue28/customer-errors-dark-1280.jpg)、[深色文件入口错误态](validation/issue28/file-entry-error-dark-1280.jpg)、[复选框键盘焦点](validation/issue28/checkbox-focus-dark.jpg)、[空格切换](validation/issue28/checkbox-space-toggle-dark.jpg)、[浅色多行错误态](validation/issue28/textarea-error-light-900x600.jpg)、[浅色文件入口](validation/issue28/file-entry-light-900x600.jpg)、[取消选择保留预览](validation/issue28/file-cancel-keeps-preview-light.jpg)。
+
+### 未验证
+
+- Windows WebView2 实机界面未执行。
+- 未保存任何业务记录，交易表单复选框与样品数量字段仅由组件测试和构建覆盖，未逐页桌面点测。
+
 ## Issue #29 样品历史折叠与编辑上下文
 
-环境：2026-11-30，macOS Apple Silicon；基线 `c18dea7`，最终运行时代码 `87e020c`。使用独立应用标识 `com.tradequill.issue29.validation` 和合成资料：2 位客户、1 条询盘、4 份样品，包含连续英文长产品名、长中文说明与连续编号。未访问正式业务数据库。
+环境：2026-11-30，macOS Apple Silicon；基线 `c18dea7`，桌面受测代码 `87e020c`（整合主分支 #28 前）。使用独立应用标识 `com.tradequill.issue29.validation` 和合成资料：2 位客户、1 条询盘、4 份样品，包含连续英文长产品名、长中文说明与连续编号。未访问正式业务数据库。
 
 ### 本地检查与审查
 
@@ -296,6 +320,7 @@ Windows 实际 WebView 交互、字体、安装及系统窗口行为仍未执行
 - 新增 7 项样品集成用例覆盖鼠标、Enter/Space、多条展开、隐藏区 Tab 顺序、草稿保留、真实记录对象更新后的展开上下文、独立编辑及保存/取消焦点恢复，以及进度和物流保存失败后的同记录重试。
 - `CARGO_TARGET_DIR=<隔离构建目录> pnpm tauri build --debug --bundles app --config <隔离验收配置>` 在 1280×820 和 900×600 配置下均生成并启动原生 `.app`。没有修改 Rust、SQLite schema 或业务 IPC；本地未额外运行 Clippy/Rust 测试，双平台完整门禁以关联 PR 最新 head 的 CI 为准。
 - Standards 与 Spec 两项独立审查均通过；后续换行与证据补充纳入交付前增量复审。
+- 交付前同步主分支 `9851124`（#28 共用表单控件），保留双方验收记录；整合后的 `pnpm build`、`pnpm test --maxWorkers 1 --testTimeout 30000`（17 个文件、115 项）与格式检查通过。同步后未再次执行桌面操作，本节截图对应 `87e020c`；上游控件的桌面证据见前一节 #28。
 
 ### 真实 macOS WebView
 

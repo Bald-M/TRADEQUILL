@@ -8,7 +8,9 @@ import {
 } from "react";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select";
-import { fieldClass } from "@/components/business/BusinessForms";
+import { Checkbox } from "@/components/ui/checkbox";
+import { FileInput } from "@/components/ui/file-input";
+import { Input, Textarea } from "@/components/ui/input";
 import {
   catalogError,
   previewKnowledgeImport,
@@ -272,7 +274,7 @@ export function ProductForm({
     const id = `${prefix}-${key}`;
     return (
       <Field id={id} label={label} hint={hint} error={errors[key]}>
-        <input
+        <Input
           id={id}
           value={form[key]}
           onChange={(event) => set(key, event.target.value)}
@@ -285,7 +287,6 @@ export function ProductForm({
           }
           aria-invalid={Boolean(errors[key])}
           aria-describedby={errors[key] ? `${id}-error` : undefined}
-          className={fieldClass}
         />
       </Field>
     );
@@ -328,9 +329,17 @@ export function ProductForm({
                 id={`${prefix}-parameter-${index}-name`}
                 label={`参数 ${index + 1} 名称`}
               >
-                <input
+                <Input
                   id={`${prefix}-parameter-${index}-name`}
                   value={parameter.name}
+                  aria-invalid={Boolean(
+                    errors.parameters && !parameter.name.trim(),
+                  )}
+                  aria-describedby={
+                    errors.parameters && !parameter.name.trim()
+                      ? `${prefix}-parameters-error`
+                      : undefined
+                  }
                   onChange={(event) =>
                     set(
                       "parameters",
@@ -341,16 +350,23 @@ export function ProductForm({
                       ),
                     )
                   }
-                  className={fieldClass}
                 />
               </Field>
               <Field
                 id={`${prefix}-parameter-${index}-value`}
                 label={`参数 ${index + 1} 值`}
               >
-                <input
+                <Input
                   id={`${prefix}-parameter-${index}-value`}
                   value={parameter.value}
+                  aria-invalid={Boolean(
+                    errors.parameters && !parameter.value.trim(),
+                  )}
+                  aria-describedby={
+                    errors.parameters && !parameter.value.trim()
+                      ? `${prefix}-parameters-error`
+                      : undefined
+                  }
                   onChange={(event) =>
                     set(
                       "parameters",
@@ -361,7 +377,6 @@ export function ProductForm({
                       ),
                     )
                   }
-                  className={fieldClass}
                 />
               </Field>
               <Button
@@ -381,7 +396,12 @@ export function ProductForm({
             </div>
           ))}
           {errors.parameters && (
-            <p className="text-sm text-destructive">{errors.parameters}</p>
+            <p
+              id={`${prefix}-parameters-error`}
+              className="text-sm text-destructive"
+            >
+              {errors.parameters}
+            </p>
           )}
           <Button
             type="button"
@@ -549,13 +569,12 @@ export function KnowledgeForm({
     const id = `${prefix}-${key}`;
     return (
       <Field id={id} label={label} error={errors[key]} hint={hint}>
-        <input
+        <Input
           id={id}
           value={form[key]}
           onChange={(event) => set(key, event.target.value)}
           aria-invalid={Boolean(errors[key])}
           aria-describedby={errors[key] ? `${id}-error` : undefined}
-          className={fieldClass}
         />
       </Field>
     );
@@ -665,14 +684,15 @@ export function KnowledgeForm({
               error={errors.file}
               hint="支持 TXT、Markdown、含文本的 PDF；单文件最多 5 MiB、100 页，资料库最多 100 条。含历史版本和提取预览的总容量最多 500 MiB，超限需主动删除资料；提取完成不会自动保存。"
             >
-              <input
+              <FileInput
                 id={`${prefix}-file`}
-                type="file"
                 accept=".txt,.md,.pdf"
-                onChange={(event) => {
-                  void importFile(event.target.files?.[0]);
+                disabled={saving || committed}
+                buttonLabel={document ? "选择替换文件" : "选择文件"}
+                emptyLabel={document ? "未选择替换文件" : "未选择文件"}
+                onFileSelect={(file) => {
+                  void importFile(file);
                 }}
-                className={fieldClass}
                 aria-invalid={Boolean(errors.file)}
                 aria-describedby={
                   errors.file ? `${prefix}-file-error` : undefined
@@ -705,13 +725,12 @@ export function KnowledgeForm({
                   ))}
                 </div>
                 <label className="flex items-start gap-2 text-sm">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={previewConfirmed}
                     onChange={(event) =>
                       setPreviewConfirmed(event.target.checked)
                     }
-                    className="mt-1 accent-primary"
+                    className="mt-0.5"
                   />
                   我已核对提取内容，确认将其保存到本地资料库
                 </label>
@@ -729,12 +748,11 @@ export function KnowledgeForm({
                 : "正文只按文本保存和显示。"
             }
           >
-            <textarea
+            <Textarea
               id={`${prefix}-text`}
               rows={8}
               value={form.text}
               onChange={(event) => set("text", event.target.value)}
-              className={fieldClass}
               aria-invalid={Boolean(errors.text)}
               aria-describedby={
                 errors.text ? `${prefix}-text-error` : undefined
