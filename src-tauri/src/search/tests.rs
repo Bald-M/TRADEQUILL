@@ -107,7 +107,13 @@ fn sends_fixed_public_query_and_parses_actual_results_without_fetching_them() {
     let store = configured(dir.path());
     let runtime = SearchRuntime::default();
     let prepared = runtime.prepare(dir.path(), &store).unwrap();
-    let report = tauri::async_runtime::block_on(run_at(&runtime, prepared, &endpoint)).unwrap();
+    let report = tauri::async_runtime::block_on(run_at(
+        &runtime,
+        prepared,
+        &endpoint,
+        &WebQuery::connection_test(),
+    ))
+    .unwrap();
     let request = server.join().unwrap();
     assert!(request.starts_with("GET /search?q=Brave+Search+API+documentation&count=3&text_decorations=false&spellcheck=false HTTP/1.1"), "{request}");
     assert!(request.contains("x-subscription-token: search-test-secret"));
@@ -183,8 +189,13 @@ fn redirects_errors_and_oversize_are_bounded_and_never_echo_provider_body() {
         let (endpoint, server) = serve(code, body, headers);
         let runtime = SearchRuntime::default();
         let prepared = runtime.prepare(dir.path(), &store).unwrap();
-        let error =
-            tauri::async_runtime::block_on(run_at(&runtime, prepared, &endpoint)).unwrap_err();
+        let error = tauri::async_runtime::block_on(run_at(
+            &runtime,
+            prepared,
+            &endpoint,
+            &WebQuery::connection_test(),
+        ))
+        .unwrap_err();
         server.join().unwrap();
         assert!(error.contains(expected), "{error}");
         assert!(!error.contains("search-test-secret"));
@@ -193,7 +204,13 @@ fn redirects_errors_and_oversize_are_bounded_and_never_echo_provider_body() {
     let (endpoint, server) = serve("200 OK", &"x".repeat(MAX_RESPONSE_BYTES + 1), "");
     let runtime = SearchRuntime::default();
     let prepared = runtime.prepare(dir.path(), &store).unwrap();
-    let error = tauri::async_runtime::block_on(run_at(&runtime, prepared, &endpoint)).unwrap_err();
+    let error = tauri::async_runtime::block_on(run_at(
+        &runtime,
+        prepared,
+        &endpoint,
+        &WebQuery::connection_test(),
+    ))
+    .unwrap_err();
     server.join().unwrap();
     assert!(error.contains("256 KiB"));
 }
@@ -208,8 +225,13 @@ fn disabling_and_clearing_credentials_cancel_even_prepared_requests() {
     runtime
         .update(|| save_settings(dir.path(), SearchSettings::default()))
         .unwrap();
-    let error =
-        tauri::async_runtime::block_on(run_at(&runtime, old, "http://127.0.0.1:1")).unwrap_err();
+    let error = tauri::async_runtime::block_on(run_at(
+        &runtime,
+        old,
+        "http://127.0.0.1:1",
+        &WebQuery::connection_test(),
+    ))
+    .unwrap_err();
     assert!(error.contains("已取消"));
     assert!(runtime
         .prepare(dir.path(), &store)
@@ -222,8 +244,13 @@ fn disabling_and_clearing_credentials_cancel_even_prepared_requests() {
         .unwrap();
     let old = runtime.prepare(dir.path(), &store).unwrap();
     runtime.update(|| clear_credential(&store)).unwrap();
-    let error =
-        tauri::async_runtime::block_on(run_at(&runtime, old, "http://127.0.0.1:1")).unwrap_err();
+    let error = tauri::async_runtime::block_on(run_at(
+        &runtime,
+        old,
+        "http://127.0.0.1:1",
+        &WebQuery::connection_test(),
+    ))
+    .unwrap_err();
     assert!(error.contains("已取消"));
     assert!(runtime.prepare(dir.path(), &store).is_err());
 }
@@ -245,7 +272,9 @@ fn in_flight_cancel_and_immediate_retry_keep_the_new_request_active() {
     let first = runtime.prepare(dir.path(), &store).unwrap();
     let task = {
         let runtime = runtime.clone();
-        tauri::async_runtime::spawn(async move { run_at(&runtime, first, &endpoint).await })
+        tauri::async_runtime::spawn(async move {
+            run_at(&runtime, first, &endpoint, &WebQuery::connection_test()).await
+        })
     };
     received.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(runtime.cancel().unwrap());
@@ -256,8 +285,13 @@ fn in_flight_cancel_and_immediate_retry_keep_the_new_request_active() {
         .contains("已取消"));
     assert!(runtime.is_running());
     assert!(runtime.cancel().unwrap());
-    let error =
-        tauri::async_runtime::block_on(run_at(&runtime, second, "http://127.0.0.1:1")).unwrap_err();
+    let error = tauri::async_runtime::block_on(run_at(
+        &runtime,
+        second,
+        "http://127.0.0.1:1",
+        &WebQuery::connection_test(),
+    ))
+    .unwrap_err();
     assert!(error.contains("已取消"));
     assert!(!runtime.is_running());
     hold.join().unwrap();
@@ -273,4 +307,39 @@ fn a_failed_write_preserves_the_active_test() {
     assert!(failed.is_err());
     assert!(runtime.is_running());
     runtime.cancel().unwrap();
+}
+
+#[test]
+fn lead_queries_send_count_and_country_and_keep_up_to_the_requested_results() {
+    let rows: Vec<String> = (0..25)
+        .map(|n| {
+            format!(
+                r#"{{"title":"Company {n}","url":"https://c{n}.example.com/","description":"d"}}"#
+            )
+        })
+        .collect();
+    let body = format!(
+        r#"{{"type":"search","web":{{"results":[{}]}}}}"#,
+        rows.join(",")
+    );
+    let (endpoint, server) = serve("200 OK", &body, "");
+    let dir = tempfile::tempdir().unwrap();
+    let store = configured(dir.path());
+    let runtime = SearchRuntime::default();
+    let prepared = runtime.prepare(dir.path(), &store).unwrap();
+    let query = WebQuery {
+        q: "\"vacuum flask\" importer Germany".into(),
+        count: 20,
+        country: Some("DE".into()),
+        web_only: true,
+    };
+    let report =
+        tauri::async_runtime::block_on(run_at(&runtime, prepared, &endpoint, &query)).unwrap();
+    let request = server.join().unwrap();
+    assert!(
+        request.starts_with("GET /search?q=%22vacuum+flask%22+importer+Germany&count=20&country=DE&result_filter=web&text_decorations=false&spellcheck=false HTTP/1.1"),
+        "{request}"
+    );
+    assert_eq!(report.results.len(), 20);
+    assert_eq!(report.omitted_results, 5);
 }
