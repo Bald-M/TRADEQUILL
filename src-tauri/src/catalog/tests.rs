@@ -769,3 +769,102 @@ fn selected_documents_obey_metadata_filters_and_search_only_the_current_revision
     assert_eq!(opened.document.version, updated[0].version);
     assert_eq!(opened.pages[0].text, "aluminium updated");
 }
+
+#[test]
+fn failed_pdf_previews_and_replacements_preserve_valid_versions_without_partial_rows() {
+    let root = TempData::new();
+    let preview = preview_knowledge_import(
+        root.0.clone(),
+        FileImportInput {
+            file_name: "valid.txt".into(),
+            bytes: b"Existing valid specification".to_vec(),
+        },
+    )
+    .unwrap();
+    let mut input = document(None, "");
+    input.kind = "file".into();
+    input.preview_token = Some(preview.token);
+    let saved = save_knowledge(root.0.clone(), input).unwrap();
+    let before =
+        serde_json::to_value(get_knowledge_document(root.0.clone(), saved.id).unwrap()).unwrap();
+    let counts = || {
+        let connection = open_catalog(root.0.clone()).unwrap();
+        [
+            "knowledge_documents",
+            "knowledge_versions",
+            "knowledge_pages",
+            "knowledge_import_previews",
+        ]
+        .map(|table| {
+            connection
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap()
+        })
+    };
+    let before_counts = counts();
+    // All process failures converge on this boundary before a preview is stored.
+    // The process integration test exercises the real failures independently.
+    for reason in [
+        "扫描 PDF 需要 OCR",
+        "PDF 损坏",
+        "PDF 解析器退出",
+        "PDF 返回的提取结果无效",
+        "PDF 解析超过 10 秒",
+    ] {
+        let error = preview_knowledge_import_with_parser(
+            root.0.clone(),
+            FileImportInput {
+                file_name: "replacement.pdf".into(),
+                bytes: b"PDF input".to_vec(),
+            },
+            MAX_MANAGED_BYTES,
+            |bytes| {
+                assert_eq!(bytes, b"PDF input");
+                Err(reason.into())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error, reason);
+        assert_eq!(counts(), before_counts);
+        assert_eq!(
+            serde_json::to_value(get_knowledge_document(root.0.clone(), saved.id).unwrap())
+                .unwrap(),
+            before
+        );
+    }
+    // A successful retry creates only a preview. A failed confirmation rolls back
+    // both the candidate version and consumption of the valid preview token.
+    let retry = preview_knowledge_import(
+        root.0.clone(),
+        FileImportInput {
+            file_name: "retry.txt".into(),
+            bytes: b"Replacement specification".to_vec(),
+        },
+    )
+    .unwrap();
+    let mut replacement = document(None, "");
+    replacement.id = Some(saved.id);
+    replacement.expected_version = Some(99);
+    replacement.kind = "file".into();
+    replacement.preview_token = Some(retry.token.clone());
+    assert!(save_knowledge(root.0.clone(), replacement).is_err());
+    assert_eq!(counts(), [1, 1, 1, 1]);
+    assert_eq!(
+        serde_json::to_value(get_knowledge_document(root.0.clone(), saved.id).unwrap()).unwrap(),
+        before
+    );
+    let mut replacement = document(None, "");
+    replacement.id = Some(saved.id);
+    replacement.expected_version = Some(1);
+    replacement.kind = "file".into();
+    replacement.preview_token = Some(retry.token);
+    save_knowledge(root.0.clone(), replacement).unwrap();
+    crate::storage::initialize(root.0.clone()).unwrap();
+    let detail = get_knowledge_document(root.0.clone(), saved.id).unwrap();
+    assert_eq!(detail.document.version, 2);
+    assert_eq!(detail.history.len(), 2);
+    assert_eq!(detail.pages[0].text, "Replacement specification");
+    assert_eq!(counts(), [1, 2, 2, 0]);
+}
