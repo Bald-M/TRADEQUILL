@@ -168,7 +168,7 @@ describe("Settings database import", () => {
     );
   });
 
-  it("keeps the workspace and explains the failure", async () => {
+  it("reconnects the workspace and explains a failed import without retrying it", async () => {
     mockedImportDatabase.mockRejectedValue(
       "所选文件不是 TradeQuill 数据库。本机数据未改动。",
     );
@@ -180,7 +180,10 @@ describe("Settings database import", () => {
     expect(await within(section).findByRole("alert")).toHaveTextContent(
       "所选文件不是 TradeQuill 数据库。本机数据未改动。",
     );
-    expect(mockedGetWorkspaceStatus).toHaveBeenCalledOnce();
+    await waitFor(() =>
+      expect(mockedGetWorkspaceStatus).toHaveBeenCalledTimes(2),
+    );
+    expect(mockedImportDatabase).toHaveBeenCalledOnce();
   });
 
   it("does nothing when the picker is cancelled", async () => {
@@ -464,6 +467,65 @@ describe("Backup restore replacement", () => {
       expect(screen.getByRole("button", { name: "客户管理" })).toBeEnabled(),
     );
   }
+
+  it.each([true, false])(
+    "reconnects authoritative storage after rejected restore (recovery required: %s)",
+    async (recoveryRequired) => {
+      const user = userEvent.setup();
+      mockedGetBusinessSnapshot.mockResolvedValue({
+        ...restoredBusiness,
+        customers: [customer],
+      });
+      vi.mocked(confirmRestore).mockRejectedValueOnce(
+        new Error("恢复任务报错，安全备份为 恢复前-safe.tqbackup。"),
+      );
+      render(<App />);
+      await user.click(screen.getByRole("button", { name: "客户管理" }));
+      await screen.findByRole("heading", { name: "Before restore" });
+      if (recoveryRequired)
+        mockedGetWorkspaceStatus.mockRejectedValueOnce(
+          new Error("workspace unavailable until restart"),
+        );
+      await user.click(screen.getByRole("button", { name: "数据管理" }));
+      await user.click(screen.getByRole("button", { name: "从备份恢复" }));
+      await user.click(
+        within(await screen.findByRole("dialog")).getByRole("button", {
+          name: "替换为此备份",
+        }),
+      );
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "恢复前-safe.tqbackup",
+      );
+      await waitFor(() =>
+        expect(mockedGetWorkspaceStatus).toHaveBeenCalledTimes(2),
+      );
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "客户管理" })).toBeEnabled(),
+      );
+      if (recoveryRequired)
+        expect(
+          screen.getByRole("button", { name: "从备份恢复" }),
+        ).toBeDisabled();
+      await user.click(screen.getByRole("button", { name: "客户管理" }));
+      if (recoveryRequired) {
+        expect(
+          screen.getByText("workspace unavailable until restart"),
+        ).toBeVisible();
+        expect(
+          screen.queryByRole("heading", { name: "Before restore" }),
+        ).not.toBeInTheDocument();
+        expect(
+          screen.queryByRole("button", { name: "新建" }),
+        ).not.toBeInTheDocument();
+      } else {
+        expect(
+          await screen.findByRole("heading", { name: "Before restore" }),
+        ).toBeVisible();
+        expect(mockedGetBusinessSnapshot).toHaveBeenCalledTimes(2);
+      }
+      expect(confirmRestore).toHaveBeenCalledOnce();
+    },
+  );
 
   it("retries a failed workspace read after successful restoration without replacing data twice", async () => {
     const user = userEvent.setup();

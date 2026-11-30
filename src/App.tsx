@@ -205,9 +205,9 @@ function App() {
     setAttempt((value) => value + 1);
   }, []);
 
-  const replacedWorkspace = useCallback(() => {
-    // Native command completion does not fence IPC replies already in flight.
-    // Invalidate them and unmount every database-specific module session.
+  const reconnectWorkspace = useCallback(() => {
+    // A replacement may commit before returning an error. Drop old replies and
+    // module sessions, then let workspace_status determine which data is usable.
     snapshotVersion.current += 1;
     setBusiness({ kind: "idle" });
     setCommerce(null);
@@ -243,12 +243,13 @@ function App() {
         kind: "done",
         message: `已加载所选数据库。原数据的安全备份：safety-backups/${backup}`,
       });
-      replacedWorkspace();
+      reconnectWorkspace();
     } catch (error) {
       setImportState({
         kind: "error",
         message: error instanceof Error ? error.message : String(error),
       });
+      reconnectWorkspace();
     } finally {
       importing.current = false;
     }
@@ -659,7 +660,8 @@ function App() {
             <BackupWorkspace
               disabled={storage.kind !== "ready" || workspaceBusy}
               onBusyChange={setBackupBusy}
-              onRestored={replacedWorkspace}
+              onRestored={reconnectWorkspace}
+              onRestoreFailed={reconnectWorkspace}
               connectionState={storage.kind}
             />
           )}

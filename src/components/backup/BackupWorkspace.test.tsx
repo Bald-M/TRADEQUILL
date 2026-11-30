@@ -52,6 +52,7 @@ it("shows a completed backup only after creation succeeds, and cancellation leav
       disabled={false}
       onBusyChange={vi.fn()}
       onRestored={vi.fn()}
+      onRestoreFailed={vi.fn()}
     />,
   );
   await user.click(screen.getByRole("button", { name: "创建备份" }));
@@ -79,6 +80,7 @@ it("blocks duplicate commands while the native picker and backup are running", a
       disabled={false}
       onBusyChange={onBusyChange}
       onRestored={vi.fn()}
+      onRestoreFailed={vi.fn()}
     />,
   );
   const create = screen.getByRole("button", { name: "创建备份" });
@@ -103,6 +105,7 @@ it("verifies an archive without restoring it and allows picker cancellation", as
       disabled={false}
       onBusyChange={vi.fn()}
       onRestored={vi.fn()}
+      onRestoreFailed={vi.fn()}
     />,
   );
   await user.click(screen.getByRole("button", { name: "校验备份文件" }));
@@ -125,6 +128,7 @@ it("restores only after explicit confirmation and keeps a safety-backup result",
       disabled={false}
       onBusyChange={vi.fn()}
       onRestored={onRestored}
+      onRestoreFailed={vi.fn()}
     />,
   );
   await user.click(screen.getByRole("button", { name: "从备份恢复" }));
@@ -165,6 +169,7 @@ it.each([
         disabled={false}
         onBusyChange={vi.fn()}
         onRestored={onRestored}
+        onRestoreFailed={vi.fn()}
       />,
     );
     await user.click(screen.getByRole("button", { name: "从备份恢复" }));
@@ -197,6 +202,7 @@ it.each([
         disabled={false}
         onBusyChange={vi.fn()}
         onRestored={vi.fn()}
+        onRestoreFailed={vi.fn()}
       />,
     );
     await user.click(screen.getByRole("button", { name: "从备份恢复" }));
@@ -217,6 +223,7 @@ it("cancels the native restore picker without producing a token or changing data
       disabled={false}
       onBusyChange={vi.fn()}
       onRestored={onRestored}
+      onRestoreFailed={vi.fn()}
     />,
   );
   await user.click(screen.getByRole("button", { name: "从备份恢复" }));
@@ -239,6 +246,7 @@ it("keeps the confirmation open while replacement is running and sends its token
       disabled={false}
       onBusyChange={vi.fn()}
       onRestored={vi.fn()}
+      onRestoreFailed={vi.fn()}
     />,
   );
   await user.click(screen.getByRole("button", { name: "从备份恢复" }));
@@ -269,6 +277,7 @@ it("previews source and current counts, focuses Cancel, and Escape cancels its t
       disabled={false}
       onBusyChange={onBusyChange}
       onRestored={onRestored}
+      onRestoreFailed={vi.fn()}
     />,
   );
   await user.click(screen.getByRole("button", { name: "从备份恢复" }));
@@ -297,6 +306,7 @@ it("closes the preview by discarding the prepared token and returns keyboard foc
       disabled={false}
       onBusyChange={vi.fn()}
       onRestored={vi.fn()}
+      onRestoreFailed={vi.fn()}
     />,
   );
   await user.click(screen.getByRole("button", { name: "从备份恢复" }));

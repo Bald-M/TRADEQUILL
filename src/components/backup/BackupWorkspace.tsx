@@ -30,6 +30,7 @@ interface Props {
   disabled: boolean;
   onBusyChange: (busy: boolean) => void;
   onRestored: () => void;
+  onRestoreFailed: () => void;
   connectionState?: "loading" | "ready" | "error";
 }
 const progress: Record<Action, string> = {
@@ -65,6 +66,7 @@ export function BackupWorkspace({
   disabled,
   onBusyChange,
   onRestored,
+  onRestoreFailed,
   connectionState = "ready",
 }: Props) {
   const locked = useRef(false);
@@ -144,6 +146,7 @@ export function BackupWorkspace({
       onRestored();
     } catch (reason) {
       fail("confirm", reason);
+      onRestoreFailed();
     }
     setPreview(null);
     finish();
