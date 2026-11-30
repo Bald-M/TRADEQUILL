@@ -991,7 +991,7 @@ fn schema_five_migration_deduplicates_full_content_and_preserves_business_and_hi
     for _ in 0..2 {
         let status =
             serde_json::to_value(crate::storage::initialize(root.0.clone()).unwrap()).unwrap();
-        assert_eq!(status["schemaVersion"], 6);
+        assert_eq!(status["schemaVersion"], 7);
     }
     let connection = open_catalog(root.0.clone()).unwrap();
     assert_eq!(content_count(&connection), 3);

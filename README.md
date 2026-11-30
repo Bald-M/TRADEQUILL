@@ -38,13 +38,13 @@
 
 ## 当前范围
 
-TradeQuill 已提供第一条本地业务主线：客户档案、询盘统一归档与四维组合筛选、报价历史、样品进度历史，以及跟进日历、今日/逾期待办和每日系统提醒。完整规则见 [客户与跟进工作流](docs/customer-workflow.md)。产品档案与轻量知识库支持维护参数、MOQ、交期，录入文本/FAQ、预览导入 TXT/Markdown/含文本 PDF，以及本地检索和版本管理，见 [产品与知识库](docs/catalog-workflow.md)。本地问答草稿可按所选产品查找资料、引用原文、人工编辑与保存，见 [取材与草稿规则](docs/knowledge-answers.md)。
+TradeQuill 已提供第一条本地业务主线：客户档案、询盘统一归档与四维组合筛选、报价历史、样品进度历史，以及跟进日历、今日/逾期待办和每日系统提醒。完整规则见 [客户与跟进工作流](docs/customer-workflow.md)。产品档案与轻量知识库支持维护参数、MOQ、交期，录入文本/FAQ、预览导入 TXT/Markdown/含文本 PDF，以及本地检索和版本管理，见 [产品与知识库](docs/catalog-workflow.md)。本地问答草稿可按所选产品查找资料、引用原文、人工编辑与保存，见 [取材与草稿规则](docs/knowledge-answers.md)。竞品对比可手动整理本方产品与竞品的逐格来源、由平台判断价格是否同口径可比并本地保存报告，不联网、不调用 AI，见 [竞品对比规则](docs/competitor-analysis.md)。
 
 供应商、结构化报价/PDF、订单、成本利润与期间统计见 [交易业务工作流](docs/commerce-workflow.md)。产品与知识库和交易共用产品档案。
 
 数据导入导出和完整备份仍是明确标注的占位能力。第一版不接入 AI、云端同步、遥测或远程字体，不需要数据库服务器；完全退出应用后不会在后台发送提醒。
 
-后续版本在设置页增加可选的 AI 模型服务（Anthropic 或 OpenAI 兼容接口），默认关闭，目前提供模型配置、凭据保存和连接测试，以及独立启用的 Brave Search API 搜索连接测试（固定公开查询，展示真实来源摘要，不读取网页正文）；线索、竞品和模型生成知识问答等 AI 业务功能尚未实现。数据流与限制见 [AI 服务设置](docs/ai-settings.md)。
+后续版本在设置页增加可选的 AI 模型服务（Anthropic 或 OpenAI 兼容接口），默认关闭，目前提供模型配置、凭据保存和连接测试，以及独立启用的 Brave Search API 搜索连接测试（固定公开查询，展示真实来源摘要，不读取网页正文）；线索智搜、竞品的搜索取证与模型总结，以及模型生成知识问答等 AI 业务功能尚未实现。数据流与限制见 [AI 服务设置](docs/ai-settings.md)。
 
 ## 开发环境
 
@@ -92,7 +92,7 @@ pnpm exec shadcn add input dialog table
 
 - `src/App.tsx`：桌面导航、首页、业务状态加载与设置。
 - `src/components/business/`：客户卡片、询盘/报价/样品表单、跟进待办与日历界面。
-- `src/components/catalog/`：产品档案、知识录入预览、版本、本地检索与人工问答草稿界面。
+- `src/components/catalog/`：产品档案、知识录入预览、版本、本地检索、人工问答草稿与竞品对比界面。
 - `src-tauri/src/catalog.rs`：产品和资料校验、受控 PDF 解析、原件副本与版本管理。
 - `src/components/ui/`：shadcn 组件源代码，可以按项目需要维护。
 - `src/hooks/`：界面状态逻辑。
@@ -112,7 +112,7 @@ Tauri 按 `com.tradequill.desktop` 标识确定应用数据目录，设置页显
 - macOS：`~/Library/Application Support/com.tradequill.desktop/`。
 - Windows：`%APPDATA%/com.tradequill.desktop/`。
 
-目录内包含 `tradequill.sqlite3`、`attachments/`，以及加载数据库时生成的 `safety-backups/`（恢复前安全备份，`.tqbackup` 格式的未加密完整副本，保留最近 3 份）。schema 6 保留客户、询盘、报价、样品进度、跟进任务和每日提醒去重记录，包含产品档案、轻量知识库、供应商、报价版本、订单及成本历史，并追加独立保存的人工问答与引用快照。知识资料原件、解析文本与版本保存在 SQLite 中，未改变的内容由版本共享引用，元数据修订不重复占用内容容量；资料删除只清除无引用内容。存储、迁移与回退规则见 [内容复用方案](docs/knowledge-content-storage.md)。迁移通过事务和 `PRAGMA user_version` 控制；高于当前支持版本的数据会被拒绝，不做降级覆盖。再次启动不会清空数据。当前数据库没有应用层加密。
+目录内包含 `tradequill.sqlite3`、`attachments/`，以及加载数据库时生成的 `safety-backups/`（恢复前安全备份，`.tqbackup` 格式的未加密完整副本，保留最近 3 份）。schema 7 保留客户、询盘、报价、样品进度、跟进任务和每日提醒去重记录，包含产品档案、轻量知识库、供应商、报价版本、订单及成本历史，并追加独立保存的人工问答与引用快照，以及人工竞品对比报告。知识资料原件、解析文本与版本保存在 SQLite 中，未改变的内容由版本共享引用，元数据修订不重复占用内容容量；资料删除只清除无引用内容。存储、迁移与回退规则见 [内容复用方案](docs/knowledge-content-storage.md)。迁移通过事务和 `PRAGMA user_version` 控制；高于当前支持版本的数据会被拒绝，不做降级覆盖。再次启动不会清空数据。当前数据库没有应用层加密。
 
 主题偏好存于本机 WebView localStorage，业务数据只经 Rust 访问 SQLite。暂时手动备份时先完全退出应用，再复制整个应用数据目录；以后实现的 CSV/Excel 导出不会替代包含附件的完整备份。完整备份与恢复的设计见 [实施规格](docs/backup-restore.md)，尚未实现。
 

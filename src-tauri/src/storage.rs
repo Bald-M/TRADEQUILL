@@ -20,7 +20,7 @@ pub use restore::import_database;
 const DATABASE: &str = "tradequill.sqlite3";
 const ATTACHMENTS: &str = "attachments";
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 const FOLLOW_UP_STAGES: [&str; 6] = ["new", "contacted", "quoted", "sampling", "won", "paused"];
 const SAMPLE_STAGES: [&str; 6] = [
     "requested",
@@ -414,6 +414,11 @@ fn initialize_database(data_dir: &Path) -> Result<WorkspaceStatus, String> {
         if version == 5 {
             crate::catalog::answers::migrate(&transaction)?;
             transaction.pragma_update(None, "user_version", 6)?;
+            version = 6;
+        }
+        if version == 6 {
+            crate::catalog::competitors::migrate(&transaction)?;
+            transaction.pragma_update(None, "user_version", 7)?;
         }
         transaction.commit()?;
         Ok(WorkspaceStatus {

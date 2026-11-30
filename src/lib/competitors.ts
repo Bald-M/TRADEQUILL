@@ -1,0 +1,259 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export type SubjectRole = "own" | "direct" | "reference";
+export type DimensionKind = "text" | "price";
+export type CellStatus = "known" | "unknown" | "not-applicable";
+export type EvidenceKind =
+  "verified" | "marketing" | "user-material" | "product-archive";
+export type CellFlag = "ok" | "stale" | "archive-changed";
+
+export interface Subject {
+  role: SubjectRole;
+  name: string;
+  model: string;
+  company: string;
+  website: string;
+  productId: number | null;
+}
+
+export interface Dimension {
+  label: string;
+  kind: DimensionKind;
+}
+
+export interface Evidence {
+  kind: EvidenceKind;
+  source: string;
+  excerpt: string;
+  observedOn: string;
+}
+
+export interface Price {
+  amount: string;
+  currency: string;
+  unit: string;
+  minQuantity: number | null;
+  terms: string;
+}
+
+export interface Cell {
+  subject: number;
+  dimension: number;
+  status: CellStatus;
+  value: string;
+  price: Price | null;
+  evidence: Evidence | null;
+}
+
+export interface Report {
+  title: string;
+  subjects: Subject[];
+  dimensions: Dimension[];
+  cells: Cell[];
+  summary: string;
+  openQuestions: string;
+}
+
+export interface PriceCheck {
+  dimension: number;
+  comparable: boolean;
+  reasons: string[];
+}
+
+export interface ReportView {
+  id: number;
+  revision: number;
+  report: Report;
+  cellFlags: CellFlag[];
+  priceChecks: PriceCheck[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProductFact {
+  label: string;
+  value: string;
+}
+
+export const CURRENCIES = ["USD", "CNY", "EUR", "GBP", "JPY", "HKD"] as const;
+
+export const roleLabels: Record<SubjectRole, string> = {
+  own: "本方产品",
+  direct: "直接竞品",
+  reference: "参考对象",
+};
+
+export const statusLabels: Record<CellStatus, string> = {
+  known: "已知",
+  unknown: "未知",
+  "not-applicable": "不适用",
+};
+
+export const evidenceLabels: Record<EvidenceKind, string> = {
+  verified: "已核实事实",
+  marketing: "营销自述",
+  "user-material": "用户材料",
+  "product-archive": "本方产品档案",
+};
+
+export const flagLabels: Record<Exclude<CellFlag, "ok">, string> = {
+  stale: "来源超过 180 天，可能过期",
+  "archive-changed": "产品档案已变化，与带入时不一致",
+};
+
+/** Suggested first dimensions; the user can rename, remove or add more. */
+export const defaultDimensions: Dimension[] = [
+  { label: "核心规格参数", kind: "text" },
+  { label: "应用场景", kind: "text" },
+  { label: "目标市场", kind: "text" },
+  { label: "MOQ", kind: "text" },
+  { label: "交期", kind: "text" },
+  { label: "公开价格", kind: "price" },
+  { label: "付款与贸易条件", kind: "text" },
+  { label: "认证", kind: "text" },
+];
+
+export function newReport(): Report {
+  return {
+    title: "",
+    subjects: [emptySubject("own"), { ...emptySubject("direct"), name: "" }],
+    dimensions: defaultDimensions.map((d) => ({ ...d })),
+    cells: [],
+    summary: "",
+    openQuestions: "",
+  };
+}
+
+export function emptySubject(role: SubjectRole): Subject {
+  return {
+    role,
+    name: "",
+    model: "",
+    company: "",
+    website: "",
+    productId: null,
+  };
+}
+
+export function subjectLabel(subject: Subject): string {
+  return [subject.name, subject.model].filter(Boolean).join(" ") || "未命名";
+}
+
+export function priceText(price: Price): string {
+  const quantity =
+    price.minQuantity === null ? "起订量未知" : `≥ ${price.minQuantity}`;
+  return `${price.currency} ${price.amount} / ${price.unit}（${quantity}，${price.terms}）`;
+}
+
+export function cellText(cell: Cell | undefined): string {
+  if (!cell) return "未填写";
+  if (cell.status !== "known") return statusLabels[cell.status];
+  return cell.price ? priceText(cell.price) : cell.value;
+}
+
+/** Removes a subject or dimension and renumbers the cells that point past it. */
+export function removeAxis(
+  report: Report,
+  axis: "subject" | "dimension",
+  index: number,
+): Report {
+  const cells = report.cells
+    .filter((cell) => cell[axis] !== index)
+    .map((cell) =>
+      cell[axis] > index ? { ...cell, [axis]: cell[axis] - 1 } : cell,
+    );
+  return axis === "subject"
+    ? {
+        ...report,
+        subjects: report.subjects.filter((_, i) => i !== index),
+        cells,
+      }
+    : {
+        ...report,
+        dimensions: report.dimensions.filter((_, i) => i !== index),
+        cells,
+      };
+}
+
+function escapeCell(text: string): string {
+  return text.replace(/\|/g, "\\|").replace(/\n/g, " ");
+}
+
+/** Plain Markdown for copying. Copies saved text only; it adds no conclusions. */
+export function reportMarkdown(view: ReportView): string {
+  const { report } = view;
+  const notes: string[] = [];
+  const header = `| 对比项 | ${report.subjects
+    .map((s) => `${escapeCell(subjectLabel(s))}（${roleLabels[s.role]}）`)
+    .join(" | ")} |`;
+  const divider = `|${" --- |".repeat(report.subjects.length + 1)}`;
+  const rows = report.dimensions.map((dimension, d) => {
+    const cells = report.subjects.map((_, s) => {
+      const index = report.cells.findIndex(
+        (c) => c.subject === s && c.dimension === d,
+      );
+      const cell = report.cells[index];
+      let text = escapeCell(cellText(cell));
+      if (cell?.evidence) {
+        notes.push(
+          `[${notes.length + 1}] ${evidenceLabels[cell.evidence.kind]}｜${cell.evidence.source}｜${cell.evidence.observedOn}｜摘录：${cell.evidence.excerpt.replace(/\n/g, " ")}`,
+        );
+        text += ` [${notes.length}]`;
+      }
+      const flag = view.cellFlags[index];
+      if (flag && flag !== "ok") text += `（${flagLabels[flag]}）`;
+      return text;
+    });
+    return `| ${escapeCell(dimension.label)} | ${cells.join(" | ")} |`;
+  });
+  const checks = view.priceChecks.map(
+    (check) =>
+      `- ${report.dimensions[check.dimension]?.label}：${
+        check.comparable
+          ? "条件一致，可直接对照（平台不做高低排名）"
+          : `不可直接比较：${check.reasons.join("")}`
+      }`,
+  );
+  return [
+    `# ${report.title}`,
+    "",
+    "人工整理的竞品对比，未经 AI 生成；每个已知单元格附来源。",
+    "",
+    header,
+    divider,
+    ...rows,
+    "",
+    ...(checks.length ? ["## 价格可比性", ...checks, ""] : []),
+    "## 来源",
+    ...(notes.length ? notes : ["（无）"]),
+    "",
+    "## 差异摘要（人工）",
+    report.summary || "（未填写）",
+    "",
+    "## 待核实问题",
+    report.openQuestions || "（无）",
+  ].join("\n");
+}
+
+export async function listCompetitorReports(): Promise<ReportView[]> {
+  return invoke<ReportView[]>("list_competitor_reports");
+}
+
+export async function saveCompetitorReport(input: {
+  id: number | null;
+  expectedRevision: number | null;
+  requestKey: string;
+  report: Report;
+}): Promise<ReportView> {
+  return invoke<ReportView>("save_competitor_report", { input });
+}
+
+export async function deleteCompetitorReport(reportId: number): Promise<void> {
+  return invoke("delete_competitor_report", { reportId });
+}
+
+export async function getCompetitorProductFacts(
+  productId: number,
+): Promise<ProductFact[]> {
+  return invoke<ProductFact[]>("competitor_product_facts", { productId });
+}
