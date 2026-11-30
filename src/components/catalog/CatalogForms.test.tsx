@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -810,8 +817,8 @@ describe("knowledge import preview lifecycle", () => {
   });
 
   it("drops an expired preview, blocks saving it and re-extracts the same file", async () => {
+    // Use synchronous events because the async user-event wrapper waits on timers.
     vi.useFakeTimers();
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     previewImport
       .mockResolvedValueOnce(
         previewFor(
@@ -834,28 +841,41 @@ describe("knowledge import preview lifecycle", () => {
         onCancel={vi.fn()}
       />,
     );
-    await user.upload(
-      screen.getByLabelText("替换文件（可选）"),
-      syntheticFile("expire.txt"),
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("替换文件（可选）"), {
+        target: { files: [syntheticFile("expire.txt")] },
+      });
+    });
+    await act(async () =>
+      fireEvent.click(screen.getByRole("checkbox", { name: /我已核对/ })),
     );
-    await user.click(await screen.findByRole("checkbox", { name: /我已核对/ }));
     await act(() => vi.advanceTimersByTimeAsync(60_001));
     expect(screen.getByText(/提取预览已过期/)).toBeInTheDocument();
     expect(screen.queryByText("内容 expire.txt")).not.toBeInTheDocument();
     // An expired replacement must not silently fall back to a metadata-only save.
-    await user.click(screen.getByRole("button", { name: "保存新版本" }));
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", { name: "保存新版本" })),
+    );
     expect(knowledgeSave).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "重新提取" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("临时读取失败");
-    await user.click(screen.getByRole("button", { name: "保存新版本" }));
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", { name: "重新提取" })),
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("临时读取失败");
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", { name: "保存新版本" })),
+    );
     expect(knowledgeSave).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "重新提取" }));
-    expect(await screen.findByText("内容 expire.txt")).toBeInTheDocument();
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", { name: "重新提取" })),
+    );
+    expect(screen.getByText("内容 expire.txt")).toBeInTheDocument();
     expect(confirmBox()).not.toBeChecked();
     expect(screen.getByLabelText("资料标题 *")).toHaveValue("保养指南");
     expect(screen.getByLabelText("资料来源 *")).toHaveValue("手册 v2");
-    await user.click(confirmBox());
-    await user.click(screen.getByRole("button", { name: "保存新版本" }));
+    await act(async () => fireEvent.click(confirmBox()));
+    await act(async () =>
+      fireEvent.click(screen.getByRole("button", { name: "保存新版本" })),
+    );
     expect(knowledgeSave).toHaveBeenCalledWith(
       expect.objectContaining({ id: 4, previewToken: "token-fresh" }),
     );
