@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -274,6 +274,197 @@ describe("local knowledge workspace", () => {
       ).not.toBeInTheDocument(),
     );
     expect(screen.queryByText("容量为 250 ml。")).not.toBeInTheDocument();
+  });
+
+  describe("selected document scope", () => {
+    const general = {
+      ...detail.document,
+      id: 4,
+      title: "通用保养说明",
+      productId: null,
+    };
+    const scoped = (docs = [detail.document, general]) => (
+      <KnowledgeWorkspace
+        documents={docs}
+        products={products}
+        refresh={vi.fn().mockResolvedValue(undefined)}
+        onEditing={vi.fn()}
+      />
+    );
+
+    it("searches one or several selected documents and shows the effective scope", async () => {
+      const user = userEvent.setup();
+      mockedSearch.mockResolvedValue([]);
+      render(scoped());
+      expect(
+        screen.getByText(/实际检索范围：全部产品（2）的资料 \+ 通用资料/),
+      ).toBeInTheDocument();
+      await user.click(
+        screen.getByRole("checkbox", { name: "型号一手册 · SKU-1" }),
+      );
+      expect(
+        screen.getByRole("checkbox", { name: "包含通用资料" }),
+      ).toBeDisabled();
+      await user.click(
+        screen.getByRole("checkbox", { name: "只检索已确认资料" }),
+      );
+      expect(
+        screen.getByText(
+          "实际检索范围：仅所选 1 份资料（型号一手册）；需同时满足：已确认。",
+        ),
+      ).toBeInTheDocument();
+      await user.type(screen.getByLabelText("关键词"), "容量");
+      await user.click(screen.getByRole("button", { name: "搜索本地资料" }));
+      expect(mockedSearch).toHaveBeenLastCalledWith(
+        expect.objectContaining({ documentIds: [3], confirmedOnly: true }),
+      );
+      expect(
+        await screen.findByText(/选定范围没有匹配片段/),
+      ).toBeInTheDocument();
+
+      await user.click(
+        screen.getByRole("checkbox", { name: "通用保养说明 · 通用资料" }),
+      );
+      expect(
+        screen.queryByRole("region", { name: "检索结果" }),
+      ).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "搜索本地资料" }));
+      expect(mockedSearch).toHaveBeenLastCalledWith(
+        expect.objectContaining({ documentIds: [3, 4] }),
+      );
+
+      await user.click(screen.getByRole("button", { name: "清除资料范围" }));
+      expect(
+        screen.getByRole("checkbox", { name: "包含通用资料" }),
+      ).toBeEnabled();
+      expect(
+        screen.queryByRole("button", { name: "清除资料范围" }),
+      ).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "搜索本地资料" }));
+      expect(mockedSearch).toHaveBeenLastCalledWith(
+        expect.objectContaining({ documentIds: [], includeGeneral: true }),
+      );
+    });
+
+    it("drops a late response when the selected documents change", async () => {
+      const user = userEvent.setup();
+      let resolveSearch!: (results: KnowledgeSnippet[]) => void;
+      mockedSearch.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveSearch = resolve;
+          }),
+      );
+      render(scoped());
+      await user.type(screen.getByLabelText("关键词"), "容量");
+      await user.click(screen.getByRole("button", { name: "搜索本地资料" }));
+      await user.click(
+        screen.getByRole("checkbox", { name: "型号一手册 · SKU-1" }),
+      );
+      await act(async () => resolveSearch([snippet]));
+      expect(
+        screen.queryByRole("region", { name: "检索结果" }),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByText("容量为 250 ml。")).not.toBeInTheDocument();
+    });
+
+    it.each(["archive", "delete", "revision"] as const)(
+      "drops pending results after a selected document changes: %s",
+      async (change) => {
+        const user = userEvent.setup();
+        let resolveSearch!: (results: KnowledgeSnippet[]) => void;
+        mockedSearch.mockImplementation(
+          () => new Promise((resolve) => (resolveSearch = resolve)),
+        );
+        const { rerender } = render(scoped());
+        await user.click(
+          screen.getByRole("checkbox", { name: "型号一手册 · SKU-1" }),
+        );
+        await user.type(screen.getByLabelText("关键词"), "容量");
+        await user.click(screen.getByRole("button", { name: "搜索本地资料" }));
+        expect(screen.getByText("正在检索选定范围…")).toBeInTheDocument();
+        rerender(
+          scoped([
+            {
+              ...detail.document,
+              archived: change === "archive",
+              deleted: change === "delete",
+              version: change === "revision" ? 3 : 2,
+            },
+            general,
+          ]),
+        );
+        await act(async () => resolveSearch([snippet]));
+        expect(screen.queryByText("正在检索选定范围…")).not.toBeInTheDocument();
+        expect(
+          screen.queryByRole("region", { name: "检索结果" }),
+        ).not.toBeInTheDocument();
+        expect(screen.queryByText("容量为 250 ml。")).not.toBeInTheDocument();
+      },
+    );
+
+    it("removes archived or deleted documents from the selection", async () => {
+      const user = userEvent.setup();
+      mockedSearch.mockResolvedValue([]);
+      const { rerender } = render(scoped());
+      await user.click(
+        screen.getByRole("checkbox", { name: "型号一手册 · SKU-1" }),
+      );
+      await user.click(
+        screen.getByRole("checkbox", { name: "通用保养说明 · 通用资料" }),
+      );
+      rerender(scoped([{ ...detail.document, archived: true }, general]));
+      expect(
+        screen.queryByRole("checkbox", { name: "型号一手册 · SKU-1" }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.getByText(/仅所选 1 份资料（通用保养说明）/),
+      ).toBeInTheDocument();
+      rerender(scoped([detail.document]));
+      expect(
+        screen.getByRole("checkbox", { name: "型号一手册 · SKU-1" }),
+      ).not.toBeChecked();
+      expect(
+        screen.getByText(/实际检索范围：全部产品（2）的资料 \+ 通用资料/),
+      ).toBeInTheDocument();
+      await user.type(screen.getByLabelText("关键词"), "容量");
+      await user.click(screen.getByRole("button", { name: "搜索本地资料" }));
+      expect(mockedSearch).toHaveBeenLastCalledWith(
+        expect.objectContaining({ documentIds: [] }),
+      );
+    });
+
+    it("keeps the selection on failure and allows retrying then opening the current source", async () => {
+      const user = userEvent.setup();
+      mockedSearch
+        .mockRejectedValueOnce(
+          new Error("所选资料已删除或归档，请重新选择检索范围。"),
+        )
+        .mockResolvedValueOnce([snippet]);
+      mockedDetail.mockResolvedValue(detail);
+      render(scoped());
+      await user.click(
+        screen.getByRole("checkbox", { name: "型号一手册 · SKU-1" }),
+      );
+      await user.type(screen.getByLabelText("关键词"), "容量");
+      await user.click(screen.getByRole("button", { name: "搜索本地资料" }));
+      expect(
+        await screen.findByText("所选资料已删除或归档，请重新选择检索范围。"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("checkbox", { name: "型号一手册 · SKU-1" }),
+      ).toBeChecked();
+      await user.click(screen.getByRole("button", { name: "搜索本地资料" }));
+      const result = await screen.findByRole("button", {
+        name: /型号一手册 · v2 · 第 2 页/,
+      });
+      result.focus();
+      await user.keyboard("{Enter}");
+      expect(mockedDetail).toHaveBeenLastCalledWith(3);
+      expect(
+        await screen.findByRole("heading", { name: "第 2 页 · v2" }),
+      ).toHaveFocus();
+    });
   });
 
   it("opens the cited PDF page and marks an old version visibly", async () => {
