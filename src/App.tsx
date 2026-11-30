@@ -115,7 +115,13 @@ function App() {
   const [commerceEditing, setCommerceEditing] = useState(false);
   const { dark, toggleTheme } = useTheme();
   const activePage = pages.find((item) => item.id === page)!;
-  const reminderMessage = useDailyReminder(storage.kind === "ready");
+  const workspaceBusy =
+    importState.kind === "busy" ||
+    (importState.kind === "done" && storage.kind === "loading");
+  const reminderMessage = useDailyReminder(
+    storage.kind === "ready" && !workspaceBusy,
+    attempt,
+  );
   const catalogNavigationBlocked = page === "catalog" && catalogEditing;
 
   const refreshBusiness = useCallback(async () => {
@@ -238,7 +244,8 @@ function App() {
               aria-current={page === id ? "page" : undefined}
               disabled={
                 (catalogNavigationBlocked && id !== "catalog") ||
-                commerceEditing
+                commerceEditing ||
+                workspaceBusy
               }
               aria-describedby={
                 catalogNavigationBlocked && id !== "catalog"
@@ -703,6 +710,11 @@ function App() {
                     </Button>
                   </div>
                   <div role="status">
+                    {workspaceBusy && (
+                      <p className="text-sm text-muted-foreground">
+                        正在加载数据库并刷新工作空间，请稍候。完成前暂时无法编辑业务数据。
+                      </p>
+                    )}
                     {importState.kind === "done" && (
                       <p className="flex items-start gap-2 break-all rounded-lg border bg-muted/40 p-3 text-sm">
                         <CircleCheck

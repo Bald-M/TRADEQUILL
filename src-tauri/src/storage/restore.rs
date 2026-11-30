@@ -90,6 +90,16 @@ pub(super) fn import_with(
     source: &Path,
     fault: Fault<'_>,
 ) -> Result<String, String> {
+    // Never replace a path that we promised to treat only as an input file. This also
+    // excludes staging files that startup cleanup may remove and symlink aliases.
+    let source =
+        fs::canonicalize(source).map_err(|_| "无法读取所选文件。本机数据未改动。".to_string())?;
+    if data_dir
+        .canonicalize()
+        .is_ok_and(|directory| source.starts_with(directory))
+    {
+        return Err("请选择应用数据目录之外的数据库副本。本机数据未改动。".into());
+    }
     {
         // Recovery must not run while another load holds the exclusive gate mid-swap.
         let _access = super::shared_access()?;
@@ -97,9 +107,9 @@ pub(super) fn import_with(
     }
     let id = unique_id();
     let staging = StagingDir(data_dir.join(RESTORE_STAGING).join(&id));
-    stage_database(source, &staging.0).map_err(|error| format!("{error}本机数据未改动。"))?;
+    stage_database(&source, &staging.0).map_err(|error| format!("{error}本机数据未改动。"))?;
 
-    let _exclusive = exclusive_access();
+    let _exclusive = exclusive_access()?;
     let safety = backup::write_safety_backup(&data_dir)
         .map_err(|error| format!("无法生成恢复前安全备份：{error}。本机数据未改动。"))?;
     let safety_name = safety
@@ -107,9 +117,8 @@ pub(super) fn import_with(
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    replace_with(&data_dir, &staging.0, &id, fault).map_err(|error| {
-        format!("加载失败：{error}。已保留原有数据，安全备份为 {safety_name}。")
-    })?;
+    replace_with(&data_dir, &staging.0, &id, fault)
+        .map_err(|error| format!("加载失败：{error}。安全备份为 {safety_name}。"))?;
     ROLLED_BACK.store(false, Ordering::Relaxed);
     Ok(safety_name)
 }
@@ -202,7 +211,7 @@ fn replace_with(data_dir: &Path, staged: &Path, id: &str, fault: Fault<'_>) -> R
                 )
             })?;
             finish(data_dir, id);
-            Err(error)
+            Err(format!("{error}。已保留原有数据"))
         }
     }
 }

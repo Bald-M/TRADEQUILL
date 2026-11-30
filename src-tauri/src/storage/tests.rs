@@ -850,10 +850,61 @@ fn keeps_only_the_three_newest_safety_backups() {
 #[test]
 fn commands_are_rejected_while_data_is_replaced() {
     let _serial = gate_serial();
-    let exclusive = exclusive_access();
+    let exclusive = exclusive_access().unwrap();
     let error = shared_access().expect_err("gate is held");
     assert!(error.contains("请稍后重试"), "{error}");
     drop(exclusive);
+}
+
+#[test]
+fn queued_replacement_is_rejected_after_rollback_requires_restart() {
+    let _serial = gate_serial();
+    struct ResetRestart;
+    impl Drop for ResetRestart {
+        fn drop(&mut self) {
+            NEEDS_RESTART.store(false, Ordering::Relaxed);
+        }
+    }
+    let _reset = ResetRestart;
+    let exclusive = exclusive_access().unwrap();
+    let (started, waiting) = std::sync::mpsc::channel();
+    let queued = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        exclusive_access().map(|_| ()).unwrap_err()
+    });
+    waiting.recv().unwrap();
+    block_until_restart();
+    drop(exclusive);
+    assert!(queued.join().unwrap().contains("请重启应用"));
+    assert!(shared_access().unwrap_err().contains("请重启应用"));
+}
+
+#[test]
+fn rejects_the_working_database_and_its_symlink_without_writing() {
+    let _serial = gate_serial();
+    let target = local_target();
+    let database = target.0.join(DATABASE);
+    let before = fs::read(&database).unwrap();
+    let modified = fs::metadata(&database).unwrap().modified().unwrap();
+    let assert_rejected = |source: &Path| {
+        let error = import_database(target.0.clone(), source).unwrap_err();
+        assert!(error.contains("应用数据目录之外"), "{error}");
+        assert_eq!(fs::read(&database).unwrap(), before);
+        assert_eq!(
+            fs::metadata(&database).unwrap().modified().unwrap(),
+            modified
+        );
+        assert!(!target.0.join("safety-backups").exists());
+    };
+    assert_rejected(&database);
+    #[cfg(unix)]
+    {
+        let alias = TempData::new();
+        fs::create_dir_all(&alias.0).unwrap();
+        let link = alias.0.join("alias.sqlite3");
+        std::os::unix::fs::symlink(&database, &link).unwrap();
+        assert_rejected(&link);
+    }
 }
 
 mod commerce;

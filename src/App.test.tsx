@@ -2,6 +2,7 @@
 import "@testing-library/jest-dom/vitest";
 import {
   cleanup,
+  act,
   render,
   screen,
   waitFor,
@@ -153,6 +154,38 @@ describe("Settings database import", () => {
     const section = screen.getByRole("region", { name: "加载数据库文件" });
     expect(within(section).queryByRole("alert")).not.toBeInTheDocument();
     expect(mockedGetWorkspaceStatus).toHaveBeenCalledOnce();
+  });
+
+  it("blocks business navigation throughout loading and reconnection", async () => {
+    let finishImport!: (backup: string) => void;
+    mockedImportDatabase.mockReturnValue(
+      new Promise((resolve) => {
+        finishImport = resolve;
+      }),
+    );
+    const user = await openSettings();
+    let finishReconnect!: (
+      status: Awaited<ReturnType<typeof getWorkspaceStatus>>,
+    ) => void;
+    mockedGetWorkspaceStatus.mockReturnValue(
+      new Promise((resolve) => {
+        finishReconnect = resolve;
+      }),
+    );
+    await user.click(screen.getByRole("button", { name: "选择文件…" }));
+    expect(screen.getByRole("button", { name: "客户管理" })).toBeDisabled();
+    expect(screen.getByText(/正在加载数据库并刷新工作空间/)).toBeVisible();
+    await act(async () => finishImport("恢复前-test.tqbackup"));
+    expect(screen.getByRole("button", { name: "客户管理" })).toBeDisabled();
+    await act(async () =>
+      finishReconnect({
+        databasePath: "/tmp/tradequill.sqlite3",
+        attachmentsPath: "/tmp/attachments",
+        schemaVersion: 4,
+        interruptedRestore: false,
+      }),
+    );
+    expect(screen.getByRole("button", { name: "客户管理" })).toBeEnabled();
   });
 
   it("tells the user when startup rolled back an interrupted load", async () => {

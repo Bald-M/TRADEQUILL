@@ -233,26 +233,32 @@ static NEEDS_RESTART: AtomicBool = AtomicBool::new(false);
 
 /// Fails at once instead of queueing while local data is being replaced.
 pub fn shared_access() -> Result<RwLockReadGuard<'static, ()>, String> {
+    let guard = match DATA_GATE.try_read() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(error)) => error.into_inner(),
+        Err(TryLockError::WouldBlock) => return Err("正在替换本机数据，请稍后重试。".into()),
+    };
+    check_restart_required()?;
+    Ok(guard)
+}
+
+fn check_restart_required() -> Result<(), String> {
     if NEEDS_RESTART.load(Ordering::Relaxed) {
         return Err("上次替换本机数据未能回滚，请重启应用以恢复原有数据。".into());
     }
-    match DATA_GATE.try_read() {
-        Ok(guard) => Ok(guard),
-        Err(TryLockError::Poisoned(error)) => Ok(error.into_inner()),
-        Err(TryLockError::WouldBlock) => Err("正在替换本机数据，请稍后重试。".into()),
-    }
+    Ok(())
 }
 
 /// After a failed rollback only a restart may touch the data again (startup recovery runs first).
 fn block_until_restart() {
-    if !cfg!(test) {
-        NEEDS_RESTART.store(true, Ordering::Relaxed);
-    }
+    NEEDS_RESTART.store(true, Ordering::Relaxed);
 }
 
 /// Waits for running commands to finish; later commands are rejected until the guard drops.
-fn exclusive_access() -> RwLockWriteGuard<'static, ()> {
-    DATA_GATE.write().unwrap_or_else(|error| error.into_inner())
+fn exclusive_access() -> Result<RwLockWriteGuard<'static, ()>, String> {
+    let guard = DATA_GATE.write().unwrap_or_else(|error| error.into_inner());
+    check_restart_required()?;
+    Ok(guard)
 }
 
 fn unique_id() -> String {
