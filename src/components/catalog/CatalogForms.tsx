@@ -762,7 +762,7 @@ export function KnowledgeForm({
             )}
             {retry && !preview && !parsing && (
               <div className="flex flex-wrap items-center gap-3">
-                <p className="text-sm text-muted-foreground">
+                <p className="min-w-0 break-all text-sm text-muted-foreground">
                   {retry.expired ? "预览已过期" : "提取未完成"}：
                   {retry.file.name}
                 </p>

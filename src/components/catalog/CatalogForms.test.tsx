@@ -64,6 +64,7 @@ const detail: KnowledgeDetail = {
 };
 
 afterEach(cleanup);
+afterEach(() => vi.useRealTimers());
 beforeEach(() => {
   productSave.mockReset();
   knowledgeSave.mockReset();
@@ -809,13 +810,14 @@ describe("knowledge import preview lifecycle", () => {
   });
 
   it("drops an expired preview, blocks saving it and re-extracts the same file", async () => {
-    const user = userEvent.setup();
+    vi.useFakeTimers();
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     previewImport
       .mockResolvedValueOnce(
         previewFor(
           "expire.txt",
           "token-expired",
-          new Date(Date.now() + 300).toISOString(),
+          new Date(Date.now() + 60_000).toISOString(),
         ),
       )
       .mockRejectedValueOnce(new Error("临时读取失败"))
@@ -837,9 +839,8 @@ describe("knowledge import preview lifecycle", () => {
       syntheticFile("expire.txt"),
     );
     await user.click(await screen.findByRole("checkbox", { name: /我已核对/ }));
-    expect(
-      await screen.findByText(/提取预览已过期/, {}, { timeout: 2000 }),
-    ).toBeInTheDocument();
+    await act(() => vi.advanceTimersByTimeAsync(60_001));
+    expect(screen.getByText(/提取预览已过期/)).toBeInTheDocument();
     expect(screen.queryByText("内容 expire.txt")).not.toBeInTheDocument();
     // An expired replacement must not silently fall back to a metadata-only save.
     await user.click(screen.getByRole("button", { name: "保存新版本" }));
@@ -857,6 +858,51 @@ describe("knowledge import preview lifecycle", () => {
     await user.click(screen.getByRole("button", { name: "保存新版本" }));
     expect(knowledgeSave).toHaveBeenCalledWith(
       expect.objectContaining({ id: 4, previewToken: "token-fresh" }),
+    );
+  });
+
+  it("keeps a replacement retryable after release and save failures", async () => {
+    const user = userEvent.setup();
+    releasePreview.mockRejectedValueOnce(new Error("临时释放失败"));
+    previewImport
+      .mockResolvedValueOnce(previewFor("a.txt", "token-a"))
+      .mockResolvedValueOnce(previewFor("b.txt", "token-b"));
+    knowledgeSave
+      .mockRejectedValueOnce(new Error("临时保存失败"))
+      .mockResolvedValueOnce();
+    render(
+      <KnowledgeForm
+        detail={{ ...detail, document: { ...detail.document, kind: "file" } }}
+        products={[]}
+        onSaved={vi.fn().mockResolvedValue(undefined)}
+        onCancel={vi.fn()}
+      />,
+    );
+    await user.upload(
+      screen.getByLabelText("替换文件（可选）"),
+      syntheticFile("a.txt"),
+    );
+    expect(await screen.findByText("内容 a.txt")).toBeInTheDocument();
+    await user.upload(
+      screen.getByLabelText("替换文件（可选）"),
+      syntheticFile("b.txt"),
+    );
+    expect(await screen.findByText("内容 b.txt")).toBeInTheDocument();
+    expect(releasePreview).toHaveBeenCalledWith("token-a");
+    await user.click(confirmBox());
+    await user.click(screen.getByRole("button", { name: "保存新版本" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("临时保存失败");
+    expect(screen.getByLabelText("资料标题 *")).toHaveValue("保养指南");
+    expect(confirmBox()).toBeChecked();
+    expect(releasePreview).not.toHaveBeenCalledWith("token-b");
+    await user.click(screen.getByRole("button", { name: "保存新版本" }));
+    expect(knowledgeSave).toHaveBeenCalledTimes(2);
+    expect(knowledgeSave).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        id: 4,
+        expectedVersion: 2,
+        previewToken: "token-b",
+      }),
     );
   });
 
