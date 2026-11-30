@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CalendarClock,
   CheckCircle2,
+  ChevronRight,
   FileText,
   Inbox,
   Mail,
@@ -16,6 +17,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import {
   CustomerForm,
   InquiryForm,
@@ -90,6 +96,10 @@ export function CustomerWorkspace({
   } | null>(null);
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [expandedSamples, setExpandedSamples] = useState(new Set<number>());
+  const sampleEditor = useRef<HTMLDivElement>(null);
+  const sampleEditButtons = useRef(new Map<number, HTMLButtonElement>());
+  const editedSampleId = useRef<number | null>(null);
   const filtersActive = Object.values(filters).some(Boolean);
   const matchingInquiries = useMemo(
     () => filterInquiries(snapshot.inquiries, filters),
@@ -113,6 +123,18 @@ export function CustomerWorkspace({
     setSelectedId(customers[0]?.id ?? null);
     setEditor(null);
   }, [customers, selectedId]);
+
+  // Closing a sample editor returns focus to the edit button that opened it.
+  useEffect(() => {
+    if (editor?.kind === "samples") {
+      editedSampleId.current = editor.id ?? null;
+      sampleEditor.current?.querySelector("input")?.focus();
+      return;
+    }
+    if (editor === null && editedSampleId.current !== null)
+      sampleEditButtons.current.get(editedSampleId.current)?.focus();
+    editedSampleId.current = null;
+  }, [editor]);
 
   useEffect(() => {
     if (
@@ -542,7 +564,7 @@ export function CustomerWorkspace({
                     </div>
                   )}
                   {editor?.kind === "samples" && (
-                    <div className="rounded-lg border p-4">
+                    <div ref={sampleEditor} className="rounded-lg border p-4">
                       <SampleForm
                         key={`sample-${editor.id ?? "new"}`}
                         customer={customer}
@@ -676,40 +698,75 @@ export function CustomerWorkspace({
                   {section === "samples" &&
                     (samples.length ? (
                       samples.map((sample) => (
-                        <details
+                        <Collapsible
                           key={sample.id}
-                          className="rounded-lg border p-4"
+                          open={expandedSamples.has(sample.id)}
+                          onOpenChange={(open) =>
+                            setExpandedSamples((current) => {
+                              const next = new Set(current);
+                              if (open) next.add(sample.id);
+                              else next.delete(sample.id);
+                              return next;
+                            })
+                          }
+                          className="group/sample rounded-lg border p-4"
                         >
-                          <summary className="cursor-pointer list-none focus-visible:ring-2 focus-visible:ring-ring">
-                            <div className="flex items-center justify-between gap-3">
-                              <div>
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="font-medium">
+                          <div className="flex items-start justify-between gap-3">
+                            <CollapsibleTrigger className="flex min-w-0 flex-1 items-start gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                              <ChevronRight
+                                aria-hidden="true"
+                                className="mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]/sample:rotate-90"
+                              />
+                              <span className="min-w-0">
+                                <span className="flex flex-wrap items-center gap-2">
+                                  <span className="min-w-0 font-medium [overflow-wrap:anywhere]">
                                     {sample.product}
                                   </span>
                                   <Badge variant="secondary">
                                     {sampleStageLabel(sample.currentStage)}
                                   </Badge>
-                                </div>
-                                <p className="mt-1 text-xs text-muted-foreground">
+                                </span>
+                                <span className="mt-1 block text-xs text-muted-foreground">
                                   {sample.requestedOn} · {sample.quantity} 件
                                   {sample.inquiryId ? " · 已关联询盘" : ""}
-                                </p>
-                              </div>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                onClick={(event) => {
-                                  event.preventDefault();
-                                  setEditor({ kind: "samples", id: sample.id });
-                                }}
-                              >
-                                <Pencil aria-hidden="true" /> 编辑
-                              </Button>
-                            </div>
-                          </summary>
-                          <div className="mt-4 border-t pt-4">
+                                  <span aria-hidden="true">
+                                    {" · "}
+                                    <span className="group-data-[state=open]/sample:hidden">
+                                      展开进度
+                                    </span>
+                                    <span className="hidden group-data-[state=open]/sample:inline">
+                                      收起进度
+                                    </span>
+                                  </span>
+                                </span>
+                              </span>
+                            </CollapsibleTrigger>
+                            <Button
+                              ref={(button) => {
+                                if (button)
+                                  sampleEditButtons.current.set(
+                                    sample.id,
+                                    button,
+                                  );
+                                else
+                                  sampleEditButtons.current.delete(sample.id);
+                              }}
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              aria-label={`编辑样品 ${sample.product}`}
+                              onClick={() =>
+                                setEditor({ kind: "samples", id: sample.id })
+                              }
+                            >
+                              <Pencil aria-hidden="true" /> 编辑
+                            </Button>
+                          </div>
+                          <CollapsibleContent
+                            forceMount
+                            hidden={!expandedSamples.has(sample.id)}
+                            className="mt-4 border-t pt-4"
+                          >
                             <ol className="space-y-2">
                               {sample.progress.map((progress) => (
                                 <li
@@ -719,7 +776,7 @@ export function CustomerWorkspace({
                                   <span className="w-24 shrink-0 text-muted-foreground">
                                     {progress.occurredOn}
                                   </span>
-                                  <span>
+                                  <span className="min-w-0 [overflow-wrap:anywhere]">
                                     <strong className="font-medium">
                                       {sampleStageLabel(progress.stage)}
                                     </strong>
@@ -734,8 +791,8 @@ export function CustomerWorkspace({
                               onSaved={refresh}
                             />
                             <ShipmentForm sample={sample} onSaved={refresh} />
-                          </div>
-                        </details>
+                          </CollapsibleContent>
+                        </Collapsible>
                       ))
                     ) : (
                       <Empty>

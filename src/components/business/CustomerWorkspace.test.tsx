@@ -7,12 +7,17 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  appendSampleProgress,
   saveInquiry,
+  saveSample,
   setFollowUpTaskCompleted,
+  updateSampleShipment,
   type BusinessSnapshot,
   type InquiryRecord,
+  type SampleRecord,
 } from "@/lib/business";
 import { CustomerWorkspace } from "./CustomerWorkspace";
 import { chooseSelectOption } from "@/test/select";
@@ -21,8 +26,11 @@ vi.mock("@/lib/business", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/business")>();
   return {
     ...actual,
+    appendSampleProgress: vi.fn(),
     saveInquiry: vi.fn(),
+    saveSample: vi.fn(),
     setFollowUpTaskCompleted: vi.fn(),
+    updateSampleShipment: vi.fn(),
   };
 });
 
@@ -33,6 +41,9 @@ afterEach(() => {
   cleanup();
   mockedSaveInquiry.mockReset();
   mockedSetFollowUpTaskCompleted.mockReset();
+  vi.mocked(appendSampleProgress).mockReset();
+  vi.mocked(saveSample).mockReset();
+  vi.mocked(updateSampleShipment).mockReset();
 });
 
 const inquiries: InquiryRecord[] = [
@@ -232,5 +243,223 @@ describe("CustomerWorkspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "重试刷新" }));
     await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
     expect(mockedSetFollowUpTaskCompleted).toHaveBeenCalledOnce();
+  });
+
+  describe("sample history", () => {
+    const sample = (id: number, product: string): SampleRecord => ({
+      id,
+      customerId: 10,
+      inquiryId: null,
+      product,
+      quantity: 2,
+      requestedOn: "2026-09-20",
+      notes: "",
+      carrier: "",
+      trackingNumber: "",
+      currentStage: "sent",
+      createdAt: "",
+      updatedAt: "",
+      progress: [
+        {
+          id: id * 10,
+          sampleId: id,
+          stage: "requested",
+          occurredOn: "2026-09-20",
+          notes: `${product} 进度备注`,
+          createdAt: "",
+        },
+      ],
+    });
+    const sampleSnapshot: BusinessSnapshot = {
+      ...snapshot,
+      samples: [sample(1, "Widget A 样品"), sample(2, "Widget B 样品")],
+    };
+
+    async function openSamples() {
+      const user = userEvent.setup();
+      const view = render(
+        <CustomerWorkspace snapshot={sampleSnapshot} refresh={vi.fn()} />,
+      );
+      await user.click(screen.getByRole("tab", { name: /样品/ }));
+      return { user, view };
+    }
+
+    it("toggles each record with mouse and keyboard and keeps hidden forms out of reach", async () => {
+      const { user } = await openSamples();
+      const first = screen.getByRole("button", { name: /^Widget A 样品/ });
+      const second = screen.getByRole("button", { name: /^Widget B 样品/ });
+
+      expect(first).toHaveAttribute("aria-expanded", "false");
+      expect(screen.getByText(/Widget A 样品 进度备注/)).not.toBeVisible();
+      expect(screen.queryAllByRole("textbox", { name: "承运方" })).toHaveLength(
+        0,
+      );
+      first.focus();
+      await user.tab();
+      expect(
+        screen.getByRole("button", { name: "编辑样品 Widget A 样品" }),
+      ).toHaveFocus();
+      await user.tab();
+      expect(second).toHaveFocus();
+
+      await user.click(first);
+      expect(first).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByText(/Widget A 样品 进度备注/)).toBeVisible();
+
+      second.focus();
+      await user.keyboard("{Enter}");
+      expect(second).toHaveAttribute("aria-expanded", "true");
+      expect(first).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getAllByRole("textbox", { name: "承运方" })).toHaveLength(
+        2,
+      );
+
+      await user.keyboard(" ");
+      expect(second).toHaveAttribute("aria-expanded", "false");
+      expect(screen.getAllByRole("textbox", { name: "承运方" })).toHaveLength(
+        1,
+      );
+    });
+
+    it("keeps drafts while collapsed and keeps expansion across refresh", async () => {
+      const { user, view } = await openSamples();
+      const first = screen.getByRole("button", { name: /^Widget A 样品/ });
+      await user.click(first);
+      await user.type(screen.getByRole("textbox", { name: "承运方" }), "DHL");
+      await user.click(first);
+      await user.click(first);
+      expect(screen.getByRole("textbox", { name: "承运方" })).toHaveValue(
+        "DHL",
+      );
+
+      view.rerender(
+        <CustomerWorkspace
+          snapshot={{
+            ...sampleSnapshot,
+            samples: sampleSnapshot.samples.map((item) => ({
+              ...item,
+              carrier: "刷新后的物流信息",
+              progress: [...item.progress, { ...item.progress[0], id: 999 }],
+            })),
+          }}
+          refresh={vi.fn()}
+        />,
+      );
+      expect(
+        screen.getByRole("button", { name: /^Widget A 样品/ }),
+      ).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByRole("textbox", { name: "承运方" })).toHaveValue(
+        "DHL",
+      );
+      expect(screen.getAllByText(/Widget A 样品 进度备注/)).toHaveLength(2);
+    });
+
+    it.each([false, true])(
+      "edits without changing expansion (%s) and restores focus on cancel",
+      async (expanded) => {
+        const { user } = await openSamples();
+        const trigger = screen.getByRole("button", { name: /^Widget A 样品/ });
+        if (expanded) await user.click(trigger);
+        const edit = screen.getByRole("button", {
+          name: "编辑样品 Widget A 样品",
+        });
+
+        await user.click(edit);
+        expect(
+          screen.getByRole("textbox", { name: "样品产品 *" }),
+        ).toHaveFocus();
+        expect(trigger).toHaveAttribute("aria-expanded", String(expanded));
+        await user.click(screen.getByRole("button", { name: "取消" }));
+        expect(edit).toHaveFocus();
+        expect(trigger).toHaveAttribute("aria-expanded", String(expanded));
+      },
+    );
+
+    it("returns focus to the edit entry after saving without collapsing history", async () => {
+      vi.mocked(saveSample).mockResolvedValue();
+      const { user } = await openSamples();
+      const trigger = screen.getByRole("button", { name: /^Widget A 样品/ });
+      const edit = screen.getByRole("button", {
+        name: "编辑样品 Widget A 样品",
+      });
+      await user.click(trigger);
+      await user.click(edit);
+      await user.click(screen.getByRole("button", { name: "保存样品" }));
+      expect(vi.mocked(saveSample)).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 1, customerId: 10 }),
+      );
+      expect(edit).toHaveFocus();
+      expect(trigger).toHaveAttribute("aria-expanded", "true");
+    });
+
+    it("keeps progress after failure and retries on the same sample", async () => {
+      vi.mocked(appendSampleProgress)
+        .mockRejectedValueOnce(new Error("进度写入失败"))
+        .mockResolvedValue();
+      const { user } = await openSamples();
+      const trigger = screen.getByRole("button", { name: /^Widget A 样品/ });
+      await user.click(trigger);
+      await chooseSelectOption("下一阶段", "已签收");
+      fireEvent.change(screen.getByRole("textbox", { name: "进度备注" }), {
+        target: { value: "客户确认收到" },
+      });
+      await user.click(screen.getByRole("button", { name: "追加进度" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "进度写入失败",
+      );
+      await user.click(trigger);
+      await user.click(trigger);
+      expect(screen.getByRole("textbox", { name: "进度备注" })).toHaveValue(
+        "客户确认收到",
+      );
+      expect(
+        screen.getByRole("combobox", { name: "下一阶段" }),
+      ).toHaveTextContent("已签收");
+      await user.click(screen.getByRole("button", { name: "追加进度" }));
+      expect(vi.mocked(appendSampleProgress)).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          sampleId: 1,
+          stage: "received",
+          notes: "客户确认收到",
+        }),
+      );
+      expect(screen.getByRole("button", { name: "已更新" })).toBeDisabled();
+      expect(trigger).toHaveAttribute("aria-expanded", "true");
+    });
+
+    it("keeps shipment after failure and retries on the same sample", async () => {
+      vi.mocked(updateSampleShipment)
+        .mockRejectedValueOnce(new Error("物流写入失败"))
+        .mockResolvedValue();
+      const { user } = await openSamples();
+      const trigger = screen.getByRole("button", { name: /^Widget A 样品/ });
+      await user.click(trigger);
+      fireEvent.change(screen.getByRole("textbox", { name: "承运方" }), {
+        target: { value: "DHL" },
+      });
+      fireEvent.change(screen.getByRole("textbox", { name: "物流单号" }), {
+        target: { value: "QA-29" },
+      });
+      await user.click(screen.getByRole("button", { name: "保存物流信息" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "物流写入失败",
+      );
+      await user.click(trigger);
+      await user.click(trigger);
+      expect(screen.getByRole("textbox", { name: "承运方" })).toHaveValue(
+        "DHL",
+      );
+      expect(screen.getByRole("textbox", { name: "物流单号" })).toHaveValue(
+        "QA-29",
+      );
+      await user.click(screen.getByRole("button", { name: "保存物流信息" }));
+      expect(vi.mocked(updateSampleShipment)).toHaveBeenLastCalledWith({
+        sampleId: 1,
+        carrier: "DHL",
+        trackingNumber: "QA-29",
+      });
+      expect(trigger).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByRole("button", { name: "已保存" })).toBeDisabled();
+    });
   });
 });

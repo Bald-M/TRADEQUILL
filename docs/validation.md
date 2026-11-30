@@ -345,3 +345,31 @@ Windows 实机 UI、macOS Intel 实机、正式安装包安装、签名与公证
 
 - Windows WebView2 实机界面未执行。
 - 未保存任何业务记录，交易表单复选框与样品数量字段仅由组件测试和构建覆盖，未逐页桌面点测。
+
+## Issue #29 样品历史折叠与编辑上下文
+
+环境：2026-11-30，macOS Apple Silicon；基线 `c18dea7`，桌面受测代码 `87e020c`（整合主分支 #28 前）。使用独立应用标识 `com.tradequill.issue29.validation` 和合成资料：2 位客户、1 条询盘、4 份样品，包含连续英文长产品名、长中文说明与连续编号。未访问正式业务数据库。
+
+### 本地检查与审查
+
+- `pnpm install --frozen-lockfile`、`pnpm format:check`、`pnpm build` 通过；构建保留既有的单个 JS chunk 超过 500 kB 提示。
+- `pnpm test --maxWorkers 1 --testTimeout 30000` 在候选 `d3423a9` 通过 16 个文件、108 项测试。本机并发负载下出现过默认 5 秒超时，未修改测试门禁；最终换行修正后，`pnpm test src/components/business/CustomerWorkspace.test.tsx --maxWorkers 1` 按默认超时通过全部 13 项，类型检查与生产构建再次通过。
+- 新增 7 项样品集成用例覆盖鼠标、Enter/Space、多条展开、隐藏区 Tab 顺序、草稿保留、真实记录对象更新后的展开上下文、独立编辑及保存/取消焦点恢复，以及进度和物流保存失败后的同记录重试。
+- `CARGO_TARGET_DIR=<隔离构建目录> pnpm tauri build --debug --bundles app --config <隔离验收配置>` 在 1280×820 和 900×600 配置下均生成并启动原生 `.app`。没有修改 Rust、SQLite schema 或业务 IPC；本地未额外运行 Clippy/Rust 测试，双平台完整门禁以关联 PR 最新 head 的 CI 为准。
+- Standards 与 Spec 两项独立审查均通过；后续换行与证据补充纳入交付前增量复审。
+- 交付前同步主分支 `9851124`（#28 共用表单控件），保留双方验收记录；整合后的 `pnpm build`、`pnpm test --maxWorkers 1 --testTimeout 30000`（17 个文件、115 项）与格式检查通过。同步后未再次执行桌面操作，本节截图对应 `87e020c`；上游控件的桌面证据见前一节 #28。
+
+### 真实 macOS WebView
+
+1. 无样品客户显示原有空状态和创建入口。4 份样品均有箭头、展开/收起文字与对应的可访问状态；长产品名、阶段、日期、数量、询盘关联和独立编辑入口保持完整可见。
+2. 浅/深主题的 1280×820、900×600 窗口均检查。连续英文产品名和历史编号完整折行，长历史纵向滚动可达追加进度及物流表单，没有内容横向裁切。最小窗口通过 Tab 到达物流保存按钮，自动滚动保持操作可见。
+3. 聚焦展开触发器后，Space 收起、Enter 展开，承运方草稿 `DHL` 保留。收起后的历史与表单从可访问树消失；最小窗口 Tab 从触发器到独立编辑入口，再到 WebView，未进入隐藏表单。深色最小窗口记录了触发器键盘焦点。
+4. 多条样品可同时展开。打开编辑聚焦样品产品，取消和保存均回到原编辑按钮，展开状态不变；保存刷新后，其他已展开记录与物流草稿保留。通过键盘选择“已寄出”并追加备注，真实 IPC 为样品 2 新增进度，其他展开记录不被收起。
+5. 临时将隔离数据库设为只读，物流保存真实返回 `attempt to write a readonly database`，字段保留；收起再展开仍保留输入。立即恢复原权限后重试成功，按钮显示禁用的“已保存”。最终 900×600 窗口再次用键盘完成只读失败、保留 `DHL-MIN` / `QA-29-MIN` 并成功重试。
+6. 只读数据库核对 schema 4、`integrity_check=ok`；样品 1 保持 `customer_id=1`、`inquiry_id=1`，物流值为 `DHL-MIN` / `QA-29-MIN`；样品 2 的追加事件关联 `sample_id=2`、阶段 `sent`、备注 `QA-29 键盘选择后追加进度`；样品 3 的物流为 `DHL` / `QA-29-TRACKING`，没有写到其他样品。
+
+截图仅含合成资料，Retina 像素尺寸为逻辑窗口的 2 倍：[空状态](validation/issue29/empty-light-1280.jpg)、[浅色标准窗口](validation/issue29/samples-light-1280.jpg)、[深色标准窗口](validation/issue29/samples-dark-1280.jpg)、[浅色最小窗口](validation/issue29/samples-light-min.jpg)、[深色最小窗口键盘焦点](validation/issue29/samples-dark-min.jpg)、[最小窗口真实保存失败](validation/issue29/shipment-save-failure-min.jpg)、[最小窗口重试成功](validation/issue29/shipment-saved-min.jpg)。
+
+### 验证边界
+
+Windows 实际 WebView 交互、Windows/macOS Intel 实机、发行安装包安装、签名和公证未执行；远端构建与测试不能替代 Windows 实机验收。加载与前端错误状态由现有完整测试覆盖，本次不改变加载流程。未执行额外部署。
