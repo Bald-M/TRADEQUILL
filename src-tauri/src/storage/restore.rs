@@ -8,6 +8,7 @@ use super::{
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -15,11 +16,13 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Mutex,
     },
+    time::{Duration, Instant},
 };
 
 pub(super) const RESTORE_STAGING: &str = ".restore-staging";
 const RESTORE_PREVIOUS: &str = ".restore-previous";
 const JOURNAL: &str = "restore-journal.json";
+const JOURNAL_TEMP: &str = "restore-journal.json.tmp";
 
 /// Set once a startup recovery rolled back an unfinished replacement in this process.
 pub(super) static ROLLED_BACK: AtomicBool = AtomicBool::new(false);
@@ -42,17 +45,213 @@ enum JournalState {
 /// Points after which tests inject a failure.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Step {
+    SwappingJournalInstalled,
+    DatabaseMovedAside,
     MovedAside,
+    DatabaseMovedIn,
     MovedIn,
     Opened,
+    CommittedJournalInstalled,
 }
 
 pub(super) type Fault<'a> = &'a dyn Fn(Step) -> Result<(), String>;
+
+/// In-memory preparations own their verified copy until confirmation, cancellation or expiry.
+#[derive(Default)]
+pub(crate) struct RestoreRuntime {
+    pending: Mutex<HashMap<String, PendingRestore>>,
+}
+
+struct PendingRestore {
+    data_dir: PathBuf,
+    id: String,
+    staging: StagingDir,
+    expires_at: Instant,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RestorePreparation {
+    pub(crate) token: String,
+    pub(crate) backup: backup::Manifest,
+    pub(crate) current: backup::Counts,
+    pub(crate) target_schema_version: i64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RestoreResult {
+    pub(crate) safety_backup_file_name: String,
+}
+
+impl RestoreRuntime {
+    pub(crate) fn prepare_restore(
+        &self,
+        data_dir: &Path,
+        source: &Path,
+    ) -> Result<RestorePreparation, String> {
+        self.prepare_with_clock(data_dir, source, &Instant::now)
+    }
+
+    #[cfg(test)]
+    fn prepare_at(
+        &self,
+        data_dir: &Path,
+        source: &Path,
+        now: Instant,
+    ) -> Result<RestorePreparation, String> {
+        self.prepare_with_clock(data_dir, source, &|| now)
+    }
+
+    fn prepare_with_clock(
+        &self,
+        data_dir: &Path,
+        source: &Path,
+        clock: &dyn Fn() -> Instant,
+    ) -> Result<RestorePreparation, String> {
+        self.prune_expired(clock());
+        let source = source
+            .canonicalize()
+            .map_err(|_| "无法读取所选备份。".to_string())?;
+        fs::create_dir_all(data_dir).map_err(|error| error.to_string())?;
+        let data_dir = data_dir.canonicalize().map_err(|error| error.to_string())?;
+        // Reject app-owned ephemeral inputs before startup orphan cleanup can remove the source.
+        for ephemeral in [RESTORE_STAGING, RESTORE_PREVIOUS, backup::BACKUP_STAGING] {
+            if source.starts_with(data_dir.join(ephemeral)) {
+                return Err("请选择暂存目录之外的备份文件。".into());
+            }
+        }
+        {
+            // Recovery runs before any preparation exists; archive work never holds the gate.
+            let _access = super::shared_access()?;
+            initialize(data_dir.clone())?;
+        }
+        let id = unique_id();
+        let path = data_dir.join(RESTORE_STAGING).join(&id);
+        let manifest = backup::verify_and_extract(&data_dir, &source, &path)?;
+        let staging = StagingDir(path);
+        let current = {
+            let _access = super::shared_access()?;
+            let db = configured_connection(&data_dir.join(DATABASE)).map_err(|e| e.to_string())?;
+            let count = |table: &str| {
+                db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .map_err(|error| error.to_string())
+            };
+            backup::Counts {
+                customers: count("customers")?,
+                orders: count("orders")?,
+                knowledge_documents: count("knowledge_documents")?,
+            }
+        };
+        let token = unique_id();
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                token.clone(),
+                PendingRestore {
+                    data_dir,
+                    id,
+                    staging,
+                    expires_at: clock() + Duration::from_secs(15 * 60),
+                },
+            );
+        Ok(RestorePreparation {
+            token,
+            backup: manifest,
+            current,
+            target_schema_version: SCHEMA_VERSION,
+        })
+    }
+
+    pub(crate) fn confirm_restore(
+        &self,
+        data_dir: &Path,
+        token: &str,
+    ) -> Result<RestoreResult, String> {
+        self.confirm_with(data_dir, token, &|_| Ok(()))
+    }
+
+    fn confirm_with(
+        &self,
+        data_dir: &Path,
+        token: &str,
+        fault: Fault<'_>,
+    ) -> Result<RestoreResult, String> {
+        self.prune_expired(Instant::now());
+        let data_dir = data_dir.canonicalize().map_err(|error| error.to_string())?;
+        let pending = {
+            let mut preparations = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            let pending = preparations
+                .get(token)
+                .ok_or("恢复确认已失效，请重新选择备份。")?;
+            if pending.data_dir != data_dir {
+                return Err("恢复确认不属于当前工作区。".into());
+            }
+            preparations
+                .remove(token)
+                .expect("preparation was checked under the same lock")
+        };
+        // Taking ownership before waiting makes cancel/reuse unable to remove an active copy.
+        let _exclusive = exclusive_access()?;
+        if Instant::now() >= pending.expires_at {
+            return Err("恢复确认已过期，请重新选择备份。".into());
+        }
+        let safety = backup::write_safety_backup(&data_dir)
+            .map_err(|error| format!("无法生成恢复前安全备份：{error}。本机数据未改动。"))?;
+        let safety_backup_file_name = safety
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        replace_with(&data_dir, &pending.staging.0, &pending.id, fault).map_err(|error| {
+            format!("恢复失败：{error}。安全备份为 {safety_backup_file_name}。")
+        })?;
+        ROLLED_BACK.store(false, Ordering::Relaxed);
+        Ok(RestoreResult {
+            safety_backup_file_name,
+        })
+    }
+
+    pub(crate) fn cancel_restore(&self, token: &str) -> Result<(), String> {
+        self.prune_expired(Instant::now());
+        let pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(token);
+        pending
+            .map(drop)
+            .ok_or_else(|| "恢复确认已失效，请重新选择备份。".into())
+    }
+
+    fn prune_expired(&self, now: Instant) {
+        let expired = {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            let tokens: Vec<_> = pending
+                .iter()
+                .filter(|(_, item)| item.expires_at <= now)
+                .map(|(token, _)| token.clone())
+                .collect();
+            tokens
+                .into_iter()
+                .filter_map(|token| pending.remove(&token))
+                .collect::<Vec<_>>()
+        };
+        // Dropping a large directory never holds the token map lock or touches active confirms.
+        drop(expired);
+    }
+}
 
 /// Handles what an interrupted replacement left behind, before any connection opens (section 4.5).
 /// Serialized: every connection opens through here, so a rollback never runs twice at once or
 /// under an open connection.
 pub(super) fn recover(data_dir: &Path) -> Result<(), String> {
+    let identity = data_dir
+        .canonicalize()
+        .map_err(|error| format!("无法定位本地工作区：{error}"))?;
     let mut cleaned = CLEANED_DIRS
         .lock()
         .unwrap_or_else(|error| error.into_inner());
@@ -60,6 +259,7 @@ pub(super) fn recover(data_dir: &Path) -> Result<(), String> {
         Ok(bytes) => {
             let journal: Journal = serde_json::from_slice(&bytes)
                 .map_err(|_| "恢复日志无法读取，已停止打开数据，请联系维护者处理。".to_string())?;
+            validate_journal(data_dir, &journal)?;
             if journal.state == JournalState::Swapping {
                 roll_back(data_dir, &journal.id)
                     .map_err(|error| format!("无法回滚上次未完成的替换：{error}"))?;
@@ -70,11 +270,76 @@ pub(super) fn recover(data_dir: &Path) -> Result<(), String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("无法读取恢复日志：{error}")),
     }
+    match fs::remove_file(data_dir.join(JOURNAL_TEMP)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("无法清理恢复日志暂存文件：{error}")),
+    }
     // Staging folders are only removed once per process, so they never vanish under a running load.
-    if !cleaned.iter().any(|dir| dir == data_dir) {
+    if !cleaned.iter().any(|dir| dir == &identity) {
         let _ = fs::remove_dir_all(data_dir.join(RESTORE_STAGING));
         let _ = fs::remove_dir_all(data_dir.join(backup::BACKUP_STAGING));
-        cleaned.push(data_dir.to_path_buf());
+        cleaned.push(identity);
+    }
+    Ok(())
+}
+
+/// Expose retained originals even when metadata cannot be read; cleanup errors remain visible.
+pub(crate) fn has_restore_previous(data_dir: &Path) -> bool {
+    !matches!(fs::symlink_metadata(data_dir.join(RESTORE_PREVIOUS)), Err(error) if error.kind() == io::ErrorKind::NotFound)
+}
+
+/// Called only after the native UI confirms deletion. Never clean an active recovery journal.
+pub(crate) fn cleanup_restore_previous(data_dir: &Path) -> Result<(), String> {
+    let _exclusive = exclusive_access()?;
+    match fs::symlink_metadata(data_dir.join(JOURNAL)) {
+        Ok(_) => return Err("存在未处理的恢复日志，请重启应用后再清理。".into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("无法检查恢复日志：{error}")),
+    }
+    let previous = data_dir.join(RESTORE_PREVIOUS);
+    real_directory_or_missing(&previous)?;
+    if !has_restore_previous(data_dir) {
+        return Ok(());
+    }
+    // A damaged/foreign entry should be inspected rather than interpreted as an owned backup.
+    for entry in fs::read_dir(&previous).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        if !entry.file_name().to_str().is_some_and(valid_id) {
+            return Err("恢复前副本目录含有无法识别的条目，已停止清理。".into());
+        }
+        real_directory_or_missing(&entry.path())?;
+    }
+    fs::remove_dir_all(&previous).map_err(|error| format!("无法清理恢复前副本：{error}"))?;
+    sync_directory(data_dir).map_err(|error| format!("无法同步清理结果：{error}"))
+}
+
+/// Recovery paths come only from generated identifiers, never from unchecked journal strings.
+fn valid_id(id: &str) -> bool {
+    id.split_once('-').is_some_and(|(timestamp, sequence)| {
+        timestamp.len() == 17
+            && timestamp.bytes().all(|byte| byte.is_ascii_digit())
+            && !sequence.is_empty()
+            && sequence.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
+fn real_directory_or_missing(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_dir() => Ok(()),
+        Ok(_) => Err("恢复目录不是应用创建的普通目录，已停止处理。".into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn validate_journal(data_dir: &Path, journal: &Journal) -> Result<(), String> {
+    if !valid_id(&journal.id) || journal.previous != format!("{RESTORE_PREVIOUS}/{}", journal.id) {
+        return Err("恢复日志路径无效，已停止打开数据，请联系维护者处理。".into());
+    }
+    for directory in [RESTORE_PREVIOUS, RESTORE_STAGING] {
+        real_directory_or_missing(&data_dir.join(directory))?;
+        real_directory_or_missing(&data_dir.join(directory).join(&journal.id))?;
     }
     Ok(())
 }
@@ -186,53 +451,115 @@ fn replace_with(data_dir: &Path, staged: &Path, id: &str, fault: Fault<'_>) -> R
     if data_dir.join(format!("{DATABASE}-journal")).exists() {
         return Err("本机数据库有未完成的写入，请重启应用后重试".into());
     }
-    // Journal first, so a crash right after it leaves nothing that no journal points to.
-    write_journal(data_dir, id, JournalState::Swapping)
-        .map_err(|error| format!("无法写入恢复日志：{error}"))?;
+    if fs::symlink_metadata(data_dir.join(JOURNAL)).is_ok() {
+        return Err("本机有未处理的恢复日志，请重启应用后重试".into());
+    }
+    real_directory_or_missing(&data_dir.join(RESTORE_PREVIOUS))?;
     let previous = data_dir.join(RESTORE_PREVIOUS).join(id);
+    if fs::symlink_metadata(&previous).is_ok() {
+        return Err("恢复前数据目录已存在，已停止替换".into());
+    }
+    // New files and original files must reach disk before durable rename/commit records do.
+    sync_tree(staged).map_err(|error| format!("无法同步恢复副本：{error}"))?;
+    File::open(data_dir.join(DATABASE))
+        .and_then(|file| file.sync_all())
+        .and_then(|()| sync_tree(&data_dir.join(ATTACHMENTS)))
+        .map_err(|error| format!("无法同步恢复前数据：{error}"))?;
 
+    let rollback = |error: String| -> Result<(), String> {
+        roll_back(data_dir, id).map_err(|rollback| {
+            // Keep the swapping journal and remaining originals for the next startup attempt.
+            super::block_until_restart();
+            format!("{error}；回滚未完成（{rollback}），请重启应用，启动时会再次尝试恢复原有数据")
+        })?;
+        finish(data_dir, id);
+        Err(format!("{error}。已保留原有数据"))
+    };
+    if let Err(error) = write_journal_with(data_dir, id, JournalState::Swapping, fault) {
+        return if error.installed {
+            rollback(format!("无法同步恢复日志：{}", error.error))
+        } else {
+            Err(format!("无法写入恢复日志：{}", error.error))
+        };
+    }
     let swap = || -> Result<(), String> {
         let io = |error: io::Error| error.to_string();
         fs::create_dir_all(&previous).map_err(io)?;
+        sync_directory(&data_dir.join(RESTORE_PREVIOUS)).map_err(io)?;
+        sync_directory(data_dir).map_err(io)?;
         for name in [DATABASE, ATTACHMENTS] {
             if data_dir.join(name).exists() {
                 fs::rename(data_dir.join(name), previous.join(name)).map_err(io)?;
             }
+            if name == DATABASE {
+                fault(Step::DatabaseMovedAside)?;
+            }
         }
+        sync_directory(&previous)
+            .and_then(|()| sync_directory(data_dir))
+            .map_err(io)?;
         fault(Step::MovedAside)?;
         for name in [DATABASE, ATTACHMENTS] {
             fs::rename(staged.join(name), data_dir.join(name)).map_err(io)?;
+            if name == DATABASE {
+                fault(Step::DatabaseMovedIn)?;
+            }
         }
+        sync_directory(staged)
+            .and_then(|()| sync_directory(data_dir))
+            .map_err(io)?;
         fault(Step::MovedIn)?;
         initialize_database(data_dir)?;
         let opened = configured_connection(&data_dir.join(DATABASE)).map_err(|e| e.to_string())?;
-        let integrity: String = opened
-            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
-            .map_err(|error| error.to_string())?;
+        backup::check_clean(&opened).map_err(|error| error.to_string())?;
         drop(opened);
-        if integrity != "ok" {
-            return Err("替换后的数据库完整性检查未通过".into());
-        }
         fault(Step::Opened)?;
-        write_journal(data_dir, id, JournalState::Committed).map_err(io)
+        File::open(data_dir.join(DATABASE))
+            .and_then(|file| file.sync_all())
+            .map_err(io)?;
+        sync_directory(data_dir).map_err(io)
     };
-    match swap() {
+    if let Err(error) = swap() {
+        return rollback(error);
+    }
+    match write_journal_with(data_dir, id, JournalState::Committed, fault) {
         Ok(()) => {
             finish(data_dir, id);
             Ok(())
         }
-        Err(error) => {
-            roll_back(data_dir, id).map_err(|rollback| {
-                // The journal stays; block every command so the next start rolls back first.
-                super::block_until_restart();
-                format!(
-                    "{error}；回滚未完成（{rollback}），请重启应用，启动时会再次尝试恢复原有数据"
-                )
-            })?;
-            finish(data_dir, id);
-            Err(format!("{error}。已保留原有数据"))
+        Err(error) if error.installed => {
+            // The committed state is already visible. Rolling back here could leave a committed
+            // log above partially restored originals, causing startup to delete the only copies.
+            // Retain both sets and stop access; startup honors the installed committed journal.
+            super::block_until_restart();
+            Err(format!("新数据已替换，但无法确认提交日志已同步（{}）；已保留恢复前副本，请重启应用完成处理", error.error))
         }
+        Err(error) => rollback(format!("无法写入提交日志：{}", error.error)),
     }
+}
+
+fn sync_tree(path: &Path) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_file() {
+        return File::open(path)?.sync_all();
+    }
+    if !metadata.file_type().is_dir() {
+        return Err(io::Error::other("恢复数据包含非普通文件"));
+    }
+    for entry in fs::read_dir(path)? {
+        sync_tree(&entry?.path())?;
+    }
+    sync_directory(path)
+}
+
+fn sync_directory(path: &Path) -> io::Result<()> {
+    // Rust's standard directory handle syncing is available on Unix; Windows files still use
+    // sync_all, while real Windows rename/share-mode behavior is covered by platform acceptance.
+    #[cfg(unix)]
+    File::open(path)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 /// Moves everything saved under `.restore-previous/<id>/` back into place.
@@ -246,7 +573,11 @@ fn roll_back(data_dir: &Path, id: &str) -> io::Result<()> {
         }
     }
     // A journal left here belongs to the replacement database and must not touch the original.
-    remove_path(&data_dir.join(format!("{DATABASE}-journal")))
+    remove_path(&data_dir.join(format!("{DATABASE}-journal")))?;
+    if previous.is_dir() {
+        sync_directory(&previous)?;
+    }
+    sync_directory(data_dir)
 }
 
 /// Best-effort cleanup once a replacement committed or rolled back.
@@ -270,22 +601,57 @@ fn remove_path(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Writes the journal through a synced temporary file and an atomic rename.
-fn write_journal(data_dir: &Path, id: &str, state: JournalState) -> io::Result<()> {
+struct JournalWriteError {
+    error: io::Error,
+    installed: bool,
+}
+
+/// Distinguish a failed write from a failed sync after rename: installed state is authoritative
+/// for process recovery even when its power-loss durability could not be confirmed.
+fn write_journal_with(
+    data_dir: &Path,
+    id: &str,
+    state: JournalState,
+    fault: Fault<'_>,
+) -> Result<(), JournalWriteError> {
     let journal = Journal {
         id: id.into(),
         state,
         previous: format!("{RESTORE_PREVIOUS}/{id}"),
     };
-    let temporary = data_dir.join(format!("{JOURNAL}.tmp"));
-    let mut file = File::create(&temporary)?;
-    file.write_all(&serde_json::to_vec(&journal)?)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&temporary, data_dir.join(JOURNAL))?;
-    #[cfg(unix)]
-    File::open(data_dir)?.sync_all()?;
-    Ok(())
+    let temporary = data_dir.join(JOURNAL_TEMP);
+    let mut installed = false;
+    let mut owned = false;
+    let mut write = || -> io::Result<()> {
+        let mut file = File::options()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        owned = true;
+        file.write_all(&serde_json::to_vec(&journal)?)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, data_dir.join(JOURNAL))?;
+        installed = true;
+        fault(if state == JournalState::Committed {
+            Step::CommittedJournalInstalled
+        } else {
+            Step::SwappingJournalInstalled
+        })
+        .map_err(io::Error::other)?;
+        sync_directory(data_dir)
+    };
+    write().map_err(|error| {
+        if owned && !installed {
+            let _ = fs::remove_file(&temporary);
+        }
+        JournalWriteError { error, installed }
+    })
+}
+
+#[cfg(test)]
+fn write_journal(data_dir: &Path, id: &str, state: JournalState) -> io::Result<()> {
+    write_journal_with(data_dir, id, state, &|_| Ok(())).map_err(|error| error.error)
 }
 
 /// Recreates the state after section 4.4 step 3 (or step 5 when `committed`) as if the process had
@@ -321,6 +687,7 @@ pub(super) fn simulate_killed_after_database_moved(data_dir: &Path) {
 pub(super) fn leftovers(data_dir: &Path) -> Vec<&'static str> {
     [
         JOURNAL,
+        JOURNAL_TEMP,
         RESTORE_PREVIOUS,
         RESTORE_STAGING,
         backup::BACKUP_STAGING,
@@ -329,3 +696,6 @@ pub(super) fn leftovers(data_dir: &Path) -> Vec<&'static str> {
     .filter(|name| data_dir.join(name).exists())
     .collect()
 }
+
+#[cfg(test)]
+mod tests;

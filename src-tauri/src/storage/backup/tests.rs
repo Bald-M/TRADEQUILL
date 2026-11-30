@@ -1,6 +1,6 @@
 use super::*;
 
-fn synthetic_data() -> tempfile::TempDir {
+pub(in crate::storage) fn synthetic_data() -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     super::super::initialize_database(root.path()).unwrap();
     let db = configured_connection(&root.path().join(DATABASE)).unwrap();

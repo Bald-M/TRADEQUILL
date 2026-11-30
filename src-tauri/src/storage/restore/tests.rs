@@ -1,0 +1,1034 @@
+use super::*;
+
+#[test]
+fn prepares_then_restores_the_verified_archive_without_reopening_its_source() {
+    let _serial = crate::storage::tests::gate_serial();
+    let source = tempfile::tempdir().unwrap();
+    initialize(source.path().into()).unwrap();
+    let db = configured_connection(&source.path().join(DATABASE)).unwrap();
+    db.execute("INSERT INTO customers(name) VALUES('Archived buyer')", [])
+        .unwrap();
+    drop(db);
+    fs::write(source.path().join(ATTACHMENTS).join("sample.bin"), [0, 255]).unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let archive = output.path().join("source.tqbackup");
+    backup::create_backup(source.path(), &archive).unwrap();
+    let target = tempfile::tempdir().unwrap();
+    initialize(target.path().into()).unwrap();
+    let original = fs::read(target.path().join(DATABASE)).unwrap();
+    let runtime = RestoreRuntime::default();
+    let prepared = runtime.prepare_restore(target.path(), &archive).unwrap();
+    assert_eq!(prepared.backup.counts.customers, 1);
+    assert_eq!(prepared.current.customers, 0);
+    assert_eq!(prepared.target_schema_version, SCHEMA_VERSION);
+    assert_eq!(fs::read(target.path().join(DATABASE)).unwrap(), original);
+    assert!(!target.path().join(backup::SAFETY_BACKUPS).exists());
+    fs::remove_file(archive).unwrap();
+    let result = runtime
+        .confirm_restore(target.path(), &prepared.token)
+        .unwrap();
+    assert!(target
+        .path()
+        .join(backup::SAFETY_BACKUPS)
+        .join(result.safety_backup_file_name)
+        .exists());
+    assert_eq!(
+        crate::storage::business_snapshot(target.path().into())
+            .unwrap()
+            .customers[0]
+            .name,
+        "Archived buyer"
+    );
+    assert_eq!(
+        fs::read(target.path().join(ATTACHMENTS).join("sample.bin")).unwrap(),
+        [0, 255]
+    );
+    assert!(leftovers(target.path()).is_empty());
+    assert!(runtime
+        .confirm_restore(target.path(), &prepared.token)
+        .is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn initialization_through_an_alias_keeps_a_live_preparation() {
+    let _serial = crate::storage::tests::gate_serial();
+    let source = tempfile::tempdir().unwrap();
+    initialize(source.path().into()).unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let archive = output.path().join("source.tqbackup");
+    backup::create_backup(source.path(), &archive).unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let runtime = RestoreRuntime::default();
+    let prepared = runtime.prepare_restore(target.path(), &archive).unwrap();
+    let alias = output.path().join("workspace-alias");
+    std::os::unix::fs::symlink(target.path(), &alias).unwrap();
+    initialize(alias).unwrap();
+    runtime
+        .confirm_restore(target.path(), &prepared.token)
+        .expect("live preparation survives alias initialization");
+}
+
+#[test]
+fn startup_refuses_invalid_journal_identity_without_mutating_data() {
+    let _serial = crate::storage::tests::gate_serial();
+    for (id, previous) in [
+        ("../outside", ".restore-previous/../outside"),
+        ("/outside", ".restore-previous//outside"),
+        ("1\\outside", ".restore-previous/1\\outside"),
+        ("20261130120000123-0", ".restore-previous/another-id"),
+    ] {
+        let target = tempfile::tempdir().unwrap();
+        initialize(target.path().into()).unwrap();
+        let original = fs::read(target.path().join(DATABASE)).unwrap();
+        let journal = serde_json::to_vec(
+            &serde_json::json!({"id":id,"state":"swapping","previous":previous}),
+        )
+        .unwrap();
+        fs::write(target.path().join(JOURNAL), &journal).unwrap();
+        assert!(initialize(target.path().into()).is_err(), "{id}");
+        assert_eq!(
+            fs::read(target.path().join(DATABASE)).unwrap(),
+            original,
+            "{id}"
+        );
+        assert_eq!(
+            fs::read(target.path().join(JOURNAL)).unwrap(),
+            journal,
+            "{id}"
+        );
+    }
+}
+
+fn named_data(name: &str) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    initialize(root.path().into()).unwrap();
+    configured_connection(&root.path().join(DATABASE))
+        .unwrap()
+        .execute("INSERT INTO customers(name) VALUES(?1)", [name])
+        .unwrap();
+    fs::write(root.path().join(ATTACHMENTS).join("owner.txt"), name).unwrap();
+    root
+}
+
+struct RestartState;
+impl Drop for RestartState {
+    fn drop(&mut self) {
+        crate::storage::NEEDS_RESTART.store(false, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn a_commit_sync_failure_preserves_originals_and_never_rolls_back_under_committed_state() {
+    let _serial = crate::storage::tests::gate_serial();
+    let _restart = RestartState;
+    let source = named_data("Archived buyer");
+    let output = tempfile::tempdir().unwrap();
+    let archive = output.path().join("source.tqbackup");
+    backup::create_backup(source.path(), &archive).unwrap();
+    let target = named_data("Original buyer");
+    let original = fs::read(target.path().join(DATABASE)).unwrap();
+    let runtime = RestoreRuntime::default();
+    let prepared = runtime.prepare_restore(target.path(), &archive).unwrap();
+    let error = runtime
+        .confirm_with(target.path(), &prepared.token, &|step| {
+            if step == Step::CommittedJournalInstalled {
+                Err("simulated directory sync failure".into())
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap_err();
+    assert!(
+        error.contains("重启") && error.contains("恢复前-"),
+        "{error}"
+    );
+    assert!(!error.contains("已保留原有数据"), "{error}");
+    assert!(crate::storage::shared_access().is_err());
+    let journal: Journal =
+        serde_json::from_slice(&fs::read(target.path().join(JOURNAL)).unwrap()).unwrap();
+    assert!(journal.state == JournalState::Committed);
+    assert_eq!(
+        fs::read(
+            target
+                .path()
+                .join(RESTORE_PREVIOUS)
+                .join(journal.id)
+                .join(DATABASE)
+        )
+        .unwrap(),
+        original
+    );
+    assert_eq!(
+        fs::read(target.path().join(ATTACHMENTS).join("owner.txt")).unwrap(),
+        b"Archived buyer"
+    );
+    crate::storage::NEEDS_RESTART.store(false, Ordering::Relaxed);
+    initialize(target.path().into()).unwrap();
+    assert_eq!(
+        crate::storage::business_snapshot(target.path().into())
+            .unwrap()
+            .customers[0]
+            .name,
+        "Archived buyer"
+    );
+    assert!(leftovers(target.path()).is_empty());
+}
+
+#[test]
+fn orphan_originals_remain_until_explicit_cleanup_and_active_recovery_is_protected() {
+    let _serial = crate::storage::tests::gate_serial();
+    let target = named_data("Original buyer");
+    let id = unique_id();
+    let previous = target.path().join(RESTORE_PREVIOUS).join(&id);
+    fs::create_dir_all(&previous).unwrap();
+    fs::write(previous.join("sensitive-original"), b"keep until confirmed").unwrap();
+    fs::write(
+        target.path().join(format!("{JOURNAL}.tmp")),
+        b"unfinished journal",
+    )
+    .unwrap();
+    initialize(target.path().into()).unwrap();
+    assert!(has_restore_previous(target.path()));
+    assert_eq!(
+        fs::read(previous.join("sensitive-original")).unwrap(),
+        b"keep until confirmed"
+    );
+    assert!(!target.path().join(format!("{JOURNAL}.tmp")).exists());
+    write_journal(target.path(), &id, JournalState::Swapping).unwrap();
+    assert!(cleanup_restore_previous(target.path()).is_err());
+    assert!(previous.exists());
+    fs::remove_file(target.path().join(JOURNAL)).unwrap();
+    cleanup_restore_previous(target.path()).unwrap();
+    assert!(!has_restore_previous(target.path()));
+    assert_eq!(
+        fs::read(target.path().join(ATTACHMENTS).join("owner.txt")).unwrap(),
+        b"Original buyer"
+    );
+}
+
+fn business_tables(
+    data_dir: &Path,
+) -> std::collections::BTreeMap<String, Vec<Vec<rusqlite::types::Value>>> {
+    let db = configured_connection(&data_dir.join(DATABASE)).unwrap();
+    let tables: Vec<String> = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name != 'knowledge_import_previews' ORDER BY name").unwrap()
+        .query_map([], |row| row.get(0)).unwrap().collect::<Result<_,_>>().unwrap();
+    tables
+        .into_iter()
+        .map(|table| {
+            let mut statement = db
+                .prepare(&format!("SELECT * FROM \"{table}\" ORDER BY rowid"))
+                .unwrap();
+            let width = statement.column_count();
+            let rows = statement
+                .query_map([], |row| {
+                    (0..width)
+                        .map(|column| row.get(column))
+                        .collect::<Result<Vec<rusqlite::types::Value>, _>>()
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            (table, rows)
+        })
+        .collect()
+}
+
+fn attachment_hashes(directory: &Path) -> std::collections::BTreeMap<String, String> {
+    use sha2::{Digest, Sha256};
+    fn visit(root: &Path, current: &Path, result: &mut std::collections::BTreeMap<String, String>) {
+        for entry in fs::read_dir(current).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                visit(root, &path, result);
+            } else {
+                result.insert(
+                    path.strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                    format!("{:x}", Sha256::digest(fs::read(path).unwrap())),
+                );
+            }
+        }
+    }
+    let mut result = std::collections::BTreeMap::new();
+    visit(directory, directory, &mut result);
+    result
+}
+
+#[test]
+fn restores_all_business_tables_pdf_versions_history_and_attachment_hashes() {
+    let _serial = crate::storage::tests::gate_serial();
+    let data = backup::tests::synthetic_data();
+    let db = configured_connection(&data.path().join(DATABASE)).unwrap();
+    let legacy = include_str!("../fixtures/schema_v2.sql");
+    db.execute_batch(&legacy[legacy.find("INSERT INTO customers(").unwrap()..])
+        .unwrap();
+    drop(db);
+    let expected = business_tables(data.path());
+    let expected_files = attachment_hashes(&data.path().join(ATTACHMENTS));
+    let output = tempfile::tempdir().unwrap();
+    let archive = output.path().join("full-schema4.tqbackup");
+    backup::create_backup(data.path(), &archive).unwrap();
+    let original_archive = fs::read(&archive).unwrap();
+    let db = configured_connection(&data.path().join(DATABASE)).unwrap();
+    db.execute_batch("UPDATE customers SET name='Changed'; DELETE FROM knowledge_pages; UPDATE knowledge_versions SET file_bytes=X'00'; DELETE FROM reminder_deliveries; INSERT INTO customers(name) VALUES('Target only');").unwrap();
+    drop(db);
+    fs::remove_file(data.path().join("attachments/nested/sample.bin")).unwrap();
+    fs::write(data.path().join("attachments/target-only.bin"), b"target").unwrap();
+    let runtime = RestoreRuntime::default();
+    let prepared = runtime.prepare_restore(data.path(), &archive).unwrap();
+    assert_eq!(prepared.backup.counts.customers, 2);
+    assert_eq!(prepared.current.customers, 3);
+    configured_connection(&data.path().join(DATABASE))
+        .unwrap()
+        .execute("INSERT INTO customers(name) VALUES('After preview')", [])
+        .unwrap();
+    let before_confirm = business_tables(data.path());
+    let before_files = attachment_hashes(&data.path().join(ATTACHMENTS));
+    let result = runtime
+        .confirm_restore(data.path(), &prepared.token)
+        .unwrap();
+    assert_eq!(business_tables(data.path()), expected);
+    assert_eq!(
+        attachment_hashes(&data.path().join(ATTACHMENTS)),
+        expected_files
+    );
+    assert_eq!(fs::read(&archive).unwrap(), original_archive);
+    assert_eq!(
+        crate::storage::business_snapshot(data.path().into())
+            .unwrap()
+            .customers
+            .len(),
+        2
+    );
+    let commerce = crate::storage::commerce::commerce_snapshot(data.path().into()).unwrap();
+    assert_eq!(
+        commerce.orders[0].data.profit.profit.as_deref(),
+        Some("2.50")
+    );
+    assert!(
+        crate::storage::commerce::order_history(data.path().into(), commerce.orders[0].id)
+            .unwrap()
+            .len()
+            >= 2
+    );
+    let safety = data
+        .path()
+        .join(backup::SAFETY_BACKUPS)
+        .join(result.safety_backup_file_name);
+    let extracted = data.path().join(RESTORE_STAGING).join(unique_id());
+    backup::verify_and_extract(data.path(), &safety, &extracted).unwrap();
+    assert_eq!(business_tables(&extracted), before_confirm);
+    assert_eq!(
+        attachment_hashes(&extracted.join(ATTACHMENTS)),
+        before_files
+    );
+    drop(StagingDir(extracted));
+    assert!(leftovers(data.path()).is_empty());
+}
+
+#[test]
+fn refuses_ephemeral_sources_before_startup_cleanup_can_remove_them() {
+    let _serial = crate::storage::tests::gate_serial();
+    let source = named_data("Archived buyer");
+    let output = tempfile::tempdir().unwrap();
+    let archive = output.path().join("source.tqbackup");
+    backup::create_backup(source.path(), &archive).unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let selected = target
+        .path()
+        .join(RESTORE_STAGING)
+        .join(unique_id())
+        .join("source.tqbackup");
+    fs::create_dir_all(selected.parent().unwrap()).unwrap();
+    let bytes = fs::read(archive).unwrap();
+    fs::write(&selected, &bytes).unwrap();
+    assert!(RestoreRuntime::default()
+        .prepare_restore(target.path(), &selected)
+        .is_err());
+    assert_eq!(fs::read(selected).unwrap(), bytes);
+    assert!(!target.path().join(DATABASE).exists());
+}
+
+#[test]
+fn repeats_restore_and_can_restore_the_oldest_safety_archive_during_rotation() {
+    let _serial = crate::storage::tests::gate_serial();
+    let source = named_data("Archived buyer");
+    let output = tempfile::tempdir().unwrap();
+    let archive = output.path().join("source.tqbackup");
+    backup::create_backup(source.path(), &archive).unwrap();
+    let target = named_data("Original buyer");
+    let expected = business_tables(source.path());
+    let runtime = RestoreRuntime::default();
+    let mut names = Vec::new();
+    for _ in 0..4 {
+        let prepared = runtime.prepare_restore(target.path(), &archive).unwrap();
+        names.push(
+            runtime
+                .confirm_restore(target.path(), &prepared.token)
+                .unwrap()
+                .safety_backup_file_name,
+        );
+        assert_eq!(business_tables(target.path()), expected);
+    }
+    let safety_dir = target.path().join(backup::SAFETY_BACKUPS);
+    assert_eq!(
+        names
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        4
+    );
+    assert_eq!(fs::read_dir(&safety_dir).unwrap().count(), 3);
+    assert!(!safety_dir.join(&names[0]).exists());
+    let oldest = safety_dir.join(&names[1]);
+    let prepared = runtime.prepare_restore(target.path(), &oldest).unwrap();
+    let last = runtime
+        .confirm_restore(target.path(), &prepared.token)
+        .unwrap();
+    // Managed safety archives still follow the specified newest-three policy. Preparation owns
+    // the verified bytes even when the source archive rotates out during the safety snapshot.
+    assert!(!oldest.exists());
+    assert_eq!(business_tables(target.path()), expected);
+    assert_eq!(fs::read_dir(&safety_dir).unwrap().count(), 3);
+    for name in [&names[2], &names[3], &last.safety_backup_file_name] {
+        backup::verify_backup(target.path(), &safety_dir.join(name)).unwrap();
+    }
+}
+
+#[test]
+fn cancellation_expiry_and_wrong_workspace_never_mutate_current_data() {
+    let _serial = crate::storage::tests::gate_serial();
+    let source = named_data("Archived buyer");
+    let output = tempfile::tempdir().unwrap();
+    let archive = output.path().join("source.tqbackup");
+    backup::create_backup(source.path(), &archive).unwrap();
+    let target = named_data("Original buyer");
+    let other = named_data("Another workspace");
+    let original = fs::read(target.path().join(DATABASE)).unwrap();
+    let runtime = RestoreRuntime::default();
+    let first = runtime.prepare_restore(target.path(), &archive).unwrap();
+    let second = runtime.prepare_restore(target.path(), &archive).unwrap();
+    assert_eq!(
+        fs::read_dir(target.path().join(RESTORE_STAGING))
+            .unwrap()
+            .count(),
+        2
+    );
+    assert!(runtime.cancel_restore("../../tradequill.sqlite3").is_err());
+    runtime.cancel_restore(&first.token).unwrap();
+    assert!(runtime
+        .confirm_restore(target.path(), &first.token)
+        .is_err());
+    assert_eq!(
+        fs::read_dir(target.path().join(RESTORE_STAGING))
+            .unwrap()
+            .count(),
+        1
+    );
+    assert!(runtime
+        .confirm_restore(other.path(), &second.token)
+        .is_err());
+    let expired = runtime
+        .prepare_at(
+            target.path(),
+            &archive,
+            Instant::now() - Duration::from_secs(901),
+        )
+        .unwrap();
+    assert!(runtime
+        .confirm_restore(target.path(), &expired.token)
+        .is_err());
+    assert_eq!(
+        fs::read_dir(target.path().join(RESTORE_STAGING))
+            .unwrap()
+            .count(),
+        1
+    );
+    assert_eq!(fs::read(target.path().join(DATABASE)).unwrap(), original);
+    assert!(!target.path().join(backup::SAFETY_BACKUPS).exists());
+    runtime.cancel_restore(&second.token).unwrap();
+    assert!(!target.path().join(RESTORE_STAGING).exists());
+    assert!(runtime.cancel_restore(&second.token).is_err());
+    let pending = runtime.prepare_restore(target.path(), &archive).unwrap();
+    drop(runtime);
+    assert!(!target.path().join(RESTORE_STAGING).exists());
+    assert!(RestoreRuntime::default()
+        .confirm_restore(target.path(), &pending.token)
+        .is_err());
+}
+
+#[test]
+fn concurrent_confirmation_and_cancellation_consume_a_token_only_once() {
+    let _serial = crate::storage::tests::gate_serial();
+    let source = named_data("Archived buyer");
+    let output = tempfile::tempdir().unwrap();
+    let archive = output.path().join("source.tqbackup");
+    backup::create_backup(source.path(), &archive).unwrap();
+    for cancel in [false, true] {
+        let target = named_data("Original buyer");
+        let runtime = RestoreRuntime::default();
+        let prepared = runtime.prepare_restore(target.path(), &archive).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let (confirmed, other_succeeded) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                barrier.wait();
+                runtime.confirm_restore(target.path(), &prepared.token)
+            });
+            let second = scope.spawn(|| {
+                barrier.wait();
+                if cancel {
+                    runtime.cancel_restore(&prepared.token).is_ok()
+                } else {
+                    runtime
+                        .confirm_restore(target.path(), &prepared.token)
+                        .is_ok()
+                }
+            });
+            (first.join().unwrap().is_ok(), second.join().unwrap())
+        });
+        assert_ne!(confirmed, other_succeeded);
+        let backups = fs::read_dir(target.path().join(backup::SAFETY_BACKUPS))
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        assert_eq!(backups, usize::from(confirmed || !cancel));
+        assert!(!target.path().join(RESTORE_STAGING).exists());
+        let expected = if confirmed || !cancel {
+            b"Archived buyer".as_slice()
+        } else {
+            b"Original buyer".as_slice()
+        };
+        assert_eq!(
+            fs::read(target.path().join("attachments/owner.txt")).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn pruning_expired_preparations_cannot_delete_an_active_confirmation() {
+    let _serial = crate::storage::tests::gate_serial();
+    let source = named_data("Archived buyer");
+    let output = tempfile::tempdir().unwrap();
+    let archive = output.path().join("source.tqbackup");
+    backup::create_backup(source.path(), &archive).unwrap();
+    let target = named_data("Original buyer");
+    let runtime = RestoreRuntime::default();
+    let active = runtime.prepare_restore(target.path(), &archive).unwrap();
+    let expired = runtime
+        .prepare_at(
+            target.path(),
+            &archive,
+            Instant::now() - Duration::from_secs(901),
+        )
+        .unwrap();
+    let (arrived_tx, arrived_rx) = std::sync::mpsc::channel();
+    let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let runtime = &runtime;
+        let target = &target;
+        let active = &active;
+        let confirming = scope.spawn(move || {
+            runtime.confirm_with(target.path(), &active.token, &|step| {
+                if step == Step::MovedAside {
+                    arrived_tx.send(()).unwrap();
+                    resume_rx.recv().unwrap();
+                }
+                Ok(())
+            })
+        });
+        arrived_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(crate::storage::shared_access().is_err());
+        assert!(runtime.cancel_restore(&expired.token).is_err());
+        assert!(runtime.cancel_restore(&active.token).is_err());
+        resume_tx.send(()).unwrap();
+        confirming.join().unwrap().unwrap();
+    });
+    assert_eq!(
+        fs::read(target.path().join("attachments/owner.txt")).unwrap(),
+        b"Archived buyer"
+    );
+    assert!(leftovers(target.path()).is_empty());
+}
+
+#[test]
+fn safety_backup_failure_and_every_swap_failure_preserve_original_bytes() {
+    let _serial = crate::storage::tests::gate_serial();
+    let source = named_data("Archived buyer");
+    let output = tempfile::tempdir().unwrap();
+    let archive = output.path().join("source.tqbackup");
+    backup::create_backup(source.path(), &archive).unwrap();
+    let target = named_data("Original buyer");
+    let original = fs::read(target.path().join(DATABASE)).unwrap();
+    fs::write(
+        target.path().join(backup::SAFETY_BACKUPS),
+        b"blocked directory",
+    )
+    .unwrap();
+    let runtime = RestoreRuntime::default();
+    let prepared = runtime.prepare_restore(target.path(), &archive).unwrap();
+    assert!(runtime
+        .confirm_restore(target.path(), &prepared.token)
+        .unwrap_err()
+        .contains("安全备份"));
+    assert_eq!(fs::read(target.path().join(DATABASE)).unwrap(), original);
+    assert!(leftovers(target.path()).is_empty());
+    for failure in [
+        Step::SwappingJournalInstalled,
+        Step::DatabaseMovedAside,
+        Step::MovedAside,
+        Step::DatabaseMovedIn,
+        Step::MovedIn,
+        Step::Opened,
+    ] {
+        let target = named_data("Original buyer");
+        let original = fs::read(target.path().join(DATABASE)).unwrap();
+        let prepared = runtime.prepare_restore(target.path(), &archive).unwrap();
+        let error = runtime
+            .confirm_with(target.path(), &prepared.token, &|step| {
+                if step == failure {
+                    Err("simulated swap failure".into())
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap_err();
+        assert!(
+            error.contains("已保留原有数据") && error.contains("恢复前-"),
+            "{failure:?}: {error}"
+        );
+        assert_eq!(
+            fs::read(target.path().join(DATABASE)).unwrap(),
+            original,
+            "{failure:?}"
+        );
+        assert_eq!(
+            fs::read(target.path().join("attachments/owner.txt")).unwrap(),
+            b"Original buyer"
+        );
+        assert_eq!(
+            fs::read_dir(target.path().join(backup::SAFETY_BACKUPS))
+                .unwrap()
+                .count(),
+            1
+        );
+        assert!(leftovers(target.path()).is_empty(), "{failure:?}");
+        assert!(runtime
+            .confirm_restore(target.path(), &prepared.token)
+            .is_err());
+        crate::storage::business_snapshot(target.path().into()).unwrap();
+    }
+}
+
+fn database_archive(
+    path: &Path,
+    bytes: &[u8],
+    version: i64,
+    mutate: impl FnOnce(&mut serde_json::Value),
+) {
+    use sha2::{Digest, Sha256};
+    let mut manifest = serde_json::json!({
+        "format":"tradequill-backup", "formatVersion":1, "product":"TradeQuill", "appVersion":"0.1.0",
+        "schemaVersion":version, "createdAt":"2026-11-29T08:00:00.000Z", "sourcePlatform":"windows",
+        "counts":{"customers":1,"orders":0,"knowledgeDocuments":0},
+        "files":[{"path":"data/tradequill.sqlite3","size":bytes.len(),"sha256":format!("{:x}",Sha256::digest(bytes))}]
+    });
+    mutate(&mut manifest);
+    write_zip(
+        path,
+        &[
+            (
+                "manifest.json".into(),
+                serde_json::to_vec(&manifest).unwrap(),
+            ),
+            (format!("data/{DATABASE}"), bytes.to_vec()),
+        ],
+    );
+}
+
+fn write_zip(path: &Path, entries: &[(String, Vec<u8>)]) {
+    let mut archive = zip::ZipWriter::new(File::create(path).unwrap());
+    for (name, bytes) in entries {
+        archive
+            .start_file(
+                name,
+                zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated),
+            )
+            .unwrap();
+        archive.write_all(bytes).unwrap();
+    }
+    archive.finish().unwrap();
+}
+
+#[test]
+fn schema_two_and_three_archives_migrate_only_the_verified_copy() {
+    let _serial = crate::storage::tests::gate_serial();
+    for version in [2, 3] {
+        let source = tempfile::tempdir().unwrap();
+        let mut db = configured_connection(&source.path().join(DATABASE)).unwrap();
+        db.execute_batch(include_str!("../fixtures/schema2.sql"))
+            .unwrap();
+        db.execute("INSERT INTO customers(name) VALUES('Legacy buyer')", [])
+            .unwrap();
+        if version == 3 {
+            let transaction = db.transaction().unwrap();
+            crate::catalog::migrate(&transaction).unwrap();
+            transaction.pragma_update(None, "user_version", 3).unwrap();
+            transaction.commit().unwrap();
+        }
+        drop(db);
+        let original_db = fs::read(source.path().join(DATABASE)).unwrap();
+        let archive = source.path().join("legacy.tqbackup");
+        database_archive(&archive, &original_db, version, |_| {});
+        let original_archive = fs::read(&archive).unwrap();
+        let target = named_data("Original buyer");
+        let runtime = RestoreRuntime::default();
+        let prepared = runtime.prepare_restore(target.path(), &archive).unwrap();
+        assert_eq!(prepared.backup.schema_version, version);
+        assert_eq!(prepared.backup.source_platform, "windows");
+        assert_eq!(prepared.target_schema_version, SCHEMA_VERSION);
+        runtime
+            .confirm_restore(target.path(), &prepared.token)
+            .unwrap();
+        assert_eq!(
+            initialize(target.path().into()).unwrap().schema_version,
+            SCHEMA_VERSION
+        );
+        assert_eq!(
+            crate::storage::business_snapshot(target.path().into())
+                .unwrap()
+                .customers[0]
+                .name,
+            "Legacy buyer"
+        );
+        assert_eq!(fs::read(&archive).unwrap(), original_archive);
+        assert_eq!(fs::read(source.path().join(DATABASE)).unwrap(), original_db);
+        assert!(leftovers(target.path()).is_empty());
+    }
+}
+
+#[test]
+fn rejected_archives_leave_no_token_staging_safety_backup_or_current_mutation() {
+    let _serial = crate::storage::tests::gate_serial();
+    let target = named_data("Original buyer");
+    let original = fs::read(target.path().join(DATABASE)).unwrap();
+    let runtime = RestoreRuntime::default();
+    for case in [
+        "schema",
+        "zero",
+        "product",
+        "metadata",
+        "corrupt",
+        "checksum",
+        "format",
+        "migration",
+        "extra",
+        "missing",
+        "traversal",
+        "truncated",
+    ] {
+        let source = named_data("Archived buyer");
+        let db = configured_connection(&source.path().join(DATABASE)).unwrap();
+        let version = match case {
+            "schema" => SCHEMA_VERSION + 1,
+            "zero" => 0,
+            "migration" => 2,
+            _ => SCHEMA_VERSION,
+        };
+        db.pragma_update(None, "user_version", version).unwrap();
+        if case == "product" {
+            db.execute(
+                "UPDATE app_metadata SET value='Other' WHERE key='product'",
+                [],
+            )
+            .unwrap();
+        }
+        if case == "metadata" {
+            db.execute("DROP TABLE app_metadata", []).unwrap();
+        }
+        drop(db);
+        let mut bytes = fs::read(source.path().join(DATABASE)).unwrap();
+        if case == "corrupt" {
+            bytes[..16].copy_from_slice(b"Not a SQLite DB!");
+        }
+        let archive = source.path().join("invalid.tqbackup");
+        database_archive(&archive, &bytes, version, |manifest| {
+            if case == "checksum" {
+                manifest["files"][0]["sha256"] = "0".repeat(64).into();
+            }
+            if case == "format" {
+                manifest["formatVersion"] = 2.into();
+            }
+        });
+        if matches!(case, "extra" | "missing" | "traversal") {
+            use std::io::Read;
+            let mut zip = zip::ZipArchive::new(File::open(&archive).unwrap()).unwrap();
+            let mut entries = Vec::new();
+            for index in 0..zip.len() {
+                let mut entry = zip.by_index(index).unwrap();
+                let mut content = Vec::new();
+                entry.read_to_end(&mut content).unwrap();
+                entries.push((entry.name().unwrap().into_owned(), content));
+            }
+            drop(zip);
+            match case {
+                "extra" => entries.push(("attachments/unlisted.txt".into(), b"extra".to_vec())),
+                "missing" => {
+                    entries.pop();
+                }
+                "traversal" => entries[1].0 = "../escape.sqlite3".into(),
+                _ => unreachable!(),
+            }
+            write_zip(&archive, &entries);
+        }
+        if case == "truncated" {
+            let bytes = fs::read(&archive).unwrap();
+            fs::write(&archive, &bytes[..bytes.len() / 2]).unwrap();
+        }
+        let original_archive = fs::read(&archive).unwrap();
+        assert!(
+            runtime.prepare_restore(target.path(), &archive).is_err(),
+            "{case}"
+        );
+        assert_eq!(
+            fs::read(target.path().join(DATABASE)).unwrap(),
+            original,
+            "{case}"
+        );
+        assert_eq!(
+            fs::read(target.path().join("attachments/owner.txt")).unwrap(),
+            b"Original buyer"
+        );
+        assert_eq!(fs::read(&archive).unwrap(), original_archive, "{case}");
+        assert!(
+            !target.path().join(backup::SAFETY_BACKUPS).exists(),
+            "{case}"
+        );
+        assert!(leftovers(target.path()).is_empty(), "{case}");
+        assert!(runtime.pending.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn startup_recovers_every_partial_rename_and_preserves_true_orphan_originals() {
+    let _serial = crate::storage::tests::gate_serial();
+    let source = named_data("Archived buyer");
+    for phase in 0..=5 {
+        let target = named_data("Original buyer");
+        let original = fs::read(target.path().join(DATABASE)).unwrap();
+        let id = unique_id();
+        let previous = target.path().join(RESTORE_PREVIOUS).join(&id);
+        let staged = target.path().join(RESTORE_STAGING).join(&id);
+        fs::create_dir_all(&previous).unwrap();
+        fs::create_dir_all(staged.join(ATTACHMENTS)).unwrap();
+        fs::copy(source.path().join(DATABASE), staged.join(DATABASE)).unwrap();
+        fs::copy(
+            source.path().join("attachments/owner.txt"),
+            staged.join("attachments/owner.txt"),
+        )
+        .unwrap();
+        write_journal(target.path(), &id, JournalState::Swapping).unwrap();
+        if phase >= 1 {
+            fs::rename(target.path().join(DATABASE), previous.join(DATABASE)).unwrap();
+        }
+        if phase >= 2 {
+            fs::rename(target.path().join(ATTACHMENTS), previous.join(ATTACHMENTS)).unwrap();
+        }
+        if phase >= 3 {
+            fs::rename(staged.join(DATABASE), target.path().join(DATABASE)).unwrap();
+        }
+        if phase >= 4 {
+            fs::rename(staged.join(ATTACHMENTS), target.path().join(ATTACHMENTS)).unwrap();
+        }
+        if phase == 5 {
+            write_journal(target.path(), &id, JournalState::Committed).unwrap();
+        }
+        fs::write(
+            target.path().join(format!("{JOURNAL}.tmp")),
+            b"unfinished write",
+        )
+        .unwrap();
+        let status = initialize(target.path().into()).unwrap();
+        if phase < 5 {
+            assert!(status.interrupted_restore);
+            assert_eq!(
+                fs::read(target.path().join(DATABASE)).unwrap(),
+                original,
+                "phase {phase}"
+            );
+        }
+        let expected = if phase == 5 {
+            b"Archived buyer".as_slice()
+        } else {
+            b"Original buyer".as_slice()
+        };
+        assert_eq!(
+            fs::read(target.path().join("attachments/owner.txt")).unwrap(),
+            expected,
+            "phase {phase}"
+        );
+        assert!(leftovers(target.path()).is_empty(), "phase {phase}");
+        assert!(!target.path().join(format!("{JOURNAL}.tmp")).exists());
+    }
+    let target = tempfile::tempdir().unwrap();
+    initialize_database(target.path()).unwrap();
+    for path in [RESTORE_STAGING, backup::BACKUP_STAGING] {
+        fs::create_dir_all(target.path().join(path).join(unique_id())).unwrap();
+    }
+    let original = target
+        .path()
+        .join(RESTORE_PREVIOUS)
+        .join(unique_id())
+        .join("keep.bin");
+    fs::create_dir_all(original.parent().unwrap()).unwrap();
+    fs::write(&original, b"orphan originals").unwrap();
+    initialize(target.path().into()).unwrap();
+    assert!(!target.path().join(RESTORE_STAGING).exists());
+    assert!(!target.path().join(backup::BACKUP_STAGING).exists());
+    assert_eq!(fs::read(original).unwrap(), b"orphan originals");
+    assert!(has_restore_previous(target.path()));
+    for bytes in [b"{truncated".as_slice(), b"not json".as_slice()] {
+        fs::write(target.path().join(JOURNAL), bytes).unwrap();
+        let original = fs::read(target.path().join(DATABASE)).unwrap();
+        assert!(initialize(target.path().into()).is_err());
+        assert_eq!(fs::read(target.path().join(DATABASE)).unwrap(), original);
+        assert_eq!(fs::read(target.path().join(JOURNAL)).unwrap(), bytes);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_real_rollback_permission_failure_keeps_originals_for_the_next_startup() {
+    use std::os::unix::fs::PermissionsExt;
+    let _serial = crate::storage::tests::gate_serial();
+    let _restart = RestartState;
+    let source = named_data("Archived buyer");
+    let output = tempfile::tempdir().unwrap();
+    let archive = output.path().join("source.tqbackup");
+    backup::create_backup(source.path(), &archive).unwrap();
+    let target = named_data("Original buyer");
+    let original = fs::read(target.path().join(DATABASE)).unwrap();
+    struct PermissionsGuard(PathBuf, fs::Permissions);
+    impl Drop for PermissionsGuard {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, self.1.clone());
+        }
+    }
+    let permissions = fs::metadata(target.path()).unwrap().permissions();
+    let _permissions = PermissionsGuard(target.path().into(), permissions.clone());
+    let runtime = RestoreRuntime::default();
+    let prepared = runtime.prepare_restore(target.path(), &archive).unwrap();
+    let error = runtime
+        .confirm_with(target.path(), &prepared.token, &|step| {
+            if step == Step::MovedIn {
+                fs::set_permissions(target.path(), fs::Permissions::from_mode(0o555)).unwrap();
+                Err("simulated swap failure before actual rollback I/O".into())
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap_err();
+    assert!(
+        error.contains("回滚未完成") && error.contains("恢复前-"),
+        "{error}"
+    );
+    assert!(crate::storage::shared_access().is_err());
+    let journal: Journal =
+        serde_json::from_slice(&fs::read(target.path().join(JOURNAL)).unwrap()).unwrap();
+    assert!(journal.state == JournalState::Swapping);
+    assert_eq!(
+        fs::read(
+            target
+                .path()
+                .join(RESTORE_PREVIOUS)
+                .join(&journal.id)
+                .join(DATABASE)
+        )
+        .unwrap(),
+        original
+    );
+    fs::set_permissions(target.path(), permissions).unwrap();
+    crate::storage::NEEDS_RESTART.store(false, Ordering::Relaxed);
+    assert!(
+        initialize(target.path().into())
+            .unwrap()
+            .interrupted_restore
+    );
+    assert_eq!(fs::read(target.path().join(DATABASE)).unwrap(), original);
+    assert_eq!(
+        fs::read(target.path().join("attachments/owner.txt")).unwrap(),
+        b"Original buyer"
+    );
+    assert!(leftovers(target.path()).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn recovery_and_explicit_cleanup_never_follow_a_previous_directory_link() {
+    let _serial = crate::storage::tests::gate_serial();
+    let target = named_data("Original buyer");
+    let original = fs::read(target.path().join(DATABASE)).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("keep.bin"), b"outside must remain").unwrap();
+    std::os::unix::fs::symlink(outside.path(), target.path().join(RESTORE_PREVIOUS)).unwrap();
+    assert!(has_restore_previous(target.path()));
+    assert!(cleanup_restore_previous(target.path()).is_err());
+    write_journal(target.path(), &unique_id(), JournalState::Swapping).unwrap();
+    assert!(initialize(target.path().into()).is_err());
+    assert_eq!(fs::read(target.path().join(DATABASE)).unwrap(), original);
+    assert_eq!(
+        fs::read(outside.path().join("keep.bin")).unwrap(),
+        b"outside must remain"
+    );
+    assert!(target.path().join(JOURNAL).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_explicit_cleanup_keeps_the_retained_originals_visible() {
+    use std::os::unix::fs::PermissionsExt;
+    let _serial = crate::storage::tests::gate_serial();
+    let target = named_data("Original buyer");
+    let previous = target.path().join(RESTORE_PREVIOUS).join(unique_id());
+    fs::create_dir_all(&previous).unwrap();
+    fs::write(previous.join("keep.bin"), b"retained originals").unwrap();
+    let permissions = fs::metadata(&previous).unwrap().permissions();
+    fs::set_permissions(&previous, fs::Permissions::from_mode(0o555)).unwrap();
+    let result = cleanup_restore_previous(target.path());
+    fs::set_permissions(&previous, permissions).unwrap();
+    assert!(result.is_err());
+    assert!(has_restore_previous(target.path()));
+    assert_eq!(
+        fs::read(previous.join("keep.bin")).unwrap(),
+        b"retained originals"
+    );
+    cleanup_restore_previous(target.path()).unwrap();
+    assert!(!has_restore_previous(target.path()));
+}
+
+#[test]
+fn preparation_lifetime_starts_after_archive_verification_finishes() {
+    let _serial = crate::storage::tests::gate_serial();
+    let source = named_data("Archived buyer");
+    let output = tempfile::tempdir().unwrap();
+    let archive = output.path().join("source.tqbackup");
+    backup::create_backup(source.path(), &archive).unwrap();
+    let target = named_data("Original buyer");
+    let runtime = RestoreRuntime::default();
+    let clock_calls = std::sync::atomic::AtomicUsize::new(0);
+    let prepared = runtime
+        .prepare_with_clock(target.path(), &archive, &|| {
+            if clock_calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                Instant::now() - Duration::from_secs(901)
+            } else {
+                Instant::now()
+            }
+        })
+        .unwrap();
+    runtime
+        .confirm_restore(target.path(), &prepared.token)
+        .expect("verification time does not consume the token's fifteen minutes");
+}

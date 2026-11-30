@@ -16,7 +16,7 @@ use unicode_normalization::UnicodeNormalization;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 pub(super) const BACKUP_STAGING: &str = ".backup-staging";
 pub(super) const SAFETY_BACKUPS: &str = "safety-backups";
