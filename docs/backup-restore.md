@@ -38,7 +38,7 @@
 快照步骤：
 
 1. 取独占锁，打开一条连接，确认没有遗留的热日志（打开并读取一次，让 SQLite 自行回滚；之后同目录不应存在 `tradequill.sqlite3-journal`）。
-2. 执行 `VACUUM INTO '<数据目录>/.backup-staging/<id>/tradequill.sqlite3'`，得到一致、紧凑、不含空闲页的副本。
+2. 执行 `VACUUM INTO '<数据目录>/.backup-staging/<id>/data/tradequill.sqlite3'`，得到一致、紧凑、不含空闲页的副本。
 3. 在副本上执行 `DELETE FROM knowledge_import_previews` 和 `VACUUM`，再执行 `PRAGMA integrity_check` 与 `PRAGMA foreign_key_check`，任何一项不是干净结果就中止并报错。
 4. 读取副本的 `user_version` 和 `app_metadata.product`，连同记录计数写入清单。
 5. 释放独占锁。打包和写出目标文件在锁外进行，只读取暂存副本和 `attachments/` 的拷贝。
@@ -124,6 +124,8 @@ attachments/<相对路径>
 第 2–4 步任一步失败：把 `.restore-previous/<id>/` 中的内容移回原位，删除日志，向用户报告“恢复失败，已保留原有数据”，并给出安全备份文件名。
 
 第 5 步的 `committed` 日志已经安装、但目录同步失败时，保留日志和原数据副本，阻止继续访问业务数据，并提示重启应用后依据日志处理。此时不宣称恢复成功或已回滚，也不在磁盘仍为 `committed` 状态时开始回滚，避免重启清理误删回滚所需的原数据。
+
+回滚或恢复控制日志的清理失败时，同样保留尚存副本并阻止后续业务访问，提示重启处理；权限或读取错误不能当作文件不存在。日志删除并完成相应目录同步后，旧副本和暂存目录再做清理；未能删除的旧副本按第 4.5 节保留并在设置页提示。
 
 恢复成功后释放锁，前端重新加载全部业务状态（重新调用 `workspace_status` 与各工作区快照），不需要重启应用。当天提醒去重记录随备份恢复，提醒按恢复后的数据重新计算。
 

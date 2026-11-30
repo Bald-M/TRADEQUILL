@@ -254,12 +254,12 @@ pub fn shared_access() -> Result<RwLockReadGuard<'static, ()>, String> {
 
 fn check_restart_required() -> Result<(), String> {
     if NEEDS_RESTART.load(Ordering::Relaxed) {
-        return Err("上次替换本机数据未能回滚，请重启应用以恢复原有数据。".into());
+        return Err("上次数据替换未完成，请重启应用后继续。".into());
     }
     Ok(())
 }
 
-/// After a failed rollback only a restart may touch the data again (startup recovery runs first).
+/// An unfinished replacement must recover on restart before another data operation may run.
 fn block_until_restart() {
     NEEDS_RESTART.store(true, Ordering::Relaxed);
 }
