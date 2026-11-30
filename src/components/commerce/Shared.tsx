@@ -10,8 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { Button } from "@/components/ui/button";
-import { fieldClass } from "@/components/business/BusinessForms";
-export { fieldClass };
+import { Input, Textarea } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select";
 import { DateTimeField } from "@/components/ui/date-time-field";
 
@@ -86,9 +85,8 @@ export function TextField({
     <Field label={label} hint={hint}>
       {(id) =>
         multiline ? (
-          <textarea
+          <Textarea
             id={id}
-            className={fieldClass}
             rows={3}
             value={value}
             onChange={(e) => onChange(e.target.value)}
@@ -96,9 +94,8 @@ export function TextField({
             disabled={disabled}
           />
         ) : (
-          <input
+          <Input
             id={id}
-            className={fieldClass}
             type={type}
             value={value}
             onChange={(e) => onChange(e.target.value)}

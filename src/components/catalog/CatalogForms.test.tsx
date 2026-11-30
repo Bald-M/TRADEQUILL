@@ -108,6 +108,50 @@ describe("ProductForm", () => {
     expect(onSaved).toHaveBeenCalledOnce();
   });
 
+  it("marks only missing parameter fields and describes how to correct them", async () => {
+    const user = userEvent.setup();
+    productSave.mockResolvedValue();
+    render(
+      <ProductForm
+        onSaved={vi.fn().mockResolvedValue(undefined)}
+        onCancel={vi.fn()}
+      />,
+    );
+    await fillProduct(user);
+    await user.click(screen.getByRole("button", { name: "添加参数" }));
+    await user.type(screen.getByLabelText("参数 1 名称"), " ");
+    await user.type(screen.getByLabelText("参数 1 值"), "不锈钢");
+    await user.click(screen.getByRole("button", { name: "添加参数" }));
+    await user.type(screen.getByLabelText("参数 2 名称"), "颜色");
+    await user.click(screen.getByRole("button", { name: "创建产品" }));
+
+    expect(productSave).not.toHaveBeenCalled();
+    const missingName = screen.getByLabelText("参数 1 名称");
+    const missingValue = screen.getByLabelText("参数 2 值");
+    for (const input of [missingName, missingValue]) {
+      expect(input).toBeInvalid();
+      expect(input).toHaveAccessibleDescription(
+        "每项参数都需填写名称和值，空行可移除。",
+      );
+    }
+    expect(screen.getByLabelText("参数 1 值")).toBeValid();
+    expect(screen.getByLabelText("参数 1 值")).toHaveValue("不锈钢");
+    expect(screen.getByLabelText("参数 2 名称")).toBeValid();
+
+    await user.clear(missingName);
+    await user.type(missingName, "材质");
+    await user.type(missingValue, "银色");
+    await user.click(screen.getByRole("button", { name: "创建产品" }));
+    expect(productSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        parameters: [
+          { name: "材质", value: "不锈钢" },
+          { name: "颜色", value: "银色" },
+        ],
+      }),
+    );
+  });
+
   it("keeps a failed SKU save editable for correction and retry", async () => {
     const user = userEvent.setup();
     productSave
