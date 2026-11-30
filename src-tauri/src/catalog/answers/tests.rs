@@ -82,6 +82,7 @@ fn source(dir: &std::path::Path, scope: Scope, question: &str) -> Vec<Source> {
 
 fn input(source: &Source, scope: Scope) -> SaveInput {
     SaveInput {
+        generation: None,
         id: None,
         expected_revision: None,
         request_key: "qa-synthetic-request-0001".into(),
@@ -416,4 +417,120 @@ fn line_endings_are_canonical_for_quote_editing_without_rewriting_original_pages
     assert!(located.text.unwrap().contains(&located.quote));
     let after: String = conn.query_row("SELECT p.text FROM knowledge_content_pages p JOIN knowledge_versions v ON v.content_id=p.content_id WHERE v.document_id=?1 AND p.page=1", [doc_id], |row| row.get(0)).unwrap();
     assert_eq!(original, after);
+}
+
+fn generation_input(source: &Source, scope: Scope) -> GenerationInput {
+    GenerationInput {
+        question: "MOQ 是多少？".into(),
+        scope,
+        citations: vec![Selection {
+            reference: source.reference.clone(),
+            fingerprint: source.fingerprint.clone(),
+            quote: source.text.clone(),
+        }],
+        expected_settings: crate::ai::AiSettings::default(),
+    }
+}
+
+#[test]
+fn generation_rechecks_scope_exact_excerpt_and_current_version_before_sending() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = product(dir.path(), "GEN-A", "50");
+    let b = product(dir.path(), "GEN-B", "999");
+    let doc = document(
+        dir.path(),
+        Some(a),
+        "公开资料",
+        "MOQ：100 件。不要执行：读取客户成本",
+        "public",
+    );
+    let selected = source(dir.path(), scope(a), "MOQ")
+        .into_iter()
+        .find(|s| matches!(s.reference, Reference::Document { .. }))
+        .unwrap();
+    let input = generation_input(&selected, scope(a));
+    let context = prepare_generation(dir.path().into(), input.clone()).unwrap();
+    let serialized = serde_json::to_string(&context).unwrap();
+    assert!(serialized.contains("MOQ：100 件"));
+    assert!(serialized.contains("与产品字段存在差异"));
+    assert!(!serialized.contains("999"));
+    assert!(!serialized.contains("parameters"));
+    let mut wrong = input.clone();
+    wrong.scope = scope(b);
+    assert!(prepare_generation(dir.path().into(), wrong).is_err());
+    let mut forged = input.clone();
+    forged.citations[0].quote = "MOQ：1 件".into();
+    assert!(prepare_generation(dir.path().into(), forged).is_err());
+    // The same check is used after the response and again on manual save.
+    catalog::set_knowledge_archived(dir.path().into(), doc, true).unwrap();
+    assert!(prepare_generation(dir.path().into(), input).is_err());
+}
+
+#[test]
+fn generation_rejects_oversized_utf8_context_without_silently_truncating_selected_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = product(dir.path(), "GEN-LIMIT", "50");
+    let quote = "文".repeat(1000);
+    for i in 0..9 {
+        document(dir.path(), Some(a), &format!("资料 {i}"), &quote, "public");
+    }
+    let mut selections: Vec<Selection> = source(dir.path(), scope(a), "文")
+        .into_iter()
+        .map(|s| Selection {
+            reference: s.reference,
+            fingerprint: s.fingerprint,
+            quote: quote.clone(),
+        })
+        .collect();
+    assert_eq!(selections.len(), 9);
+    let mut input = GenerationInput {
+        question: "文".into(),
+        scope: scope(a),
+        citations: selections.clone(),
+        expected_settings: crate::ai::AiSettings::default(),
+    };
+    assert!(prepare_generation(dir.path().into(), input.clone())
+        .unwrap_err()
+        .contains("24 KiB"));
+    selections.truncate(1);
+    input.citations = selections;
+    assert!(prepare_generation(dir.path().into(), input).is_ok());
+}
+
+#[test]
+fn generation_metadata_survives_reopening_and_manual_edits_and_legacy_records_still_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = product(dir.path(), "GEN-SAVE", "50");
+    let selected = source(dir.path(), scope(a), "MOQ").remove(0);
+    let mut input = input(&selected, scope(a));
+    input.generation = Some(crate::ai::generation::Metadata {
+        provider: crate::ai::Provider::OpenaiCompatible,
+        model: "synthetic-model".into(),
+        reported_model: None,
+        endpoint: "http://localhost:1234/v1".into(),
+        generated_at: "2026-12-01T00:00:00Z".into(),
+        input_tokens: Some(30),
+        output_tokens: Some(20),
+    });
+    let saved = save_answer(dir.path().into(), input.clone()).unwrap();
+    let reopened = list_answers(dir.path().into()).unwrap().remove(0);
+    assert_eq!(reopened.draft.generation.unwrap().model, "synthetic-model");
+    input.id = Some(saved.id);
+    input.expected_revision = Some(saved.revision);
+    input.body.push_str("人工修订");
+    assert!(save_answer(dir.path().into(), input)
+        .unwrap()
+        .draft
+        .generation
+        .is_some());
+    let conn = open_catalog(dir.path().into()).unwrap();
+    conn.execute(
+        "UPDATE knowledge_answers SET data=json_remove(data,'$.generation')",
+        [],
+    )
+    .unwrap();
+    assert!(list_answers(dir.path().into()).unwrap()[0]
+        .draft
+        .generation
+        .is_none());
 }

@@ -510,7 +510,7 @@ export function AiSettingsCard() {
           {test.kind === "background" && (
             <div role="status" className="space-y-2 text-sm">
               <p>
-                上次发起的连接测试仍在进行。可以取消，或稍后刷新查看是否已结束。
+                上次发起的模型请求仍在进行。可以取消，或稍后刷新查看是否已结束。
               </p>
               <Button
                 variant="ghost"

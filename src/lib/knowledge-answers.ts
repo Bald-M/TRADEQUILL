@@ -1,4 +1,33 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { AiProvider, AiSettings } from "./ai";
+
+export interface AnswerGenerationMetadata {
+  provider: AiProvider;
+  model: string;
+  reportedModel: string | null;
+  endpoint: string;
+  generatedAt: string;
+  inputTokens: number | null;
+  outputTokens: number | null;
+}
+
+export interface GeneratedAnswerPreview {
+  body: string;
+  generation: AnswerGenerationMetadata;
+}
+
+export interface AnswerGenerationInput {
+  question: string;
+  scope: AnswerScope;
+  citations: CitationSelection[];
+  expectedSettings: AiSettings;
+}
+
+export function generateKnowledgeAnswer(
+  input: AnswerGenerationInput,
+): Promise<GeneratedAnswerPreview> {
+  return invoke("generate_knowledge_answer", { input });
+}
 
 export interface AnswerScope {
   productIds: number[];
@@ -49,6 +78,7 @@ export interface KnowledgeAnswer {
   id: number;
   revision: number;
   origin: "manual";
+  generation?: AnswerGenerationMetadata | null;
   question: string;
   body: string;
   scope: AnswerScope;
@@ -59,6 +89,7 @@ export interface KnowledgeAnswer {
 }
 
 export interface AnswerInput {
+  generation?: AnswerGenerationMetadata | null;
   id: number | null;
   expectedRevision: number | null;
   requestKey: string;
@@ -112,7 +143,9 @@ export function deleteKnowledgeAnswer(answerId: number): Promise<void> {
 export function answerCopyText(answer: KnowledgeAnswer) {
   return [
     `问题：${answer.question}`,
-    "人工问答草稿（未使用模型生成，不构成商业承诺）",
+    answer.generation
+      ? `模型辅助、人工核对草稿（不构成商业承诺）\n模型：${answer.generation.model} · 生成时间 ${answer.generation.generatedAt}`
+      : "人工问答草稿（未使用模型生成，不构成商业承诺）",
     answer.body,
     "来源：",
     ...answer.citations.map(

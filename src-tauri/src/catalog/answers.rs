@@ -1,5 +1,5 @@
-//! Local, human-authored answer drafts with references checked against the catalog.
-//! This module never calls a model or reads customer, supplier or cost data.
+//! User-reviewed answer drafts and strictly scoped context preparation.
+//! This module never reads customer, supplier or cost data.
 
 use super::{db_error, open_catalog, read_pages, read_summaries, read_summary};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
@@ -115,6 +115,8 @@ pub enum Origin {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Draft {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<crate::ai::generation::Metadata>,
     pub origin: Origin,
     pub question: String,
     pub body: String,
@@ -137,6 +139,8 @@ pub struct Answer {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveInput {
+    #[serde(default)]
+    pub generation: Option<crate::ai::generation::Metadata>,
     pub id: Option<i64>,
     pub expected_revision: Option<i64>,
     pub request_key: String,
@@ -581,6 +585,51 @@ pub fn list_answers(dir: PathBuf) -> Result<Vec<Answer>, String> {
     ids.into_iter().map(|id| answer(&conn, id)).collect()
 }
 
+/// Revalidates the exact selected excerpts, not a new search or an entire document.
+fn validate_selections(
+    conn: &Connection,
+    scope: &Scope,
+    selections: Vec<Selection>,
+) -> Result<Vec<Citation>, String> {
+    if selections.is_empty() || selections.len() > 12 {
+        return Err("请选择 1–12 个实际来源引用。".into());
+    }
+    let captured_at = chrono::Utc::now().to_rfc3339();
+    let mut citations = Vec::new();
+    let mut seen = BTreeSet::new();
+    for mut selection in selections {
+        selection.quote = text(canonical_text(&selection.quote), "引用原文", 1000)?;
+        if !seen.insert(selection.reference.key()) {
+            return Err("同一来源不能重复引用，请合并原文。".into());
+        }
+        let in_scope = match &selection.reference {
+            Reference::Product { product_id, .. } => scope.product_ids.contains(product_id),
+            Reference::Document { document_id, .. } => {
+                document_in_scope(&read_summary(conn, *document_id)?, &scope)
+            }
+        };
+        if !in_scope {
+            return Err("引用不属于选定的产品与资料范围。".into());
+        }
+        let (state, source) = inspect(conn, &selection.reference)?;
+        let source = source.ok_or("引用来源已不存在，请重新取材。")?;
+        if state != ReferenceState::Current || source.fingerprint != selection.fingerprint {
+            return Err("引用已更新或归档，请重新取材并核对草稿。".into());
+        }
+        if !source.text.contains(&selection.quote) {
+            return Err("引用必须与实际来源原文一致；解释请写在答案正文。".into());
+        }
+        citations.push(Citation {
+            selection,
+            title: source.title,
+            source: source.source,
+            captured_at: captured_at.clone(),
+            conflict_note: source.conflict_note,
+        });
+    }
+    Ok(citations)
+}
+
 pub fn save_answer(dir: PathBuf, mut input: SaveInput) -> Result<Answer, String> {
     input.question = text(input.question, "问题", 500)?;
     input.body = text(input.body, "答案草稿", 12000)?;
@@ -622,39 +671,12 @@ pub fn save_answer(dir: PathBuf, mut input: SaveInput) -> Result<Answer, String>
         }
     }
     validate_scope(&tx, &input.scope)?;
-    let captured_at = chrono::Utc::now().to_rfc3339();
-    let mut citations = Vec::new();
-    let mut seen = BTreeSet::new();
-    for selection in input.citations {
-        if !seen.insert(selection.reference.key()) {
-            return Err("同一来源不能重复引用，请合并原文。".into());
-        }
-        let in_scope = match &selection.reference {
-            Reference::Product { product_id, .. } => input.scope.product_ids.contains(product_id),
-            Reference::Document { document_id, .. } => {
-                document_in_scope(&read_summary(&tx, *document_id)?, &input.scope)
-            }
-        };
-        if !in_scope {
-            return Err("引用不属于选定的产品与资料范围。".into());
-        }
-        let (state, source) = inspect(&tx, &selection.reference)?;
-        let source = source.ok_or("引用来源已不存在，请重新取材。")?;
-        if state != ReferenceState::Current || source.fingerprint != selection.fingerprint {
-            return Err("引用已更新或归档，请重新取材并核对草稿。".into());
-        }
-        if !source.text.contains(&selection.quote) {
-            return Err("引用必须与实际来源原文一致；解释请写在答案正文。".into());
-        }
-        citations.push(Citation {
-            selection,
-            title: source.title,
-            source: source.source,
-            captured_at: captured_at.clone(),
-            conflict_note: source.conflict_note,
-        });
+    let citations = validate_selections(&tx, &input.scope, input.citations)?;
+    if let Some(metadata) = &input.generation {
+        metadata.validate()?;
     }
     let data = encode(&Draft {
+        generation: input.generation,
         origin: Origin::Manual,
         question: input.question,
         body: input.body,
@@ -728,3 +750,39 @@ pub fn delete_answer(dir: PathBuf, id: i64) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerationInput {
+    pub question: String,
+    pub scope: Scope,
+    pub citations: Vec<Selection>,
+    pub expected_settings: crate::ai::AiSettings,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerationContext {
+    pub question: String,
+    pub citations: Vec<Citation>,
+}
+
+pub fn prepare_generation(
+    dir: PathBuf,
+    input: GenerationInput,
+) -> Result<GenerationContext, String> {
+    let question = text(input.question, "问题", 500)?;
+    let scope = normalize_scope(input.scope)?;
+    let mut connection = open_catalog(dir)?;
+    let tx = connection.transaction().map_err(db_error)?;
+    validate_scope(&tx, &scope)?;
+    let citations = validate_selections(&tx, &scope, input.citations)?;
+    let context = GenerationContext {
+        question,
+        citations,
+    };
+    if encode(&context)?.len() > 24 * 1024 {
+        return Err("问题及所选片段超过 24 KiB，请缩短引用后再生成。".into());
+    }
+    Ok(context)
+}

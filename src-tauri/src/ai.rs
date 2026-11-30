@@ -1,4 +1,4 @@
-//! Optional AI model service settings, credentials and connection test.
+//! Optional AI settings, credentials and explicitly initiated model requests.
 //!
 //! Non-secret settings live in `ai-settings.json` under the app data directory;
 //! API keys live only in the operating system credential store. The connection
@@ -140,7 +140,9 @@ impl SecretStore for KeyringStore {
     }
 }
 
-/// Holds the cancel handle for the single in-flight connection test.
+pub mod generation;
+
+/// Connection tests and answer generation share one cancellable request slot.
 #[derive(Default)]
 pub struct AiRuntime {
     /// Run id and cancel handle of the in-flight test.
@@ -152,7 +154,7 @@ impl AiRuntime {
     fn begin(&self) -> Result<(u64, oneshot::Receiver<()>), String> {
         let mut slot = self.in_flight.lock().map_err(|_| "AI 状态不可用。")?;
         if slot.is_some() {
-            return Err("已有连接测试在进行，请等待完成或先取消。".into());
+            return Err("已有模型请求在进行，请等待完成或先取消。".into());
         }
         let id = self
             .next_id
@@ -337,6 +339,10 @@ pub struct TestPlan {
 
 pub fn plan_test(data_dir: &Path, store: &dyn SecretStore) -> Result<TestPlan, String> {
     let settings = load_settings(data_dir)?;
+    plan_request(settings, store)
+}
+
+fn plan_request(settings: AiSettings, store: &dyn SecretStore) -> Result<TestPlan, String> {
     if !settings.enabled {
         return Err("AI 服务未启用，未发送任何请求。".into());
     }
@@ -462,7 +468,7 @@ fn parse_success(plan: &TestPlan, body: &str, latency_ms: u64) -> Result<Connect
     })
 }
 
-async fn send(plan: &TestPlan) -> Result<ConnectionReport, String> {
+async fn send_body(plan: &TestPlan, body: serde_json::Value) -> Result<(String, u64), String> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(REQUEST_TIMEOUT)
@@ -485,7 +491,7 @@ async fn send(plan: &TestPlan) -> Result<ConnectionReport, String> {
     let started = Instant::now();
     let mut response = request
         .header("content-type", "application/json")
-        .body(request_body(plan).to_string())
+        .body(body.to_string())
         .send()
         .await
         .map_err(|error| classify_transport(&error))?;
@@ -509,6 +515,11 @@ async fn send(plan: &TestPlan) -> Result<ConnectionReport, String> {
     if !status.is_success() {
         return Err(classify_status(status.as_u16(), &body, plan.key.as_deref()));
     }
+    Ok((body.into_owned(), latency_ms))
+}
+
+async fn send(plan: &TestPlan) -> Result<ConnectionReport, String> {
+    let (body, latency_ms) = send_body(plan, request_body(plan)).await?;
     parse_success(plan, &body, latency_ms)
 }
 
