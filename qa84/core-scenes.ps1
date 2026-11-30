@@ -11,7 +11,9 @@ function Core-Python([string]$Operation, [string]$Path, [string]$Label, [string[
 }
 
 function Core-Text($Tree) {
-    (@(Flatten-Elements $Tree.windows.elements) | ForEach-Object { $_.name }) -join "`n"
+    # WebView2 exposes inline React strings and interpolated numbers as separate Text nodes.
+    $runs = (@(Flatten-Elements $Tree.windows.elements) | ForEach-Object { $_.name }) -join ' '
+    [Regex]::Replace($runs, '\s+', ' ').Trim()
 }
 
 function Core-WaitText([string]$Text, [string]$Label, [int]$Seconds = 35) {
