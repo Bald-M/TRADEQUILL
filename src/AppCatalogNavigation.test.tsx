@@ -297,7 +297,10 @@ describe("App unsaved input protection", () => {
     await user.click(
       within(leaveDialog()).getByRole("button", { name: "保存后离开" }),
     );
-    expect(screen.getByRole("button", { name: "保存中…" })).toBeDisabled();
+    // Saving starts once the dialog has closed and released focus.
+    expect(
+      await screen.findByRole("button", { name: "保存中…" }),
+    ).toBeDisabled();
     expect(
       screen.getByText("正在处理当前输入，完成后可切换页面。"),
     ).toBeVisible();
