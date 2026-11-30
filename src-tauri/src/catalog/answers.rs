@@ -183,6 +183,10 @@ fn encode(value: &impl Serialize) -> Result<String, String> {
     serde_json::to_string(value).map_err(|_| "无法编码问答记录。".into())
 }
 
+fn canonical_text(value: &str) -> String {
+    value.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 fn digest(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
 }
@@ -304,7 +308,7 @@ fn product_source(
         product_id: product.id,
         field,
     };
-    let text = format!("{label}：{value}");
+    let text = canonical_text(&format!("{label}：{value}"));
     Source {
         fingerprint: digest(&format!("{}\n{text}", reference.key())),
         reference,
@@ -317,19 +321,20 @@ fn product_source(
 }
 
 fn document_source(document: &super::KnowledgeSummary, page: super::KnowledgePage) -> Source {
+    let text = canonical_text(&page.text);
     let reference = Reference::Document {
         document_id: document.id,
         version: document.version,
         page: page.page,
     };
     Source {
-        fingerprint: digest(&format!("{}\n{}", reference.key(), page.text)),
+        fingerprint: digest(&format!("{}\n{}", reference.key(), text)),
         reference,
         title: format!(
             "{} · v{} · 第 {} 页",
             document.title, document.version, page.page
         ),
-        text: page.text,
+        text,
         source: document.source.clone(),
         conflict_note: document.conflict_note.clone(),
         updated_at: document.updated_at.clone(),
@@ -499,14 +504,25 @@ fn inspect(
             } else {
                 ReferenceState::Current
             };
-            let Some(page) = read_pages(conn, *document_id, *version)?
-                .into_iter()
-                .find(|p| p.page == *page)
-            else {
+            let raw: Option<String> = conn.query_row(
+                "SELECT p.text FROM knowledge_content_pages p JOIN knowledge_versions v ON v.content_id=p.content_id
+                 WHERE v.document_id=?1 AND v.version=?2 AND p.page=?3",
+                params![document_id, version, page], |row| row.get(0),
+            ).optional().map_err(db_error)?;
+            let Some(raw) = raw else {
                 return Ok((ReferenceState::Missing, None));
             };
             document.version = *version;
-            Ok((state, Some(document_source(&document, page))))
+            Ok((
+                state,
+                Some(document_source(
+                    &document,
+                    super::KnowledgePage {
+                        page: *page,
+                        text: raw,
+                    },
+                )),
+            ))
         }
     }
 }
@@ -551,7 +567,8 @@ fn answer(conn: &Connection, id: i64) -> Result<Answer, String> {
 }
 
 pub fn list_answers(dir: PathBuf) -> Result<Vec<Answer>, String> {
-    let conn = open_catalog(dir)?;
+    let mut connection = open_catalog(dir)?;
+    let conn = connection.transaction().map_err(db_error)?;
     let ids = conn
         .prepare("SELECT id FROM knowledge_answers ORDER BY updated_at DESC,id DESC")
         .map_err(db_error)?
@@ -579,7 +596,7 @@ pub fn save_answer(dir: PathBuf, mut input: SaveInput) -> Result<Answer, String>
         return Err("请选择 1–12 个实际来源引用。".into());
     }
     for citation in &mut input.citations {
-        citation.quote = text(citation.quote.clone(), "引用原文", 1000)?;
+        citation.quote = text(canonical_text(&citation.quote), "引用原文", 1000)?;
     }
     let payload_hash = digest(&encode(&input)?);
     let mut conn = open_catalog(dir)?;
@@ -686,7 +703,8 @@ pub fn save_answer(dir: PathBuf, mut input: SaveInput) -> Result<Answer, String>
 }
 
 pub fn locate_source(dir: PathBuf, answer_id: i64, index: usize) -> Result<LocatedSource, String> {
-    let conn = open_catalog(dir)?;
+    let mut connection = open_catalog(dir)?;
+    let conn = connection.transaction().map_err(db_error)?;
     let saved = answer(&conn, answer_id)?;
     let citation = saved.draft.citations.get(index).ok_or("引用编号不存在。")?;
     let state = saved.reference_states[index];

@@ -367,3 +367,35 @@ fn schema_five_upgrade_is_atomic_and_repeated_startup_does_not_clear_answers() {
         .unwrap()
         .contains("更新版本"));
 }
+
+#[test]
+fn line_endings_are_canonical_for_quote_editing_without_rewriting_original_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = product(dir.path(), "A100", "50");
+    let doc_id = document(
+        dir.path(),
+        Some(a),
+        "Windows 文本",
+        "MOQ：50 件。\r\n交期：7 天。",
+        "public",
+    );
+    let conn = open_catalog(dir.path().to_path_buf()).unwrap();
+    let original: String = conn.query_row("SELECT p.text FROM knowledge_content_pages p JOIN knowledge_versions v ON v.content_id=p.content_id WHERE v.document_id=?1 AND p.page=1", [doc_id], |row| row.get(0)).unwrap();
+    let found = source(dir.path(), scope(a), "MOQ");
+    let page = found
+        .iter()
+        .find(|source| matches!(source.reference, Reference::Document { .. }))
+        .unwrap();
+    assert!(!page.text.contains('\r'));
+    let mut draft = input(page, scope(a));
+    draft.citations[0].quote = "50 件。\r\n交期：7 天".into();
+    let saved = save_answer(dir.path().to_path_buf(), draft).unwrap();
+    assert_eq!(
+        saved.draft.citations[0].selection.quote,
+        "50 件。\n交期：7 天"
+    );
+    let located = locate_source(dir.path().to_path_buf(), saved.id, 0).unwrap();
+    assert!(located.text.unwrap().contains(&located.quote));
+    let after: String = conn.query_row("SELECT p.text FROM knowledge_content_pages p JOIN knowledge_versions v ON v.content_id=p.content_id WHERE v.document_id=?1 AND p.page=1", [doc_id], |row| row.get(0)).unwrap();
+    assert_eq!(original, after);
+}
