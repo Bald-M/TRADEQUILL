@@ -83,6 +83,8 @@ export function KnowledgeWorkspace({
   const [detail, setDetail] = useState<KnowledgeDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState("");
+  // Set when a refresh or committed change may have outdated the open detail.
+  const [detailStale, setDetailStale] = useState(false);
   const [selectedPage, setSelectedPage] = useState<number | null>(null);
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
   const [editor, setEditor] = useState<"create" | "edit" | null>(null);
@@ -159,19 +161,45 @@ export function KnowledgeWorkspace({
       return live.length === current.length ? current : live;
     });
   }, [documents, clearSearch]);
+  // A snapshot that disagrees with the open detail (or arrives while it is
+  // still loading or failed) makes the detail stale.
+  useEffect(() => {
+    if (selectedId === null) return;
+    const summary = documents.find((document) => document.id === selectedId);
+    const current = detail?.document;
+    if (
+      !current ||
+      !summary ||
+      summary.version !== current.version ||
+      summary.archived !== current.archived ||
+      summary.deleted !== current.deleted
+    )
+      setDetailStale(true);
+    // Only a new snapshot triggers this check; detail changes are its result.
+  }, [documents]);
 
   async function openDocument(
     documentId: number,
     page: number | null = null,
     version: number | null = null,
   ) {
+    setActionError("");
+    await readDetail(documentId, page, version);
+  }
+
+  // Keeps actionError so a "saved, but refresh failed" notice survives a re-read.
+  async function readDetail(
+    documentId: number,
+    page: number | null,
+    version: number | null,
+  ) {
     const generation = ++detailGeneration.current;
+    setDetailStale(false);
     setSelectedId(documentId);
     setDetail(null);
     setSelectedPage(page);
     setSelectedVersion(version);
     setDetailError("");
-    setActionError("");
     setDeleteConfirm(false);
     setDetailLoading(true);
     try {
@@ -184,6 +212,14 @@ export function KnowledgeWorkspace({
       if (generation === detailGeneration.current) setDetailLoading(false);
     }
   }
+
+  // Re-read the selected document once no form depends on the loaded detail,
+  // so the body and current version never lag behind the list.
+  useEffect(() => {
+    if (!detailStale || editor !== null) return;
+    if (selectedId === null) setDetailStale(false);
+    else void readDetail(selectedId, null, selectedVersion);
+  }, [detailStale, editor, selectedId]);
 
   async function search(event: FormEvent) {
     event.preventDefault();
@@ -222,9 +258,9 @@ export function KnowledgeWorkspace({
   }
 
   async function saved() {
+    // The revision is committed; even if the refresh fails, the open detail is outdated.
+    if (editor === "edit") setDetailStale(true);
     await refresh();
-    if (selectedId !== null && editor === "edit")
-      await openDocument(selectedId);
     setEditor(null);
   }
 
@@ -243,10 +279,10 @@ export function KnowledgeWorkspace({
     }
     setCommitted(true);
     setDeleteConfirm(false);
+    setDetailStale(true);
     clearSearch();
     try {
       await refresh();
-      await openDocument(document.id);
       setCommitted(false);
     } catch (failure) {
       setActionError(
@@ -261,7 +297,6 @@ export function KnowledgeWorkspace({
     setBusy(true);
     try {
       await refresh();
-      if (selectedId !== null) await openDocument(selectedId);
       setCommitted(false);
       setActionError("");
     } catch (failure) {
@@ -634,7 +669,7 @@ export function KnowledgeWorkspace({
                   <Button
                     variant="outline"
                     onClick={() => {
-                      void openDocument(
+                      void readDetail(
                         selectedId,
                         selectedPage,
                         selectedVersion,
