@@ -68,6 +68,10 @@ fn serve_once(response: String) -> (String, thread::JoinHandle<String>) {
     (url, handle)
 }
 
+fn ready(plan: TestPlan) -> std::future::Ready<Result<TestPlan, String>> {
+    std::future::ready(Ok(plan))
+}
+
 fn http(status: &str, body: &str) -> String {
     format!(
         "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -210,7 +214,7 @@ fn test_request_sends_only_the_synthetic_prompt_and_reports_usage() {
 
     let runtime = AiRuntime::default();
     let plan = plan_test(dir.path(), &store).unwrap();
-    let report = tauri::async_runtime::block_on(run_test(&runtime, plan)).unwrap();
+    let report = tauri::async_runtime::block_on(run_test(&runtime, ready(plan))).unwrap();
     let request = server.join().unwrap();
 
     assert!(request.starts_with("POST /v1/chat/completions"));
@@ -235,17 +239,21 @@ fn redirects_are_not_followed_and_bad_payloads_are_rejected() {
             .into(),
     );
     save_settings(dir.path(), openai_settings(&url)).unwrap();
-    let error =
-        tauri::async_runtime::block_on(run_test(&runtime, plan_test(dir.path(), &store).unwrap()))
-            .unwrap_err();
+    let error = tauri::async_runtime::block_on(run_test(
+        &runtime,
+        ready(plan_test(dir.path(), &store).unwrap()),
+    ))
+    .unwrap_err();
     server.join().unwrap();
     assert!(error.contains("重定向"), "{error}");
 
     let (url, server) = serve_once(http("200 OK", r#"{"hello":"world"}"#));
     save_settings(dir.path(), openai_settings(&url)).unwrap();
-    let error =
-        tauri::async_runtime::block_on(run_test(&runtime, plan_test(dir.path(), &store).unwrap()))
-            .unwrap_err();
+    let error = tauri::async_runtime::block_on(run_test(
+        &runtime,
+        ready(plan_test(dir.path(), &store).unwrap()),
+    ))
+    .unwrap_err();
     server.join().unwrap();
     assert!(error.contains("不是有效的模型响应"), "{error}");
 }
@@ -261,7 +269,7 @@ fn oversized_responses_are_cut_off() {
     save_settings(dir.path(), openai_settings(&url)).unwrap();
     let error = tauri::async_runtime::block_on(run_test(
         &AiRuntime::default(),
-        plan_test(dir.path(), &MemoryStore::default()).unwrap(),
+        ready(plan_test(dir.path(), &MemoryStore::default()).unwrap()),
     ))
     .unwrap_err();
     let _ = server.join();
@@ -288,13 +296,13 @@ fn only_one_test_runs_and_cancel_stops_it() {
 
     let task = {
         let runtime = runtime.clone();
-        tauri::async_runtime::spawn(async move { run_test(&runtime, plan).await })
+        tauri::async_runtime::spawn(async move { run_test(&runtime, ready(plan)).await })
     };
     while !runtime.is_running() {
         thread::sleep(Duration::from_millis(10));
     }
     let second = plan_test(dir.path(), &MemoryStore::default()).unwrap();
-    let busy = tauri::async_runtime::block_on(run_test(&runtime, second)).unwrap_err();
+    let busy = tauri::async_runtime::block_on(run_test(&runtime, ready(second))).unwrap_err();
     assert!(busy.contains("已有连接测试"));
 
     assert!(runtime.cancel());
@@ -304,6 +312,90 @@ fn only_one_test_runs_and_cancel_stops_it() {
     assert!(!runtime.is_running());
     assert!(!runtime.cancel());
     hold.join().unwrap();
+}
+
+#[test]
+fn anthropic_request_uses_messages_api_headers() {
+    let (url, server) = serve_once(http(
+        "200 OK",
+        r#"{"model":"claude-opus-5-5","content":[{"type":"text","text":"OK"}],"usage":{"input_tokens":20,"output_tokens":3}}"#,
+    ));
+    let plan = TestPlan {
+        provider: Provider::Anthropic,
+        endpoint: url.trim_end_matches("/v1").to_string(),
+        processing: Processing::Remote,
+        model: DEFAULT_ANTHROPIC_MODEL.into(),
+        key: Some("sk-ant-test".into()),
+    };
+    let report =
+        tauri::async_runtime::block_on(run_test(&AiRuntime::default(), ready(plan))).unwrap();
+    let request = server.join().unwrap();
+    assert!(request.starts_with("POST /v1/messages"));
+    assert!(request.contains("x-api-key: sk-ant-test"));
+    assert!(request.contains(&format!("anthropic-version: {ANTHROPIC_VERSION}")));
+    assert!(!request.to_lowercase().contains("authorization"));
+    assert!(request.contains(TEST_PROMPT));
+    assert_eq!(report.input_tokens, Some(20));
+    assert_eq!(report.output_tokens, Some(3));
+}
+
+#[test]
+fn redaction_covers_keys_crossing_the_length_cut() {
+    let key = "sk-crossing-the-boundary-0123456789";
+    let body = format!(
+        r#"{{"error":{{"message":"{} {key} tail"}}}}"#,
+        "x".repeat(185)
+    );
+    let message = classify_status(401, &body, Some(key));
+    assert!(!message.contains("sk-crossing"), "{message}");
+    assert!(message.contains("[已隐藏]"));
+}
+
+#[test]
+fn debug_output_hides_the_key() {
+    let plan = TestPlan {
+        provider: Provider::Anthropic,
+        endpoint: ANTHROPIC_ENDPOINT.into(),
+        processing: Processing::Remote,
+        model: "m".into(),
+        key: Some("sk-debug-secret".into()),
+    };
+    assert!(!format!("{plan:?}").contains("sk-debug-secret"));
+}
+
+#[test]
+fn disabling_skips_endpoint_validation_and_corrupt_file_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let saved = save_settings(
+        dir.path(),
+        AiSettings {
+            enabled: false,
+            ..openai_settings("http://not-allowed.example/v1")
+        },
+    )
+    .unwrap();
+    assert!(!saved.enabled);
+    assert!(plan_test(dir.path(), &MemoryStore::default())
+        .unwrap_err()
+        .contains("未启用"));
+
+    fs::write(dir.path().join(SETTINGS_FILE), b"{broken").unwrap();
+    let current = status(dir.path(), &MemoryStore::default(), false);
+    assert!(current.settings_error.unwrap().contains("已损坏"));
+    assert!(!current.settings.enabled);
+}
+
+#[test]
+fn a_new_test_started_right_after_cancel_is_not_cancelled() {
+    let runtime = AiRuntime::default();
+    let (first, _first_rx) = runtime.begin().unwrap();
+    assert!(runtime.cancel());
+    let (_second, mut second_rx) = runtime.begin().unwrap();
+    // The cancelled run finishing late must not clear the newer run.
+    runtime.finish(first);
+    assert!(runtime.is_running());
+    assert!(second_rx.try_recv().is_err());
+    assert!(runtime.cancel());
 }
 
 /// Touches the real OS credential store; run manually with `cargo test -- --ignored`.

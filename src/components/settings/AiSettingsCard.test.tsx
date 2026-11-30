@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cancelAiTest,
+  clearAiCredential,
   getAiStatus,
   saveAiSettings,
   setAiCredential,
@@ -35,6 +36,7 @@ const disabled: AiStatus = {
   },
   credentialStored: false,
   credentialError: null,
+  settingsError: null,
   endpoint: "https://api.anthropic.com",
   processing: "remote",
   testRunning: false,
@@ -51,6 +53,7 @@ beforeEach(() => {
   vi.mocked(setAiCredential).mockReset();
   vi.mocked(testAiConnection).mockReset();
   vi.mocked(cancelAiTest).mockReset();
+  vi.mocked(clearAiCredential).mockReset();
 });
 afterEach(cleanup);
 
@@ -164,5 +167,49 @@ describe("AiSettingsCard", () => {
     render(<AiSettingsCard />);
     expect(await screen.findByRole("alert")).toHaveTextContent("界面预览");
     expect(screen.getByRole("button", { name: "重试" })).toBeVisible();
+  });
+  it("resumes a test still running from an earlier visit and lets it be cancelled", async () => {
+    vi.mocked(getAiStatus).mockResolvedValue({ ...ready, testRunning: true });
+    vi.mocked(cancelAiTest).mockResolvedValue(true);
+    render(<AiSettingsCard />);
+    expect(await screen.findByText(/上次发起的连接测试仍在进行/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "正在测试…" })).toBeDisabled();
+    vi.mocked(getAiStatus).mockResolvedValue(ready);
+    await userEvent.click(screen.getByRole("button", { name: "取消测试" }));
+    expect(
+      await screen.findByRole("button", { name: "测试连接" }),
+    ).toBeEnabled();
+    expect(cancelAiTest).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears an old test result after the key changes and reports a corrupt settings file", async () => {
+    vi.mocked(getAiStatus).mockResolvedValue({
+      ...ready,
+      settingsError: "AI 设置文件已损坏，请重新保存设置。",
+    });
+    vi.mocked(testAiConnection).mockResolvedValue({
+      provider: "anthropic",
+      endpoint: "https://api.anthropic.com",
+      processing: "remote",
+      requestedModel: "claude-opus-5-5",
+      reportedModel: "claude-opus-5-5",
+      latencyMs: 5,
+      inputTokens: null,
+      outputTokens: null,
+    });
+    vi.mocked(clearAiCredential).mockResolvedValue();
+    render(<AiSettingsCard />);
+    expect(await screen.findByText(/设置文件已损坏/)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "测试连接" }));
+    expect(await screen.findByText("连接成功")).toBeVisible();
+    vi.mocked(getAiStatus).mockResolvedValue({
+      ...ready,
+      credentialStored: false,
+    });
+    await userEvent.click(screen.getByRole("button", { name: "清除 API Key" }));
+    expect(
+      await screen.findByText("已从系统钥匙串清除 API Key。"),
+    ).toBeVisible();
+    expect(screen.queryByText("连接成功")).toBeNull();
   });
 });

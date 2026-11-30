@@ -42,6 +42,7 @@ const processingLabels = {
 type TestState =
   | { kind: "idle" }
   | { kind: "running" }
+  | { kind: "background" }
   | { kind: "success"; report: ConnectionReport }
   | { kind: "error"; message: string };
 
@@ -76,7 +77,11 @@ export function AiSettingsCard() {
 
   useEffect(() => {
     refresh().then(
-      (next) => setDraft(next.settings),
+      (next) => {
+        setDraft(next.settings);
+        // A test started before this page was left is still running in the backend.
+        if (next.testRunning) setTest({ kind: "background" });
+      },
       (error: unknown) => setLoadError(errorText(error)),
     );
   }, [refresh]);
@@ -125,7 +130,7 @@ export function AiSettingsCard() {
   const saved = status.settings;
   const dirty = !sameSettings(draft, saved);
   const provider = saved.provider;
-  const running = test.kind === "running";
+  const running = test.kind === "running" || test.kind === "background";
   const keyOptional =
     provider === "openai-compatible" && status.processing === "local";
   const canTest =
@@ -140,26 +145,40 @@ export function AiSettingsCard() {
     setSettingsError("");
   };
 
+  /** Refreshes status after a successful write; a refresh failure is reported apart from the write. */
+  const refreshAfterWrite = async (onError: (message: string) => void) => {
+    try {
+      return await refresh();
+    } catch (error) {
+      onError(`已保存，但刷新状态失败：${errorText(error)}`);
+      return null;
+    }
+  };
+
   const submitSettings = async (event: FormEvent) => {
     event.preventDefault();
     setSaving(true);
     setSettingsError("");
     setSettingsMessage("");
+    let next: AiSettings;
     try {
-      const next = await saveAiSettings(draft);
-      setDraft(next);
-      const fresh = await refresh();
-      setDraft(fresh.settings);
-      setSettingsMessage(
-        next.enabled
-          ? "设置已保存。AI 服务已启用，仅在你点击操作时发起请求。"
-          : "设置已保存。AI 服务已关闭，不会发起新的请求。",
-      );
+      next = await saveAiSettings(draft);
     } catch (error) {
       setSettingsError(errorText(error));
-    } finally {
       setSaving(false);
+      return;
     }
+    if (!running) setTest({ kind: "idle" });
+    setSettingsMessage(
+      next.enabled
+        ? "设置已保存。AI 服务已启用，仅在你点击操作时发起请求。"
+        : "设置已保存。AI 服务已关闭，不会发起新的请求。",
+    );
+    const fresh = await refreshAfterWrite(setSettingsError);
+    setDraft(fresh ? fresh.settings : next);
+    if (test.kind === "background" && fresh && !fresh.testRunning)
+      setTest({ kind: "idle" });
+    setSaving(false);
   };
 
   const saveKey = async (event: FormEvent) => {
@@ -169,14 +188,16 @@ export function AiSettingsCard() {
     setKeyMessage("");
     try {
       await setAiCredential(provider, keyInput);
-      setKeyInput("");
-      await refresh();
-      setKeyMessage("API Key 已保存到系统钥匙串。");
     } catch (error) {
       setKeyError(errorText(error));
-    } finally {
       setKeyBusy(false);
+      return;
     }
+    setKeyInput("");
+    if (!running) setTest({ kind: "idle" });
+    setKeyMessage("API Key 已保存到系统钥匙串。");
+    await refreshAfterWrite(setKeyError);
+    setKeyBusy(false);
   };
 
   const clearKey = async () => {
@@ -185,13 +206,15 @@ export function AiSettingsCard() {
     setKeyMessage("");
     try {
       await clearAiCredential(provider);
-      await refresh();
-      setKeyMessage("已从系统钥匙串清除 API Key。");
     } catch (error) {
       setKeyError(errorText(error));
-    } finally {
       setKeyBusy(false);
+      return;
     }
+    if (!running) setTest({ kind: "idle" });
+    setKeyMessage("已从系统钥匙串清除 API Key。");
+    await refreshAfterWrite(setKeyError);
+    setKeyBusy(false);
   };
 
   const runTest = async () => {
@@ -206,6 +229,13 @@ export function AiSettingsCard() {
 
   const cancelTest = async () => {
     await cancelAiTest().catch(() => false);
+    // A test from an earlier visit has no pending promise here; resync with the backend.
+    if (test.kind === "background") await checkBackground();
+  };
+
+  const checkBackground = async () => {
+    const next = await refresh().catch(() => null);
+    if (next && !next.testRunning) setTest({ kind: "idle" });
   };
 
   return (
@@ -222,6 +252,14 @@ export function AiSettingsCard() {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
+        {status.settingsError && (
+          <p
+            role="alert"
+            className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm"
+          >
+            {status.settingsError} 当前显示的是默认设置。
+          </p>
+        )}
         <form onSubmit={submitSettings} className="space-y-4" noValidate>
           <label className="flex items-start gap-3 text-sm">
             <input
@@ -233,7 +271,7 @@ export function AiSettingsCard() {
             <span>
               <span className="font-medium">启用 AI 服务</span>
               <span className="block text-xs leading-5 text-muted-foreground">
-                关闭后立即停止新的请求；已发出的请求内容无法从服务商处撤回。
+                取消勾选并保存后即停止新的请求，并中止进行中的测试；已发出的请求内容无法从服务商处撤回。
               </span>
             </span>
           </label>
@@ -470,6 +508,20 @@ export function AiSettingsCard() {
                 {test.report.inputTokens !== null &&
                   ` · 输入 ${test.report.inputTokens} / 输出 ${test.report.outputTokens ?? "未知"} tokens`}
               </p>
+            </div>
+          )}
+          {test.kind === "background" && (
+            <div role="status" className="space-y-2 text-sm">
+              <p>
+                上次发起的连接测试仍在进行。可以取消，或稍后刷新查看是否已结束。
+              </p>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => void checkBackground()}
+              >
+                刷新状态
+              </Button>
             </div>
           )}
           {test.kind === "error" && (

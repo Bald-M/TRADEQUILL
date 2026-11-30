@@ -82,6 +82,7 @@ pub struct AiStatus {
     pub settings: AiSettings,
     pub credential_stored: bool,
     pub credential_error: Option<String>,
+    pub settings_error: Option<String>,
     pub endpoint: Option<String>,
     pub processing: Processing,
     pub test_running: bool,
@@ -142,36 +143,44 @@ impl SecretStore for KeyringStore {
 /// Holds the cancel handle for the single in-flight connection test.
 #[derive(Default)]
 pub struct AiRuntime {
-    in_flight: Mutex<Option<oneshot::Sender<()>>>,
+    /// Run id and cancel handle of the in-flight test.
+    in_flight: Mutex<Option<(u64, oneshot::Sender<()>)>>,
+    next_id: std::sync::atomic::AtomicU64,
 }
 
 impl AiRuntime {
-    fn begin(&self) -> Result<oneshot::Receiver<()>, String> {
+    fn begin(&self) -> Result<(u64, oneshot::Receiver<()>), String> {
         let mut slot = self.in_flight.lock().map_err(|_| "AI 状态不可用。")?;
-        if slot.as_ref().is_some_and(|sender| !sender.is_closed()) {
+        if slot.is_some() {
             return Err("已有连接测试在进行，请等待完成或先取消。".into());
         }
+        let id = self
+            .next_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (sender, receiver) = oneshot::channel();
-        *slot = Some(sender);
-        Ok(receiver)
+        *slot = Some((id, sender));
+        Ok((id, receiver))
     }
 
-    fn finish(&self) {
+    /// Clears the slot only if it still belongs to this run, so a newer run is untouched.
+    fn finish(&self, id: u64) {
         if let Ok(mut slot) = self.in_flight.lock() {
-            *slot = None;
+            if slot.as_ref().is_some_and(|(current, _)| *current == id) {
+                *slot = None;
+            }
         }
     }
 
     /// Returns true when a running test was asked to stop.
     pub fn cancel(&self) -> bool {
-        let sender = self.in_flight.lock().ok().and_then(|mut slot| slot.take());
-        sender.is_some_and(|sender| sender.send(()).is_ok())
+        let taken = self.in_flight.lock().ok().and_then(|mut slot| slot.take());
+        taken.is_some_and(|(_, sender)| sender.send(()).is_ok())
     }
 
     pub fn is_running(&self) -> bool {
         self.in_flight
             .lock()
-            .map(|slot| slot.as_ref().is_some_and(|sender| !sender.is_closed()))
+            .map(|slot| slot.is_some())
             .unwrap_or(false)
     }
 }
@@ -210,7 +219,8 @@ fn normalize(input: AiSettings) -> Result<AiSettings, String> {
     }
     let base_url = match input.provider {
         Provider::Anthropic => String::new(),
-        Provider::OpenaiCompatible => parse_endpoint(&input.base_url)?.0,
+        Provider::OpenaiCompatible if input.enabled => parse_endpoint(&input.base_url)?.0,
+        Provider::OpenaiCompatible => input.base_url.trim().chars().take(MAX_URL_LEN).collect(),
     };
     Ok(AiSettings {
         enabled: input.enabled,
@@ -274,7 +284,10 @@ fn endpoint_of(settings: &AiSettings) -> Result<(String, Processing), String> {
 }
 
 pub fn status(data_dir: &Path, store: &dyn SecretStore, test_running: bool) -> AiStatus {
-    let settings = load_settings(data_dir).unwrap_or_default();
+    let (settings, settings_error) = match load_settings(data_dir) {
+        Ok(settings) => (settings, None),
+        Err(error) => (AiSettings::default(), Some(error)),
+    };
     let (credential_stored, credential_error) = match store.get(settings.provider.account()) {
         Ok(secret) => (secret.is_some(), None),
         Err(error) => (false, Some(error)),
@@ -287,6 +300,7 @@ pub fn status(data_dir: &Path, store: &dyn SecretStore, test_running: bool) -> A
         settings,
         credential_stored,
         credential_error,
+        settings_error,
         endpoint,
         processing,
         test_running,
@@ -313,7 +327,6 @@ pub fn clear_credential(store: &dyn SecretStore, provider: Provider) -> Result<(
 }
 
 /// Everything needed to send a test request, resolved before any network use.
-#[derive(Debug)]
 pub struct TestPlan {
     provider: Provider,
     endpoint: String,
@@ -343,12 +356,24 @@ pub fn plan_test(data_dir: &Path, store: &dyn SecretStore) -> Result<TestPlan, S
     })
 }
 
-fn redact(text: &str, key: Option<&str>) -> String {
-    let mut out: String = text.chars().take(200).collect();
-    if let Some(key) = key.filter(|key| key.len() >= 4) {
-        out = out.replace(key, "[已隐藏]");
+impl std::fmt::Debug for TestPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TestPlan")
+            .field("provider", &self.provider)
+            .field("endpoint", &self.endpoint)
+            .field("model", &self.model)
+            .field("key", &self.key.as_ref().map(|_| "[已隐藏]"))
+            .finish()
     }
-    out
+}
+
+/// Hides the key in the full text before shortening, so no key fragment survives the cut.
+fn redact(text: &str, key: Option<&str>) -> String {
+    let text = match key.filter(|key| key.len() >= 4) {
+        Some(key) => text.replace(key, "[已隐藏]"),
+        None => text.to_string(),
+    };
+    text.chars().take(200).collect()
 }
 
 fn provider_message(body: &str) -> Option<String> {
@@ -371,7 +396,7 @@ pub fn classify_status(status: u16, body: &str, key: Option<&str>) -> String {
         408 => "服务处理超时",
         413 => "请求内容超过服务限制",
         429 => "请求过于频繁或额度已用完，请稍后再试",
-        500..=599 if status == 529 => "服务暂时过载，请稍后再试",
+        529 => "服务暂时过载，请稍后再试",
         500..=599 => "服务暂时不可用，请稍后再试",
         _ => "服务返回了无法识别的错误",
     };
@@ -398,7 +423,6 @@ fn request_body(plan: &TestPlan) -> serde_json::Value {
         Provider::Anthropic => serde_json::json!({
             "model": plan.model,
             "max_tokens": TEST_MAX_OUTPUT_TOKENS,
-            "output_config": { "effort": "low" },
             "messages": [{ "role": "user", "content": TEST_PROMPT }],
         }),
         Provider::OpenaiCompatible => serde_json::json!({
@@ -489,13 +513,18 @@ async fn send(plan: &TestPlan) -> Result<ConnectionReport, String> {
 }
 
 /// Sends one bounded synthetic request. No automatic retry: the user retries explicitly.
-pub async fn run_test(runtime: &AiRuntime, plan: TestPlan) -> Result<ConnectionReport, String> {
-    let cancelled = runtime.begin()?;
+/// The test slot is claimed before the plan is resolved, so disabling AI while the plan
+/// is being read cancels this run instead of racing past it.
+pub async fn run_test(
+    runtime: &AiRuntime,
+    plan: impl std::future::Future<Output = Result<TestPlan, String>>,
+) -> Result<ConnectionReport, String> {
+    let (id, cancelled) = runtime.begin()?;
     let result = tokio::select! {
-        result = send(&plan) => result,
-        _ = cancelled => Err("已取消连接测试。已发出的请求内容无法撤回，但应用不会再处理其响应。".into()),
+        result = async { send(&plan.await?).await } => result,
+        Ok(()) = cancelled => Err("已取消连接测试。已发出的请求内容无法撤回，但应用不会再处理其响应。".into()),
     };
-    runtime.finish();
+    runtime.finish(id);
     result
 }
 

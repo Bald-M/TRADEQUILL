@@ -440,10 +440,11 @@ async fn save_ai_settings(
     runtime: tauri::State<'_, ai::AiRuntime>,
     input: ai::AiSettings,
 ) -> Result<ai::AiSettings, String> {
-    if !input.enabled {
+    let saved = ai_blocking(&app, move |dir| ai::save_settings(&dir, input)).await?;
+    if !saved.enabled {
         runtime.cancel();
     }
-    ai_blocking(&app, move |dir| ai::save_settings(&dir, input)).await
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -471,7 +472,7 @@ async fn test_ai_connection(
     app: tauri::AppHandle,
     runtime: tauri::State<'_, ai::AiRuntime>,
 ) -> Result<ai::ConnectionReport, String> {
-    let plan = ai_blocking(&app, |dir| ai::plan_test(&dir, &ai::KeyringStore)).await?;
+    let plan = ai_blocking(&app, |dir| ai::plan_test(&dir, &ai::KeyringStore));
     ai::run_test(&runtime, plan).await
 }
 

@@ -14,6 +14,7 @@ export interface AiStatus {
   settings: AiSettings;
   credentialStored: boolean;
   credentialError: string | null;
+  settingsError: string | null;
   endpoint: string | null;
   processing: AiProcessing;
   testRunning: boolean;
