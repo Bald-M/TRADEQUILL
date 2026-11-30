@@ -589,7 +589,7 @@ fn backup_customer_names(backup: &Path) -> Vec<String> {
 }
 
 /// Loads share the process-wide data gate, so tests that take it run one at a time.
-fn gate_serial() -> std::sync::MutexGuard<'static, ()> {
+pub(super) fn gate_serial() -> std::sync::MutexGuard<'static, ()> {
     static GATE_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
     GATE_TESTS.lock().unwrap_or_else(|error| error.into_inner())
 }
@@ -905,8 +905,40 @@ fn commands_are_rejected_while_data_is_replaced() {
     let _serial = gate_serial();
     let exclusive = exclusive_access().unwrap();
     let error = shared_access().expect_err("gate is held");
-    assert!(error.contains("请稍后重试"), "{error}");
+    assert_eq!(error, "正在备份/恢复，请稍后重试。");
     drop(exclusive);
+}
+
+#[test]
+fn waiting_backup_rejects_new_commands_and_lets_running_commands_finish() {
+    let _serial = gate_serial();
+    let running = shared_access().unwrap();
+    let (acquired, completed) = std::sync::mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        let _exclusive = exclusive_access().unwrap();
+        acquired.send(()).unwrap();
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let rejected = loop {
+        match shared_access() {
+            Err(error) => break error,
+            Ok(read) => drop(read),
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "backup must reserve the gate"
+        );
+        std::thread::yield_now();
+    };
+    assert_eq!(rejected, "正在备份/恢复，请稍后重试。");
+    assert!(
+        completed.try_recv().is_err(),
+        "running command still owns its access"
+    );
+    drop(running);
+    completed.recv_timeout(Duration::from_secs(5)).unwrap();
+    writer.join().unwrap();
+    assert!(shared_access().is_ok());
 }
 
 #[test]
