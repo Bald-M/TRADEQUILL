@@ -15,6 +15,9 @@ const RESULTS_PER_SEARCH: usize = 20;
 const KEPT_SEARCHES: i64 = 30;
 const MAX_CANDIDATES: i64 = 2000;
 const MAX_EXCLUSIONS: usize = 10;
+const MAX_QUERY_CHARS: usize = 300;
+/// Sources returned per candidate in lists; the rest stay stored.
+const LISTED_EVIDENCE: usize = 3;
 
 /// Countries Brave Search accepts as a `country` filter. 【建议】首批范围，可扩充。
 pub const COUNTRIES: [(&str, &str); 28] = [
@@ -48,8 +51,16 @@ pub const COUNTRIES: [(&str, &str); 28] = [
     ("RU", "Russia"),
 ];
 
-const FREE_MAIL: [&str; 16] = [
+const FREE_MAIL: [&str; 24] = [
     "gmail.com",
+    "hotmail.co.uk",
+    "yahoo.co.uk",
+    "outlook.de",
+    "foxmail.com",
+    "protonmail.com",
+    "proton.me",
+    "me.com",
+    "msn.com",
     "googlemail.com",
     "yahoo.com",
     "hotmail.com",
@@ -65,6 +76,42 @@ const FREE_MAIL: [&str; 16] = [
     "yandex.ru",
     "gmx.de",
     "web.de",
+];
+
+/// Second-level public suffixes common in trade, so `acme.co.uk` is one site, not `co.uk`.
+const SECOND_LEVEL: [&str; 16] = [
+    "co.uk", "org.uk", "com.au", "com.cn", "co.jp", "com.br", "com.mx", "co.nz", "co.za", "com.tr",
+    "co.kr", "com.sa", "co.in", "com.hk", "com.tw", "com.sg",
+];
+
+/// Platforms and directories list many companies; one of their results is not a company site.
+const DIRECTORIES: [&str; 26] = [
+    "linkedin.com",
+    "facebook.com",
+    "instagram.com",
+    "youtube.com",
+    "wikipedia.org",
+    "alibaba.com",
+    "aliexpress.com",
+    "amazon.com",
+    "amazon.de",
+    "amazon.co.uk",
+    "ebay.com",
+    "made-in-china.com",
+    "globalsources.com",
+    "indiamart.com",
+    "tradeindia.com",
+    "yelp.com",
+    "kompass.com",
+    "europages.com",
+    "europages.de",
+    "dnb.com",
+    "zoominfo.com",
+    "crunchbase.com",
+    "bloomberg.com",
+    "panjiva.com",
+    "importgenius.com",
+    "volza.com",
 ];
 
 const COMPANY_SUFFIXES: [&str; 16] = [
@@ -178,6 +225,8 @@ pub struct ResultGroup {
     pub results: Vec<SearchResult>,
     pub customer_matches: Vec<CustomerMatch>,
     pub pool: Option<PoolState>,
+    /// A platform or directory site: listed, but not savable as one company.
+    pub directory: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -214,7 +263,9 @@ pub struct Candidate {
     pub domain: String,
     pub name: String,
     pub status: CandidateStatus,
+    /// The newest few sources, newest first; `evidence_count` is the full number kept.
     pub evidence: Vec<Evidence>,
+    pub evidence_count: usize,
     pub customer_matches: Vec<CustomerMatch>,
     pub created_at: String,
     pub updated_at: String,
@@ -307,7 +358,11 @@ fn normalize_criteria(mut criteria: Criteria) -> Result<Criteria, String> {
 /// Deterministic query from the form; shown to the user before anything is sent.
 pub fn build_query(criteria: Criteria) -> Result<String, String> {
     let criteria = normalize_criteria(criteria)?;
-    let mut parts = vec![format!("\"{}\"", criteria.product.replace('"', ""))];
+    let product = criteria.product.replace('"', "");
+    if product.trim().is_empty() {
+        return Err("产品或服务不能只有引号。".into());
+    }
+    let mut parts = vec![format!("\"{}\"", product.trim())];
     if let Some(word) = criteria.buyer_type.query_word() {
         parts.push(word.into());
     }
@@ -315,29 +370,52 @@ pub fn build_query(criteria: Criteria) -> Result<String, String> {
         parts.push(name.into());
     }
     for word in &criteria.exclusions {
-        parts.push(format!("-\"{}\"", word.replace('"', "")));
+        let word = word.replace('"', "");
+        if !word.trim().is_empty() {
+            parts.push(format!("-\"{}\"", word.trim()));
+        }
     }
-    Ok(parts.join(" "))
+    let query = parts.join(" ");
+    if query.chars().count() > MAX_QUERY_CHARS {
+        return Err(format!(
+            "生成的搜索语句超过 {MAX_QUERY_CHARS} 字符，请缩短产品描述或减少排除词。"
+        ));
+    }
+    Ok(query)
 }
 
 /// Validates a reviewed search and turns it into the exact request the platform sends.
 pub fn web_query(input: &SearchInput) -> Result<(Criteria, WebQuery), String> {
     let criteria = normalize_criteria(input.criteria.clone())?;
-    let q = clean(&input.query, "搜索语句", 300, true)?;
+    let q = clean(&input.query, "搜索语句", MAX_QUERY_CHARS, true)?;
     Ok((
         criteria.clone(),
         WebQuery {
             q,
             count: RESULTS_PER_SEARCH,
             country: (!criteria.country.is_empty()).then(|| criteria.country.clone()),
+            web_only: true,
         },
     ))
 }
 
-/// Lower-case host without a leading `www.`; one company site is one candidate.
+/// The registrable domain of a host: `shop.acme.com` → `acme.com`, `www.acme.co.uk` → `acme.co.uk`.
+fn registrable(host: &str) -> String {
+    let host = host.trim().trim_end_matches('.').to_lowercase();
+    let labels: Vec<&str> = host.split('.').collect();
+    let suffix_len = if labels.len() >= 3
+        && SECOND_LEVEL.contains(&labels[labels.len() - 2..].join(".").as_str())
+    {
+        3
+    } else {
+        2
+    };
+    labels[labels.len().saturating_sub(suffix_len)..].join(".")
+}
+
+/// One company site is one candidate, whichever subdomain the result came from.
 fn domain_of(url: &str) -> Option<String> {
-    let host = url::Url::parse(url).ok()?.host_str()?.to_lowercase();
-    Some(host.strip_prefix("www.").unwrap_or(&host).to_string())
+    Some(registrable(url::Url::parse(url).ok()?.host_str()?))
 }
 
 fn normalize_name(value: &str) -> String {
@@ -374,7 +452,14 @@ fn customers(conn: &Connection) -> Result<Vec<CustomerRow>, String> {
 
 /// Possible duplicates with the reasons; never merges anything.
 fn matches(customers: &[CustomerRow], domain: &str, titles: &[&str]) -> Vec<CustomerMatch> {
-    let label = domain.split('.').next().unwrap_or("");
+    // The company label of the registrable domain, letters and digits only: alpha-trading → alphatrading.
+    let label: String = domain
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect();
     let titles: Vec<String> = titles.iter().map(|t| normalize_name(t)).collect();
     customers
         .iter()
@@ -387,21 +472,24 @@ fn matches(customers: &[CustomerRow], domain: &str, titles: &[&str]) -> Vec<Cust
                 .unwrap_or_default();
             if !email_domain.is_empty()
                 && !FREE_MAIL.contains(&email_domain.as_str())
-                && (domain == email_domain || domain.ends_with(&format!(".{email_domain}")))
+                && registrable(&email_domain) == domain
             {
                 reasons.push(format!("客户邮箱域名 {email_domain} 与网站一致"));
             }
             for (field, value) in [("公司", &customer.company), ("客户名称", &customer.name)]
             {
                 let name = normalize_name(value);
-                if name.chars().count() < 3 {
+                // A single given name ("Hans") says too little; one-word companies only match on the domain.
+                let words = name.split(' ').count();
+                if name.chars().count() < 3 || (field == "客户名称" && words < 2) {
                     continue;
                 }
                 if name.replace(' ', "") == label {
                     reasons.push(format!("{field}「{value}」与域名一致"));
-                } else if titles
-                    .iter()
-                    .any(|t| format!(" {t} ").contains(&format!(" {name} ")))
+                } else if words >= 2
+                    && titles
+                        .iter()
+                        .any(|t| format!(" {t} ").contains(&format!(" {name} ")))
                 {
                     reasons.push(format!("{field}「{value}」出现在搜索结果标题中"));
                 }
@@ -477,6 +565,7 @@ fn search_view(conn: &Connection, id: i64) -> Result<SearchView, String> {
             Ok(ResultGroup {
                 customer_matches: matches(&people, &domain, &titles),
                 pool: pool_state(conn, &domain)?,
+                directory: DIRECTORIES.contains(&domain.as_str()),
                 results: rows
                     .into_iter()
                     .map(|r| SearchResult {
@@ -590,6 +679,11 @@ pub fn mark_candidate(
         .iter()
         .find(|g| g.domain == domain)
         .ok_or("该网站不在这次搜索结果中。")?;
+    if group.directory {
+        return Err(
+            "这是平台或目录网站，不能作为单个企业保存；请从具体企业的官网结果保存。".into(),
+        );
+    }
     let fresh: Vec<Evidence> = group
         .results
         .iter()
@@ -611,13 +705,16 @@ pub fn mark_candidate(
         .map_err(db_error)?;
     let id = match existing {
         Some((id, evidence)) => {
-            let mut evidence: Vec<Evidence> = serde_json::from_str(&evidence).unwrap_or_default();
+            let mut evidence: Vec<Evidence> = serde_json::from_str(&evidence)
+                .map_err(|_| "线索的来源记录已损坏，未做修改。".to_string())?;
             for item in fresh {
                 if !evidence.iter().any(|e| e.url == item.url) {
                     evidence.push(item);
                 }
             }
-            evidence.truncate(50);
+            // Keep the newest 50 sources.
+            let excess = evidence.len().saturating_sub(50);
+            evidence.drain(..excess);
             tx.execute(
                 "UPDATE lead_candidates SET status=?1,evidence=?2,
                  updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?3",
@@ -689,11 +786,17 @@ fn read_candidate(conn: &Connection, id: i64) -> Result<Candidate, String> {
 
 fn candidate_row(r: &rusqlite::Row<'_>, people: &[CustomerRow]) -> rusqlite::Result<Candidate> {
     let domain: String = r.get(1)?;
-    let evidence: Vec<Evidence> = serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default();
+    let mut evidence: Vec<Evidence> =
+        serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default();
     let titles: Vec<&str> = evidence.iter().map(|e| e.title.as_str()).collect();
+    let customer_matches = matches(people, &domain, &titles);
+    let evidence_count = evidence.len();
+    evidence.reverse();
+    evidence.truncate(LISTED_EVIDENCE);
     Ok(Candidate {
         id: r.get(0)?,
-        customer_matches: matches(people, &domain, &titles),
+        customer_matches,
+        evidence_count,
         domain,
         name: r.get(2)?,
         status: CandidateStatus::parse(&r.get::<_, String>(3)?),

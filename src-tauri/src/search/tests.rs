@@ -331,12 +331,13 @@ fn lead_queries_send_count_and_country_and_keep_up_to_the_requested_results() {
         q: "\"vacuum flask\" importer Germany".into(),
         count: 20,
         country: Some("DE".into()),
+        web_only: true,
     };
     let report =
         tauri::async_runtime::block_on(run_at(&runtime, prepared, &endpoint, &query)).unwrap();
     let request = server.join().unwrap();
     assert!(
-        request.starts_with("GET /search?q=%22vacuum+flask%22+importer+Germany&count=20&country=DE&text_decorations=false&spellcheck=false HTTP/1.1"),
+        request.starts_with("GET /search?q=%22vacuum+flask%22+importer+Germany&count=20&country=DE&result_filter=web&text_decorations=false&spellcheck=false HTTP/1.1"),
         "{request}"
     );
     assert_eq!(report.results.len(), 20);

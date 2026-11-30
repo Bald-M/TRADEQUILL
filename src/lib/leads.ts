@@ -38,6 +38,7 @@ export interface ResultGroup {
   results: LeadResult[];
   customerMatches: CustomerMatch[];
   pool: PoolState | null;
+  directory: boolean;
 }
 
 export interface LeadSearch {
@@ -66,7 +67,9 @@ export interface LeadCandidate {
   domain: string;
   name: string;
   status: CandidateStatus;
+  /** Newest few sources, newest first. */
   evidence: LeadEvidence[];
+  evidenceCount: number;
   customerMatches: CustomerMatch[];
   createdAt: string;
   updatedAt: string;

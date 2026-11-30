@@ -1,4 +1,5 @@
-//! Optional public search connection test. Never reads business data or fetches result URLs.
+//! Optional public search: the connection test and user-started lead searches share one runtime.
+//! Never reads business data or fetches result URLs.
 
 use std::{fs, path::Path, sync::Mutex, time::Duration};
 
@@ -55,6 +56,8 @@ pub struct WebQuery {
     pub count: usize,
     /// Two-letter Brave country code, e.g. "DE".
     pub country: Option<String>,
+    /// Ask only for web results so 20 results stay within the response cap.
+    pub web_only: bool,
 }
 
 impl WebQuery {
@@ -63,6 +66,7 @@ impl WebQuery {
             q: TEST_QUERY.into(),
             count: MAX_RESULTS,
             country: None,
+            web_only: false,
         }
     }
 }
@@ -110,7 +114,7 @@ impl SearchRuntime {
     pub fn prepare(&self, dir: &Path, store: &dyn SecretStore) -> Result<PreparedTest, String> {
         let mut state = self.0.lock().map_err(|_| "搜索测试状态不可用。")?;
         if state.active.is_some() {
-            return Err("已有搜索连接测试在进行，请等待完成或先取消。".into());
+            return Err("已有搜索在进行（连接测试或线索智搜），请等待完成或先取消。".into());
         }
         if !load_settings(dir)?.enabled {
             return Err("公开搜索未启用，未发送任何请求。".into());
@@ -287,6 +291,9 @@ async fn send(endpoint: &str, key: &str, query: &WebQuery) -> Result<SearchRepor
         if let Some(country) = &query.country {
             pairs.append_pair("country", country);
         }
+        if query.web_only {
+            pairs.append_pair("result_filter", "web");
+        }
         pairs.extend_pairs([("text_decorations", "false"), ("spellcheck", "false")]);
     }
     let mut response = client
@@ -349,7 +356,7 @@ async fn run_at(
     } = prepared;
     let result = tokio::select! {
         biased;
-        _ = &mut cancelled => Err("已取消搜索测试。已发送的查询无法撤回，应用不再处理其响应。".into()),
+        _ = &mut cancelled => Err("已取消搜索。已发送的查询无法撤回，应用不再处理其响应。".into()),
         result = tokio::time::timeout(REQUEST_TIMEOUT, send(endpoint, &key, query)) => result.unwrap_or_else(|_| Err("搜索请求超时，请稍后重试。".into())),
     };
     runtime.finish(id);

@@ -56,6 +56,7 @@ const result: leads.LeadSearch = {
           description: "<b>Importer</b> of flasks",
         },
       ],
+      directory: false,
       customerMatches: [
         {
           customerId: 1,
@@ -80,6 +81,7 @@ const candidate: leads.LeadCandidate = {
       query: result.query,
     },
   ],
+  evidenceCount: 1,
   customerMatches: [],
   createdAt: "2026-11-30T03:01:00Z",
   updatedAt: "2026-11-30T03:01:00Z",
@@ -167,7 +169,7 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
         }),
       );
     vi.mocked(search.cancelSearchTest).mockImplementation(async () => {
-      fail("已取消搜索测试。已发送的查询无法撤回，应用不再处理其响应。");
+      fail("已取消搜索。已发送的查询无法撤回，应用不再处理其响应。");
       return true;
     });
     render(<LeadWorkspace />);
@@ -233,5 +235,86 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     await userEvent.click(screen.getByRole("button", { name: /已忽略/ }));
     expect(screen.getByText(/beta\.de · 1 条来源/)).toBeVisible();
     expect(screen.getByRole("button", { name: "恢复到已保存" })).toBeVisible();
+  });
+  it("does not get stuck when a snapshot is opened during a search", async () => {
+    let finish: (value: leads.LeadSearch) => void = () => undefined;
+    vi.mocked(leads.listLeadSearches).mockResolvedValue([
+      { id: 1, query: "older", retrievedAt: result.retrievedAt, domains: 0 },
+    ]);
+    vi.mocked(leads.getLeadSearch).mockResolvedValue({
+      ...result,
+      id: 1,
+      query: "older",
+      groups: [],
+    });
+    vi.mocked(leads.searchLeads).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    render(<LeadWorkspace />);
+    await userEvent.type(screen.getByLabelText("产品或服务"), "flask");
+    await userEvent.click(screen.getByRole("button", { name: "生成搜索语句" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "搜索公开企业" }),
+    );
+    await userEvent.click(await screen.findByRole("button", { name: /older/ }));
+    expect(await screen.findByText("搜索结果 · 0 个网站")).toBeVisible();
+    finish(result);
+    // The finished search ends the running state; the opened snapshot stays on screen.
+    expect(
+      await screen.findByRole("button", { name: "搜索公开企业" }),
+    ).toBeEnabled();
+    expect(screen.getByText("搜索结果 · 0 个网站")).toBeVisible();
+  });
+
+  it("offers to cancel a search still running from an earlier visit", async () => {
+    vi.mocked(search.getSearchStatus)
+      .mockResolvedValueOnce({ ...ready, testRunning: true })
+      .mockResolvedValue(ready);
+    render(<LeadWorkspace />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "取消那次搜索" }),
+    );
+    expect(search.cancelSearchTest).toHaveBeenCalled();
+    expect(screen.queryByText(/之前发起的一次搜索/)).not.toBeInTheDocument();
+  });
+
+  it("keeps directory sites unsavable and result badges in sync with the pool", async () => {
+    vi.mocked(leads.searchLeads).mockResolvedValue({
+      ...result,
+      groups: [
+        { ...result.groups[0], pool: { candidateId: 9, status: "saved" } },
+        {
+          domain: "linkedin.com",
+          results: [
+            {
+              title: "Acme",
+              url: "https://linkedin.com/company/acme",
+              description: "",
+            },
+          ],
+          customerMatches: [],
+          pool: null,
+          directory: true,
+        },
+      ],
+    });
+    vi.mocked(leads.listLeadCandidates).mockResolvedValue([candidate]);
+    render(<LeadWorkspace />);
+    await userEvent.type(screen.getByLabelText("产品或服务"), "flask");
+    await userEvent.click(screen.getByRole("button", { name: "生成搜索语句" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "搜索公开企业" }),
+    );
+    expect(await screen.findByText(/平台或目录网站/)).toBeVisible();
+    expect(screen.getByText("已在线索池")).toBeVisible();
+    // Ignoring from the pool updates the open result card.
+    const ignore = screen.getAllByRole("button", { name: "忽略" });
+    await userEvent.click(ignore[ignore.length - 1]);
+    expect(await screen.findByText("已忽略")).toBeVisible();
+    expect(
+      screen.getAllByRole("button", { name: /保存到线索池/ }),
+    ).toHaveLength(1);
   });
 });

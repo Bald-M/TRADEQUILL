@@ -597,16 +597,18 @@ function App() {
                   线索智搜
                 </Button>
               </nav>
-              {customerSection === "records" ? (
+              {/* Both stay mounted so switching sections keeps drafts and in-flight searches. */}
+              <div hidden={customerSection !== "records"}>
                 <CustomerWorkspace
                   snapshot={business.data}
                   refresh={refreshAll}
                   commerce={commerce ?? undefined}
                   openCommerce={openCommerce}
                 />
-              ) : (
+              </div>
+              <div hidden={customerSection !== "leads"}>
                 <LeadWorkspace />
-              )}
+              </div>
             </div>
           )}
 

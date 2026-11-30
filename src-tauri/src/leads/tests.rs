@@ -313,3 +313,116 @@ fn schema_seven_upgrades_to_eight_and_keeps_competitor_reports() {
         .unwrap();
     assert_eq!(leads, 0);
 }
+
+#[test]
+fn groups_by_registrable_domain_and_keeps_directories_unsavable() {
+    let dir = setup();
+    let view = record_search(
+        dir.path().to_path_buf(),
+        criteria(),
+        "q".into(),
+        report(vec![
+            result("Acme shop", "https://shop.acme-tools.de/"),
+            result("Acme Tools", "https://acme-tools.de/about"),
+            result("Brit Supplies", "https://www.brit-supplies.co.uk/"),
+            result("Acme on LinkedIn", "https://de.linkedin.com/company/acme"),
+            result(
+                "Other on LinkedIn",
+                "https://www.linkedin.com/company/other",
+            ),
+        ]),
+    )
+    .unwrap();
+    let domains: Vec<(&str, bool, usize)> = view
+        .groups
+        .iter()
+        .map(|g| (g.domain.as_str(), g.directory, g.results.len()))
+        .collect();
+    assert_eq!(
+        domains,
+        [
+            ("acme-tools.de", false, 2),
+            ("brit-supplies.co.uk", false, 1),
+            ("linkedin.com", true, 2)
+        ]
+    );
+    assert!(mark_candidate(
+        dir.path().to_path_buf(),
+        view.id,
+        "linkedin.com".into(),
+        CandidateStatus::Saved,
+    )
+    .unwrap_err()
+    .contains("平台或目录"));
+}
+
+#[test]
+fn duplicate_hints_use_meaningful_signals_only() {
+    let dir = setup();
+    // Hyphenated domain vs company name; mail subdomain vs site.
+    customer(
+        dir.path(),
+        "Anna Schmidt",
+        "Acme Tools GmbH",
+        "anna@mail.acme-tools.de",
+    );
+    // A lone given name or one generic word must not flag every title.
+    customer(dir.path(), "Hans", "Trading Co", "hans@hotmail.co.uk");
+    let view = record_search(
+        dir.path().to_path_buf(),
+        criteria(),
+        "q".into(),
+        report(vec![
+            result(
+                "Acme Tools – Hans trading partner",
+                "https://acme-tools.de/",
+            ),
+            result("Store", "https://store.example.com/"),
+        ]),
+    )
+    .unwrap();
+    let acme = &view.groups[0].customer_matches;
+    assert_eq!(acme.len(), 1, "{acme:?}");
+    assert!(acme[0].reasons.iter().any(|r| r.contains("邮箱域名")));
+    assert!(acme[0].reasons.iter().any(|r| r.contains("与域名一致")));
+    assert!(view.groups[1].customer_matches.is_empty());
+}
+
+#[test]
+fn generated_queries_stay_within_the_send_limit() {
+    let mut long = criteria();
+    long.product = "x".repeat(120);
+    long.exclusions = (0..10).map(|n| format!("{n}{}", "y".repeat(30))).collect();
+    assert!(build_query(long).unwrap_err().contains("超过 300"));
+    let mut quotes = criteria();
+    quotes.product = "\"\"".into();
+    assert!(build_query(quotes).is_err());
+    let mut quoted_exclusion = criteria();
+    quoted_exclusion.exclusions = vec!["\"".into()];
+    assert!(!build_query(quoted_exclusion).unwrap().contains("-\"\""));
+}
+
+#[test]
+fn lists_only_the_newest_evidence_with_the_full_count() {
+    let dir = setup();
+    for n in 0..5 {
+        let view = record_search(
+            dir.path().to_path_buf(),
+            criteria(),
+            format!("q{n}"),
+            report(vec![result("Alpha", &format!("https://alpha.de/p{n}"))]),
+        )
+        .unwrap();
+        mark_candidate(
+            dir.path().to_path_buf(),
+            view.id,
+            "alpha.de".into(),
+            CandidateStatus::Saved,
+        )
+        .unwrap();
+    }
+    let pool = list_candidates(dir.path().to_path_buf()).unwrap();
+    assert_eq!(pool[0].evidence_count, 5);
+    assert_eq!(pool[0].evidence.len(), 3);
+    assert_eq!(pool[0].evidence[0].query, "q4", "newest first");
+}

@@ -43,7 +43,12 @@ export function LeadWorkspace() {
   const [exclusionText, setExclusionText] = useState("");
   const [query, setQuery] = useState("");
   const [queryFor, setQueryFor] = useState<string | null>(null);
+  // The conditions the shown query was generated from; these are what a search sends.
+  const [queryCriteria, setQueryCriteria] = useState<LeadCriteria | null>(null);
   const [running, setRunning] = useState(false);
+  // A search started before this view mounted (e.g. after switching sections).
+  const [background, setBackground] = useState(false);
+  const [busyDomain, setBusyDomain] = useState<string | null>(null);
   const [search, setSearch] = useState<LeadSearch | null>(null);
   const [history, setHistory] = useState<LeadSearchSummary[]>([]);
   const [pool, setPool] = useState<LeadCandidate[] | null>(null);
@@ -51,7 +56,8 @@ export function LeadWorkspace() {
   const [poolFilter, setPoolFilter] = useState("");
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
-  const generation = useRef(0);
+  const searchRequest = useRef(0);
+  const viewRequest = useRef(0);
 
   const currentCriteria: LeadCriteria = {
     ...criteria,
@@ -70,7 +76,8 @@ export function LeadWorkspace() {
 
   useEffect(() => {
     getSearchStatus().then(
-      (status) =>
+      (status) => {
+        setBackground(status.testRunning);
         setReadiness(
           status.settings.enabled && status.credentialStored
             ? { kind: "ready" }
@@ -79,7 +86,8 @@ export function LeadWorkspace() {
                 message:
                   "公开搜索未启用或未保存 Brave Search API Key。请先在「设置」中启用并测试连接。线索池仍可查看。",
               },
-        ),
+        );
+      },
       (failure) =>
         setReadiness({ kind: "blocked", message: catalogError(failure) }),
     );
@@ -94,47 +102,67 @@ export function LeadWorkspace() {
     try {
       setQuery(await previewLeadQuery(currentCriteria));
       setQueryFor(criteriaKey);
+      setQueryCriteria(currentCriteria);
     } catch (failure) {
       setError(catalogError(failure));
     }
   };
 
-  const run = async (input = { criteria: currentCriteria, query }) => {
-    const request = ++generation.current;
+  const run = async (input: { criteria: LeadCriteria; query: string }) => {
+    const request = ++searchRequest.current;
+    const view = viewRequest.current;
     setRunning(true);
     setError("");
     setMessage("");
     try {
       const next = await searchLeads(input);
-      if (request !== generation.current) return;
-      setSearch(next);
-      refreshLists().catch(() => undefined);
+      // Show it unless the user opened another snapshot meanwhile; it is in history either way.
+      if (view === viewRequest.current) setSearch(next);
     } catch (failure) {
       // Keep the previous results; a failed or cancelled search adds nothing.
-      if (request === generation.current)
-        setError(`搜索未完成：${catalogError(failure)}`);
+      setError(`搜索未完成：${catalogError(failure)}`);
     } finally {
-      if (request === generation.current) setRunning(false);
+      if (request === searchRequest.current) setRunning(false);
+      refreshLists().catch(() => undefined);
     }
+  };
+
+  const checkBackground = async () => {
+    const status = await getSearchStatus().catch(() => null);
+    if (status) setBackground(status.testRunning);
   };
 
   const cancel = async () => {
     await cancelSearchTest().catch(() => false);
+    if (background) await checkBackground();
   };
 
   const openSnapshot = async (id: number) => {
-    const request = ++generation.current;
+    const request = ++viewRequest.current;
     setError("");
     try {
       const next = await getLeadSearch(id);
-      if (request === generation.current) setSearch(next);
+      if (request === viewRequest.current) setSearch(next);
     } catch (failure) {
-      if (request === generation.current) setError(catalogError(failure));
+      if (request === viewRequest.current) setError(catalogError(failure));
     }
   };
 
+  const patchResults = (domain: string, pool: ResultGroup["pool"]) =>
+    setSearch((current) =>
+      current
+        ? {
+            ...current,
+            groups: current.groups.map((g) =>
+              g.domain === domain ? { ...g, pool } : g,
+            ),
+          }
+        : current,
+    );
+
   const mark = async (group: ResultGroup, status: CandidateStatus) => {
-    if (!search) return;
+    if (!search || busyDomain) return;
+    setBusyDomain(group.domain);
     setError("");
     try {
       const candidate = await markLeadCandidate(
@@ -142,27 +170,21 @@ export function LeadWorkspace() {
         group.domain,
         status,
       );
-      setSearch((current) =>
-        current && current.id === search.id
-          ? {
-              ...current,
-              groups: current.groups.map((g) =>
-                g.domain === group.domain
-                  ? { ...g, pool: { candidateId: candidate.id, status } }
-                  : g,
-              ),
-            }
-          : current,
-      );
+      patchResults(group.domain, { candidateId: candidate.id, status });
       setMessage(
         status === "saved"
           ? `已将 ${group.domain} 保存到线索池（未创建客户）。`
           : `已忽略 ${group.domain}，可在线索池「已忽略」中恢复。`,
       );
-      await refreshLists();
     } catch (failure) {
       setError(catalogError(failure));
+      return;
+    } finally {
+      setBusyDomain(null);
     }
+    refreshLists().catch((failure) =>
+      setError(`已保存，但线索池刷新失败：${catalogError(failure)}`),
+    );
   };
 
   const setStatus = async (
@@ -175,6 +197,7 @@ export function LeadWorkspace() {
       setPool((current) =>
         (current ?? []).map((c) => (c.id === next.id ? next : c)),
       );
+      patchResults(next.domain, { candidateId: next.id, status: next.status });
     } catch (failure) {
       setError(catalogError(failure));
     }
@@ -205,6 +228,24 @@ export function LeadWorkspace() {
         <p role="status" className="text-sm text-muted-foreground">
           {readiness.message}
         </p>
+      )}
+      {background && !running && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-2 text-sm"
+        >
+          <span>之前发起的一次搜索仍在进行；结束后会出现在最近搜索中。</span>
+          <Button variant="outline" size="sm" onClick={() => void cancel()}>
+            取消那次搜索
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => void checkBackground()}
+          >
+            刷新状态
+          </Button>
+        </div>
       )}
       <ErrorNotice message={error} />
       {message && (
@@ -289,17 +330,34 @@ export function LeadWorkspace() {
                   onChange={(e) => setQuery(e.target.value)}
                 />
               </Field>
+              <p className="text-xs text-muted-foreground">
+                国家参数：
+                {queryCriteria?.country
+                  ? (countries.find(
+                      ([code]) => code === queryCriteria.country,
+                    )?.[1] ?? queryCriteria.country) +
+                    `（${queryCriteria.country}）`
+                  : "不限"}
+                ，按生成语句时的条件发送。
+              </p>
               {queryFor !== criteriaKey && (
                 <p className="text-xs text-muted-foreground">
-                  搜索条件已修改，可重新生成语句；当前语句会按原样发送。
+                  搜索条件已修改但未重新生成；搜索仍按上面的语句和国家参数发送。
                 </p>
               )}
               <div className="flex flex-wrap gap-2">
                 <Button
                   disabled={
-                    readiness.kind !== "ready" || running || !query.trim()
+                    readiness.kind !== "ready" ||
+                    running ||
+                    background ||
+                    !query.trim() ||
+                    !queryCriteria
                   }
-                  onClick={() => void run()}
+                  onClick={() =>
+                    queryCriteria &&
+                    void run({ criteria: queryCriteria, query })
+                  }
                 >
                   {running ? (
                     <LoaderCircle
@@ -337,7 +395,7 @@ export function LeadWorkspace() {
           <Button
             variant="ghost"
             size="sm"
-            disabled={readiness.kind !== "ready" || running}
+            disabled={readiness.kind !== "ready" || running || background}
             onClick={() =>
               void run({ criteria: search.criteria, query: search.query })
             }
@@ -354,6 +412,7 @@ export function LeadWorkspace() {
                 <li key={group.domain}>
                   <ResultCard
                     group={group}
+                    busy={busyDomain === group.domain}
                     onMark={(status) => void mark(group, status)}
                   />
                 </li>
@@ -438,8 +497,8 @@ export function LeadWorkspace() {
                           {candidate.name}
                         </p>
                         <p className="break-all text-xs text-muted-foreground">
-                          {candidate.domain} · {candidate.evidence.length}{" "}
-                          条来源 · 更新于 {formatTime(candidate.updatedAt)}
+                          {candidate.domain} · {candidate.evidenceCount} 条来源
+                          · 更新于 {formatTime(candidate.updatedAt)}
                         </p>
                       </div>
                       <Button
@@ -456,8 +515,8 @@ export function LeadWorkspace() {
                       </Button>
                     </div>
                     <Matches matches={candidate.customerMatches} />
-                    {candidate.evidence.slice(0, 3).map((e) => (
-                      <div key={e.url} className="border-l-2 pl-3">
+                    {candidate.evidence.map((e, index) => (
+                      <div key={index} className="border-l-2 pl-3">
                         <p className="break-words">{e.title}</p>
                         <p className="break-all text-xs text-muted-foreground">
                           {e.url}
@@ -502,9 +561,11 @@ function Matches({ matches }: { matches: CustomerMatch[] }) {
 
 function ResultCard({
   group,
+  busy,
   onMark,
 }: {
   group: ResultGroup;
+  busy: boolean;
   onMark: (status: CandidateStatus) => void;
 }) {
   return (
@@ -519,8 +580,13 @@ function ResultCard({
           )}
         </div>
         <Matches matches={group.customerMatches} />
-        {group.results.map((r) => (
-          <div key={r.url} className="border-l-2 pl-3">
+        {group.directory && (
+          <p className="text-xs text-muted-foreground">
+            平台或目录网站：可能列出多家企业，不能作为单个企业保存。请从具体企业官网的结果保存。
+          </p>
+        )}
+        {group.results.map((r, index) => (
+          <div key={index} className="border-l-2 pl-3">
             <p className="break-words">{r.title}</p>
             <p className="break-all text-xs text-muted-foreground">{r.url}</p>
             <p className="break-words text-xs leading-5 text-muted-foreground">
@@ -529,15 +595,25 @@ function ResultCard({
           </div>
         ))}
         <div className="flex flex-wrap gap-2">
-          {group.pool?.status !== "saved" && (
-            <Button size="sm" variant="outline" onClick={() => onMark("saved")}>
+          {!group.directory && group.pool?.status !== "saved" && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => onMark("saved")}
+            >
               {group.pool?.status === "ignored"
                 ? "恢复并保存到线索池"
                 : "保存到线索池"}
             </Button>
           )}
-          {group.pool?.status !== "ignored" && (
-            <Button size="sm" variant="ghost" onClick={() => onMark("ignored")}>
+          {!group.directory && group.pool?.status !== "ignored" && (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => onMark("ignored")}
+            >
               忽略
             </Button>
           )}
