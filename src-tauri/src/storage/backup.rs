@@ -212,7 +212,8 @@ fn write_archive(staging: &Path, manifest: &Manifest, target: &Path) -> Result<(
         let options = |size: u64| {
             SimpleFileOptions::default()
                 .compression_method(CompressionMethod::Deflated)
-                .large_file(size >= u64::from(u32::MAX))
+                // Margin for deflate output that grows past the 4 GiB ZIP64 threshold.
+                .large_file(size >= 1 << 31)
         };
         let mut zip = ZipWriter::new(File::create(&partial)?);
         zip.start_file(MANIFEST, options(0))?;
@@ -300,11 +301,13 @@ fn prune_safety_backups(directory: &Path) {
         })
         .map(|entry| {
             let modified = entry.metadata().and_then(|meta| meta.modified()).ok();
-            (modified, entry.file_name(), entry.path())
+            // Same-second names get a "-2" suffix, so longer names are newer on a timestamp tie.
+            let name = entry.file_name();
+            (modified, name.len(), name, entry.path())
         })
         .collect();
     backups.sort_by(|left, right| right.cmp(left));
-    for (_, _, path) in backups.into_iter().skip(SAFETY_KEEP) {
+    for (_, _, _, path) in backups.into_iter().skip(SAFETY_KEEP) {
         let _ = fs::remove_file(path);
     }
 }

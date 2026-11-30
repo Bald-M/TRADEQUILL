@@ -588,6 +588,12 @@ fn backup_customer_names(backup: &Path) -> Vec<String> {
     names
 }
 
+/// Loads share the process-wide data gate, so tests that take it run one at a time.
+fn gate_serial() -> std::sync::MutexGuard<'static, ()> {
+    static GATE_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    GATE_TESTS.lock().unwrap_or_else(|error| error.into_inner())
+}
+
 fn local_target() -> TempData {
     let target = TempData::new();
     save_customer(target.0.clone(), customer("Local contact")).expect("local customer");
@@ -602,6 +608,7 @@ fn current_source(name: &str) -> TempData {
 
 #[test]
 fn imports_and_migrates_selected_database_after_safety_backup() {
+    let _serial = gate_serial();
     let source = TempData::new();
     drop(legacy_schema2(&source));
     let source_file = source.0.join("tradequill.sqlite3");
@@ -609,7 +616,8 @@ fn imports_and_migrates_selected_database_after_safety_backup() {
     let source_modified = fs::metadata(&source_file).unwrap().modified().unwrap();
     let target = local_target();
 
-    let backup = PathBuf::from(import_database(target.0.clone(), &source_file).expect("import"));
+    let name = import_database(target.0.clone(), &source_file).expect("import");
+    let backup = target.0.join("safety-backups").join(&name);
 
     assert_eq!(customer_names(&target), vec!["Legacy contact"]);
     assert_eq!(
@@ -621,8 +629,6 @@ fn imports_and_migrates_selected_database_after_safety_backup() {
         fs::metadata(&source_file).unwrap().modified().unwrap(),
         source_modified
     );
-    assert_eq!(backup.parent().unwrap(), target.0.join("safety-backups"));
-    let name = backup.file_name().unwrap().to_string_lossy().into_owned();
     assert!(
         name.starts_with("恢复前-") && name.ends_with(".tqbackup"),
         "{name}"
@@ -634,6 +640,7 @@ fn imports_and_migrates_selected_database_after_safety_backup() {
 
 #[test]
 fn rejects_invalid_databases_without_touching_local_data() {
+    let _serial = gate_serial();
     let target = local_target();
     let other = TempData::new();
     fs::create_dir_all(&other.0).unwrap();
@@ -669,6 +676,7 @@ fn rejects_invalid_databases_without_touching_local_data() {
 
 #[test]
 fn migration_failure_keeps_local_data_and_removes_staging() {
+    let _serial = gate_serial();
     let source = TempData::new();
     let connection = legacy_schema2(&source);
     connection
@@ -688,6 +696,7 @@ fn migration_failure_keeps_local_data_and_removes_staging() {
 
 #[test]
 fn failed_replacement_rolls_back_at_every_step() {
+    let _serial = gate_serial();
     let source = current_source("Remote contact");
     for step in [
         restore::Step::MovedAside,
@@ -743,6 +752,67 @@ fn restart_rolls_back_a_killed_swap_and_finishes_a_committed_one() {
 }
 
 #[test]
+fn restart_rolls_back_a_swap_killed_halfway_and_drops_the_stray_journal() {
+    let target = local_target();
+    restore::simulate_killed_after_database_moved(&target.0);
+    initialize(target.0.clone()).unwrap();
+    assert_eq!(customer_names(&target), vec!["Local contact"]);
+    assert!(!target.0.join("tradequill.sqlite3-journal").exists());
+    assert!(target.0.join("attachments").is_dir());
+    assert!(restore::leftovers(&target.0).is_empty());
+}
+
+#[test]
+fn verification_rejects_tampered_backups() {
+    let _serial = gate_serial();
+    let target = local_target();
+    let source = current_source("Remote contact");
+    let name =
+        import_database(target.0.clone(), &source.0.join("tradequill.sqlite3")).expect("import");
+    let original = target.0.join("safety-backups").join(name);
+    let mut archive = zip::ZipArchive::new(fs::File::open(&original).unwrap()).unwrap();
+    let mut entries = Vec::new();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+        entries.push((entry.name().unwrap().into_owned(), bytes));
+    }
+    type Entries = Vec<(String, Vec<u8>)>;
+    let rewrite = |label: &str, change: &dyn Fn(&mut Entries)| {
+        let mut changed = entries.clone();
+        change(&mut changed);
+        let path = target.0.join(format!("{label}.tqbackup"));
+        let mut writer = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        for (entry, bytes) in &changed {
+            writer
+                .start_file(entry.as_str(), zip::write::SimpleFileOptions::default())
+                .unwrap();
+            std::io::Write::write_all(&mut writer, bytes).unwrap();
+        }
+        writer.finish().unwrap();
+        path
+    };
+    let flipped = rewrite("flipped", &|entries| {
+        let database = entries
+            .iter_mut()
+            .find(|(name, _)| name.starts_with("data/"))
+            .unwrap();
+        database.1[200] ^= 0xff;
+    });
+    let extra = rewrite("extra", &|entries| {
+        entries.push(("attachments/unlisted.txt".into(), b"x".to_vec()))
+    });
+    let missing = rewrite("missing", &|entries| {
+        entries.retain(|(name, _)| !name.starts_with("data/"))
+    });
+    for path in [flipped, extra, missing] {
+        assert!(backup::verify_archive(&path).is_err(), "{path:?}");
+    }
+    assert!(backup::verify_archive(&original).is_ok());
+}
+
+#[test]
 fn startup_removes_staging_but_keeps_previous_data_without_journal() {
     let target = TempData::new();
     for folder in [
@@ -758,14 +828,14 @@ fn startup_removes_staging_but_keeps_previous_data_without_journal() {
 
 #[test]
 fn keeps_only_the_three_newest_safety_backups() {
+    let _serial = gate_serial();
     let target = local_target();
     let source = current_source("Remote contact");
     let mut created = Vec::new();
     for _ in 0..4 {
-        created.push(PathBuf::from(
-            import_database(target.0.clone(), &source.0.join("tradequill.sqlite3"))
-                .expect("import"),
-        ));
+        let name = import_database(target.0.clone(), &source.0.join("tradequill.sqlite3"))
+            .expect("import");
+        created.push(target.0.join("safety-backups").join(name));
     }
     let mut kept: Vec<PathBuf> = fs::read_dir(target.0.join("safety-backups"))
         .unwrap()
@@ -779,6 +849,7 @@ fn keeps_only_the_three_newest_safety_backups() {
 
 #[test]
 fn commands_are_rejected_while_data_is_replaced() {
+    let _serial = gate_serial();
     let exclusive = exclusive_access();
     let error = shared_access().expect_err("gate is held");
     assert!(error.contains("请稍后重试"), "{error}");

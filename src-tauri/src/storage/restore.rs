@@ -50,7 +50,12 @@ pub(super) enum Step {
 pub(super) type Fault<'a> = &'a dyn Fn(Step) -> Result<(), String>;
 
 /// Handles what an interrupted replacement left behind, before any connection opens (section 4.5).
+/// Serialized: every connection opens through here, so a rollback never runs twice at once or
+/// under an open connection.
 pub(super) fn recover(data_dir: &Path) -> Result<(), String> {
+    let mut cleaned = CLEANED_DIRS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     match fs::read(data_dir.join(JOURNAL)) {
         Ok(bytes) => {
             let journal: Journal = serde_json::from_slice(&bytes)
@@ -66,9 +71,6 @@ pub(super) fn recover(data_dir: &Path) -> Result<(), String> {
         Err(error) => return Err(format!("无法读取恢复日志：{error}")),
     }
     // Staging folders are only removed once per process, so they never vanish under a running load.
-    let mut cleaned = CLEANED_DIRS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
     if !cleaned.iter().any(|dir| dir == data_dir) {
         let _ = fs::remove_dir_all(data_dir.join(RESTORE_STAGING));
         let _ = fs::remove_dir_all(data_dir.join(backup::BACKUP_STAGING));
@@ -78,7 +80,7 @@ pub(super) fn recover(data_dir: &Path) -> Result<(), String> {
 }
 
 /// Replaces local data with a validated copy of a user-selected database file. The file is opened
-/// read-only and copied once. Returns the path of the safety backup of the previous data.
+/// read-only and copied once. Returns the file name of the safety backup in `safety-backups/`.
 pub fn import_database(data_dir: PathBuf, source: &Path) -> Result<String, String> {
     import_with(data_dir, source, &|_| Ok(()))
 }
@@ -88,7 +90,11 @@ pub(super) fn import_with(
     source: &Path,
     fault: Fault<'_>,
 ) -> Result<String, String> {
-    initialize(data_dir.clone())?;
+    {
+        // Recovery must not run while another load holds the exclusive gate mid-swap.
+        let _access = super::shared_access()?;
+        initialize(data_dir.clone())?;
+    }
     let id = unique_id();
     let staging = StagingDir(data_dir.join(RESTORE_STAGING).join(&id));
     stage_database(source, &staging.0).map_err(|error| format!("{error}本机数据未改动。"))?;
@@ -104,7 +110,8 @@ pub(super) fn import_with(
     replace_with(&data_dir, &staging.0, &id, fault).map_err(|error| {
         format!("加载失败：{error}。已保留原有数据，安全备份为 {safety_name}。")
     })?;
-    Ok(safety.to_string_lossy().into_owned())
+    ROLLED_BACK.store(false, Ordering::Relaxed);
+    Ok(safety_name)
 }
 
 /// Validates the selected file and prepares a migrated copy plus an empty `attachments/`.
@@ -151,13 +158,14 @@ fn replace_with(data_dir: &Path, staged: &Path, id: &str, fault: Fault<'_>) -> R
     if data_dir.join(format!("{DATABASE}-journal")).exists() {
         return Err("本机数据库有未完成的写入，请重启应用后重试".into());
     }
-    let previous = data_dir.join(RESTORE_PREVIOUS).join(id);
-    fs::create_dir_all(&previous).map_err(|error| error.to_string())?;
+    // Journal first, so a crash right after it leaves nothing that no journal points to.
     write_journal(data_dir, id, JournalState::Swapping)
         .map_err(|error| format!("无法写入恢复日志：{error}"))?;
+    let previous = data_dir.join(RESTORE_PREVIOUS).join(id);
 
     let swap = || -> Result<(), String> {
         let io = |error: io::Error| error.to_string();
+        fs::create_dir_all(&previous).map_err(io)?;
         for name in [DATABASE, ATTACHMENTS] {
             if data_dir.join(name).exists() {
                 fs::rename(data_dir.join(name), previous.join(name)).map_err(io)?;
@@ -187,7 +195,11 @@ fn replace_with(data_dir: &Path, staged: &Path, id: &str, fault: Fault<'_>) -> R
         }
         Err(error) => {
             roll_back(data_dir, id).map_err(|rollback| {
-                format!("{error}；回滚未完成（{rollback}），重启应用会再次尝试恢复原有数据")
+                // The journal stays; block every command so the next start rolls back first.
+                super::block_until_restart();
+                format!(
+                    "{error}；回滚未完成（{rollback}），请重启应用，启动时会再次尝试恢复原有数据"
+                )
             })?;
             finish(data_dir, id);
             Err(error)
@@ -263,6 +275,18 @@ pub(super) fn simulate_killed_swap(data_dir: &Path, replacement_db: &Path, commi
     if committed {
         write_journal(data_dir, &id, JournalState::Committed).unwrap();
     }
+}
+
+/// State when the process was killed after the database was moved aside but before the
+/// attachments were, with a stray journal of the replacement database.
+#[cfg(test)]
+pub(super) fn simulate_killed_after_database_moved(data_dir: &Path) {
+    let id = unique_id();
+    let previous = data_dir.join(RESTORE_PREVIOUS).join(&id);
+    write_journal(data_dir, &id, JournalState::Swapping).unwrap();
+    fs::create_dir_all(&previous).unwrap();
+    fs::rename(data_dir.join(DATABASE), previous.join(DATABASE)).unwrap();
+    fs::write(data_dir.join(format!("{DATABASE}-journal")), b"stray").unwrap();
 }
 
 #[cfg(test)]

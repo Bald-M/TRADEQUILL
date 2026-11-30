@@ -172,7 +172,10 @@ function App() {
   }, [storage.kind, refreshCommerce, page]);
 
   useEffect(() => {
-    if (page !== "settings") setImportState({ kind: "idle" });
+    if (page !== "settings")
+      setImportState((state) =>
+        state.kind === "busy" ? state : { kind: "idle" },
+      );
   }, [page]);
 
   const refreshAll = async () => {
@@ -194,7 +197,7 @@ function App() {
       }
       setImportState({
         kind: "done",
-        message: `已加载所选数据库。原数据的安全备份：${backup}`,
+        message: `已加载所选数据库。原数据的安全备份：safety-backups/${backup}`,
       });
       retry();
     } catch (error) {

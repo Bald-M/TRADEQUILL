@@ -5,7 +5,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
     },
     time::Duration,
@@ -225,17 +225,28 @@ pub struct ReminderSummary {
     overdue: i64,
 }
 
-/// Initialize only the application-owned directory. Never accept a path from the UI.
 /// Business commands hold this shared; replacing the data holds it exclusively (backup spec 3.1).
 static DATA_GATE: RwLock<()> = RwLock::new(());
 static ID_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+static NEEDS_RESTART: AtomicBool = AtomicBool::new(false);
+
 /// Fails at once instead of queueing while local data is being replaced.
 pub fn shared_access() -> Result<RwLockReadGuard<'static, ()>, String> {
+    if NEEDS_RESTART.load(Ordering::Relaxed) {
+        return Err("上次替换本机数据未能回滚，请重启应用以恢复原有数据。".into());
+    }
     match DATA_GATE.try_read() {
         Ok(guard) => Ok(guard),
         Err(TryLockError::Poisoned(error)) => Ok(error.into_inner()),
         Err(TryLockError::WouldBlock) => Err("正在替换本机数据，请稍后重试。".into()),
+    }
+}
+
+/// After a failed rollback only a restart may touch the data again (startup recovery runs first).
+fn block_until_restart() {
+    if !cfg!(test) {
+        NEEDS_RESTART.store(true, Ordering::Relaxed);
     }
 }
 
@@ -265,6 +276,7 @@ impl Drop for StagingDir {
     }
 }
 
+/// Initialize only the application-owned directory. Never accept a path from the UI.
 pub fn initialize(data_dir: PathBuf) -> Result<WorkspaceStatus, String> {
     fs::create_dir_all(&data_dir).map_err(|error| format!("无法打开本地工作区：{error}"))?;
     restore::recover(&data_dir)?;

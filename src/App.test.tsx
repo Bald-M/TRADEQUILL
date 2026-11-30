@@ -111,16 +111,14 @@ describe("Settings database import", () => {
   }
 
   it("reconnects the workspace and shows the backup after loading", async () => {
-    mockedImportDatabase.mockResolvedValue(
-      "/tmp/safety-backups/恢复前-20261130-101010.tqbackup",
-    );
+    mockedImportDatabase.mockResolvedValue("恢复前-20261130-101010.tqbackup");
     const user = await openSettings();
 
     await user.click(screen.getByRole("button", { name: "选择文件…" }));
 
     expect(
       await screen.findByText(
-        /安全备份：\/tmp\/safety-backups\/恢复前-20261130-101010\.tqbackup/,
+        /安全备份：safety-backups\/恢复前-20261130-101010\.tqbackup/,
       ),
     ).toBeInTheDocument();
     await waitFor(() =>
