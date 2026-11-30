@@ -17,6 +17,8 @@ const MAX_MANAGED_BYTES: i64 = 500 * 1024 * 1024;
 const PDF_TIMEOUT: Duration = Duration::from_secs(10);
 const PDF_WORKER_FLAG: &str = "--tradequill-extract-pdf";
 
+pub(crate) mod content;
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductParameter {
@@ -273,8 +275,8 @@ fn ensure_managed_capacity(connection: &Connection, max_bytes: i64) -> Result<()
     let total: i64 = connection
         .query_row(
             "SELECT
-            COALESCE((SELECT sum(length(file_bytes)) FROM knowledge_versions),0) +
-            COALESCE((SELECT sum(length(CAST(text AS BLOB))) FROM knowledge_pages),0) +
+            COALESCE((SELECT sum(length(file_bytes)) FROM knowledge_contents),0) +
+            COALESCE((SELECT sum(length(CAST(text AS BLOB))) FROM knowledge_content_pages),0) +
             COALESCE((SELECT sum(length(file_bytes)+length(CAST(pages_json AS BLOB)))
                 FROM knowledge_import_previews),0)",
             [],
@@ -533,8 +535,9 @@ fn read_pages(
 ) -> Result<Vec<KnowledgePage>, String> {
     let mut statement = connection
         .prepare(
-            "SELECT page,text FROM knowledge_pages
-        WHERE document_id=?1 AND version=?2 ORDER BY page",
+            "SELECT p.page,p.text FROM knowledge_content_pages p
+        JOIN knowledge_versions v ON v.content_id=p.content_id
+        WHERE v.document_id=?1 AND v.version=?2 ORDER BY p.page",
         )
         .map_err(db_error)?;
     let rows = statement
@@ -825,8 +828,7 @@ struct VersionContent {
     format: String,
     file_name: String,
     digest: String,
-    bytes: Option<Vec<u8>>,
-    pages: Vec<KnowledgePage>,
+    content_id: i64,
 }
 
 fn version_content(
@@ -842,8 +844,7 @@ fn version_content(
             format: "text".into(),
             file_name: String::new(),
             digest: String::new(),
-            bytes: None,
-            pages,
+            content_id: content::store(transaction, None, &pages).map_err(db_error)?,
         });
     }
     if let Some(token) = &input.preview_token {
@@ -857,19 +858,24 @@ fn version_content(
             format,
             file_name,
             digest,
-            bytes: Some(bytes),
-            pages: serde_json::from_str(&pages).map_err(|_| "提取预览数据无效，请重新导入。")?,
+            content_id: content::store(
+                transaction,
+                Some(&bytes),
+                &serde_json::from_str::<Vec<KnowledgePage>>(&pages)
+                    .map_err(|_| "提取预览数据无效，请重新导入。")?,
+            )
+            .map_err(db_error)?,
         });
     }
     // A metadata-only revision reuses the controlled original and parsed pages.
     let id = input.id.ok_or("请先选择文件并检查提取预览。")?;
-    let (format, file_name, digest, bytes, version) = transaction
+    let (format, file_name, digest, content_id) = transaction
         .query_row(
-            "SELECT v.format,v.file_name,v.digest,v.file_bytes,v.version FROM knowledge_versions v
+            "SELECT v.format,v.file_name,v.digest,v.content_id FROM knowledge_versions v
          JOIN knowledge_documents d ON d.id=v.document_id AND d.current_version=v.version
          WHERE d.id=?1 AND d.deleted=0 AND d.kind='file'",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()
         .map_err(db_error)?
@@ -878,8 +884,7 @@ fn version_content(
         format,
         file_name,
         digest,
-        bytes,
-        pages: read_pages(transaction, id, version)?,
+        content_id,
     })
 }
 
@@ -979,7 +984,7 @@ fn save_knowledge_with_capacity(
     };
     transaction
         .execute(
-            "INSERT INTO knowledge_versions(document_id,version,format,file_name,digest,file_bytes)
+            "INSERT INTO knowledge_versions(document_id,version,format,file_name,digest,content_id)
         VALUES(?1,?2,?3,?4,?5,?6)",
             params![
                 id,
@@ -987,19 +992,10 @@ fn save_knowledge_with_capacity(
                 content.format,
                 content.file_name,
                 content.digest,
-                content.bytes
+                content.content_id
             ],
         )
         .map_err(db_error)?;
-    for page in content.pages {
-        transaction
-            .execute(
-                "INSERT INTO knowledge_pages(document_id,version,page,text)
-        VALUES(?1,?2,?3,?4)",
-                params![id, version, page.page, page.text],
-            )
-            .map_err(db_error)?;
-    }
     if let Some(token) = input.preview_token {
         transaction
             .execute(
@@ -1048,15 +1044,15 @@ pub fn delete_knowledge(data_dir: PathBuf, document_id: i64) -> Result<(), Strin
     }
     transaction
         .execute(
-            "DELETE FROM knowledge_import_previews WHERE digest IN
-        (SELECT digest FROM knowledge_versions WHERE document_id=?1)",
+            "DELETE FROM knowledge_versions WHERE document_id=?1",
             [document_id],
         )
         .map_err(db_error)?;
     transaction
         .execute(
-            "DELETE FROM knowledge_versions WHERE document_id=?1",
-            [document_id],
+            "DELETE FROM knowledge_contents WHERE NOT EXISTS
+         (SELECT 1 FROM knowledge_versions v WHERE v.content_id=knowledge_contents.id)",
+            [],
         )
         .map_err(db_error)?;
     // Keep only a minimal tombstone so saved answers can report deleted sources.

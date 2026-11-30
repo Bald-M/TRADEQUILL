@@ -261,11 +261,13 @@ pub(super) fn recover(data_dir: &Path) -> Result<(), String> {
                 .map_err(|_| "恢复日志无法读取，已停止打开数据，请联系维护者处理。".to_string())?;
             validate_journal(data_dir, &journal)?;
             if journal.state == JournalState::Swapping {
-                roll_back(data_dir, &journal.id)
-                    .map_err(|error| format!("无法回滚上次未完成的替换：{error}"))?;
+                roll_back(data_dir, &journal.id).map_err(|error| {
+                    super::block_until_restart();
+                    format!("无法回滚上次未完成的替换：{error}；请重启应用后再次尝试恢复")
+                })?;
                 ROLLED_BACK.store(true, Ordering::Relaxed);
             }
-            finish(data_dir, &journal.id);
+            finish(data_dir, &journal.id)?;
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("无法读取恢复日志：{error}")),
@@ -471,7 +473,8 @@ fn replace_with(data_dir: &Path, staged: &Path, id: &str, fault: Fault<'_>) -> R
             super::block_until_restart();
             format!("{error}；回滚未完成（{rollback}），请重启应用，启动时会再次尝试恢复原有数据")
         })?;
-        finish(data_dir, id);
+        finish(data_dir, id)
+            .map_err(|cleanup| format!("{error}；原有数据已回到原位，但{cleanup}"))?;
         Err(format!("{error}。已保留原有数据"))
     };
     if let Err(error) = write_journal_with(data_dir, id, JournalState::Swapping, fault) {
@@ -521,7 +524,7 @@ fn replace_with(data_dir: &Path, staged: &Path, id: &str, fault: Fault<'_>) -> R
     }
     match write_journal_with(data_dir, id, JournalState::Committed, fault) {
         Ok(()) => {
-            finish(data_dir, id);
+            finish(data_dir, id).map_err(|cleanup| format!("新数据已替换，但{cleanup}"))?;
             Ok(())
         }
         Err(error) if error.installed => {
@@ -573,26 +576,46 @@ fn roll_back(data_dir: &Path, id: &str) -> io::Result<()> {
     let previous = data_dir.join(RESTORE_PREVIOUS).join(id);
     for name in [DATABASE, ATTACHMENTS] {
         let saved = previous.join(name);
-        if fs::symlink_metadata(&saved).is_ok() {
-            remove_path(&data_dir.join(name))?;
-            fs::rename(saved, data_dir.join(name))?;
+        match fs::symlink_metadata(&saved) {
+            Ok(_) => {
+                remove_path(&data_dir.join(name))?;
+                fs::rename(saved, data_dir.join(name))?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
         }
     }
     // A journal left here belongs to the replacement database and must not touch the original.
     remove_path(&data_dir.join(format!("{DATABASE}-journal")))?;
-    if previous.is_dir() {
-        sync_directory(&previous)?;
+    match fs::symlink_metadata(&previous) {
+        Ok(metadata) if metadata.is_dir() => sync_directory(&previous)?,
+        Ok(_) => return Err(io::Error::other("恢复前副本不是普通目录")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
     sync_directory(data_dir)
 }
 
-/// Best-effort cleanup once a replacement committed or rolled back.
-fn finish(data_dir: &Path, id: &str) {
+/// Remove the authoritative log durably before best-effort orphan cleanup. A retained swapping
+/// log must never be retried under new business connections, even after rollback already finished.
+fn finish(data_dir: &Path, id: &str) -> Result<(), String> {
+    let removed = match fs::remove_file(data_dir.join(JOURNAL)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    };
+    removed
+        .and_then(|()| sync_directory(data_dir))
+        .map_err(|error| {
+            super::block_until_restart();
+            format!("恢复日志无法清理或同步（{error}），请重启应用后继续处理")
+        })?;
+    // Journal removal failure leaves all originals untouched. Once removal is durable, leftover
+    // originals are harmless orphans exposed by has_restore_previous for explicit user cleanup.
     let _ = fs::remove_dir_all(data_dir.join(RESTORE_PREVIOUS).join(id));
     let _ = fs::remove_dir(data_dir.join(RESTORE_PREVIOUS));
     let _ = fs::remove_dir_all(data_dir.join(RESTORE_STAGING).join(id));
     let _ = fs::remove_dir(data_dir.join(RESTORE_STAGING));
-    let _ = fs::remove_file(data_dir.join(JOURNAL));
+    Ok(())
 }
 
 fn remove_path(path: &Path) -> io::Result<()> {

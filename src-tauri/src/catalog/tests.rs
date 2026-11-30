@@ -769,3 +769,340 @@ fn selected_documents_obey_metadata_filters_and_search_only_the_current_revision
     assert_eq!(opened.document.version, updated[0].version);
     assert_eq!(opened.pages[0].text, "aluminium updated");
 }
+
+fn content_count(connection: &Connection) -> i64 {
+    connection
+        .query_row("SELECT count(*) FROM knowledge_contents", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn metadata_revisions_share_large_original_and_pages_at_capacity() {
+    let root = TempData::new();
+    let text = "合成资料说明\n".repeat(16_000);
+    let preview = preview_knowledge_import(
+        root.0.clone(),
+        FileImportInput {
+            file_name: "synthetic.txt".into(),
+            bytes: text.as_bytes().to_vec(),
+        },
+    )
+    .unwrap();
+    let mut input = document(None, "");
+    input.kind = "file".into();
+    input.preview_token = Some(preview.token);
+    let mut saved = save_knowledge(root.0.clone(), input).unwrap();
+    let capacity = (text.len() + preview.pages[0].text.len()) as i64;
+    for revision in 1..=20 {
+        let mut metadata = document(None, "");
+        metadata.kind = "file".into();
+        metadata.id = Some(saved.id);
+        metadata.expected_version = Some(saved.version);
+        metadata.title = format!("Title {revision}");
+        metadata.tags = vec![format!("tag-{revision}")];
+        metadata.status = "draft".into();
+        saved = save_knowledge_with_capacity(root.0.clone(), metadata, capacity).unwrap();
+    }
+    let detail = get_knowledge_document(root.0.clone(), saved.id).unwrap();
+    assert_eq!(detail.history.len(), 21);
+    let connection = open_catalog(root.0.clone()).unwrap();
+    assert_eq!(content_count(&connection), 1);
+    assert!(ensure_managed_capacity(&connection, capacity).is_ok());
+    assert!(ensure_managed_capacity(&connection, capacity - 1).is_err());
+    for version in 1..=21 {
+        assert_eq!(
+            read_pages(&connection, saved.id, version).unwrap()[0].text,
+            preview.pages[0].text
+        );
+    }
+    let bytes: Vec<u8> = connection
+        .query_row("SELECT file_bytes FROM knowledge_contents", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(bytes, text.as_bytes());
+}
+
+#[test]
+fn replacement_keeps_old_content_and_capacity_failure_keeps_preview() {
+    let root = TempData::new();
+    let mut saved = None;
+    for text in ["alpha old file", "beta new file"] {
+        let preview = preview_knowledge_import(
+            root.0.clone(),
+            FileImportInput {
+                file_name: format!("{text}.txt"),
+                bytes: text.as_bytes().to_vec(),
+            },
+        )
+        .unwrap();
+        let mut input = document(None, "");
+        input.kind = "file".into();
+        input.id = saved.as_ref().map(|s: &KnowledgeSummary| s.id);
+        input.expected_version = saved.as_ref().map(|s| s.version);
+        input.preview_token = Some(preview.token);
+        saved = Some(save_knowledge(root.0.clone(), input).unwrap());
+    }
+    let saved = saved.unwrap();
+    let connection = open_catalog(root.0.clone()).unwrap();
+    assert_eq!(content_count(&connection), 2);
+    for (version, text) in [(1, "alpha old file"), (2, "beta new file")] {
+        assert_eq!(
+            read_pages(&connection, saved.id, version).unwrap()[0].text,
+            text
+        );
+        let bytes: Vec<u8> = connection.query_row(
+            "SELECT c.file_bytes FROM knowledge_contents c JOIN knowledge_versions v ON v.content_id=c.id WHERE v.document_id=?1 AND v.version=?2",
+            params![saved.id,version], |r| r.get(0)).unwrap();
+        assert_eq!(bytes, text.as_bytes());
+    }
+    let capacity = 2 * ("alpha old file".len() + "beta new file".len()) as i64;
+    assert!(ensure_managed_capacity(&connection, capacity).is_ok());
+    assert!(ensure_managed_capacity(&connection, capacity - 1).is_err());
+    drop(connection);
+    let preview = preview_knowledge_import(
+        root.0.clone(),
+        FileImportInput {
+            file_name: "third.txt".into(),
+            bytes: b"gamma future file".to_vec(),
+        },
+    )
+    .unwrap();
+    let mut input = document(None, "");
+    input.kind = "file".into();
+    input.id = Some(saved.id);
+    input.expected_version = Some(2);
+    input.preview_token = Some(preview.token.clone());
+    assert!(save_knowledge_with_capacity(root.0.clone(), input, capacity).is_err());
+    let connection = open_catalog(root.0.clone()).unwrap();
+    assert_eq!(content_count(&connection), 2);
+    assert_eq!(read_summary(&connection, saved.id).unwrap().version, 2);
+    assert_eq!(
+        get_knowledge_document(root.0.clone(), saved.id)
+            .unwrap()
+            .history
+            .len(),
+        2
+    );
+    let previews: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM knowledge_import_previews WHERE token=?1",
+            [&preview.token],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(previews, 1);
+}
+
+#[test]
+fn deleting_shared_text_and_expiring_previews_preserves_remaining_references() {
+    let root = TempData::new();
+    let a = save_knowledge(root.0.clone(), document(None, "shared text")).unwrap();
+    let b = save_knowledge(root.0.clone(), document(None, "shared text")).unwrap();
+    let mut changed = document(None, "current unique text");
+    changed.id = Some(b.id);
+    changed.expected_version = Some(1);
+    save_knowledge(root.0.clone(), changed).unwrap();
+    delete_knowledge(root.0.clone(), a.id).unwrap();
+    let connection = open_catalog(root.0.clone()).unwrap();
+    assert_eq!(content_count(&connection), 2);
+    assert_eq!(
+        read_pages(&connection, b.id, 1).unwrap()[0].text,
+        "shared text"
+    );
+    // Contents still referenced by history cannot be removed directly either.
+    assert!(connection
+        .execute("DELETE FROM knowledge_contents", [])
+        .is_err());
+    drop(connection);
+    let preview = preview_knowledge_import(
+        root.0.clone(),
+        FileImportInput {
+            file_name: "pending.txt".into(),
+            bytes: b"pending file".to_vec(),
+        },
+    )
+    .unwrap();
+    let connection = open_catalog(root.0.clone()).unwrap();
+    connection
+        .execute(
+            "UPDATE knowledge_import_previews SET expires_at='2000-01-01' WHERE token=?1",
+            [&preview.token],
+        )
+        .unwrap();
+    drop(connection);
+    let connection = open_catalog(root.0.clone()).unwrap();
+    assert_eq!(content_count(&connection), 2);
+    assert_eq!(
+        read_pages(&connection, b.id, 2).unwrap()[0].text,
+        "current unique text"
+    );
+    drop(connection);
+    delete_knowledge(root.0.clone(), b.id).unwrap();
+    let connection = open_catalog(root.0.clone()).unwrap();
+    assert_eq!(content_count(&connection), 0);
+    assert!(ensure_managed_capacity(&connection, 0).is_ok());
+}
+
+fn legacy_content_database(root: &TempData) -> Connection {
+    fs::create_dir_all(&root.0).unwrap();
+    let connection = Connection::open(root.0.join("tradequill.sqlite3")).unwrap();
+    connection
+        .execute_batch(include_str!("../storage/fixtures/schema_v2.sql"))
+        .unwrap();
+    connection
+        .execute_batch(include_str!("../storage/fixtures/catalog_schema3.sql"))
+        .unwrap();
+    connection
+        .execute_batch(include_str!("../storage/commerce/schema.sql"))
+        .unwrap();
+    connection.execute_batch(
+        "INSERT INTO knowledge_documents(id,title,tags_json,source,kind,status,visibility,current_version)
+         VALUES(1,'Legacy file','[]','Synthetic','file','confirmed','public',3),
+               (2,'Other file','[]','Synthetic','file','confirmed','public',1);
+         INSERT INTO knowledge_versions(document_id,version,format,file_name,digest,file_bytes,created_at)
+         VALUES(1,1,'pdf','old.pdf','same-digest',X'706466','old-time'),
+               (1,2,'pdf','renamed.pdf','same-digest',X'706466','revision-time'),
+               (1,3,'txt','replacement.txt','new-digest',X'6e6577','replacement-time'),
+               (2,1,'pdf','other.pdf','same-digest',X'706466','other-time');
+         INSERT INTO knowledge_pages(document_id,version,page,text)
+         VALUES(1,1,1,'first page'),(1,1,2,'second page'),
+               (1,2,1,'first page'),(1,2,2,'second page'),(1,3,1,'replacement'),
+               (2,1,1,'different extraction');
+         INSERT INTO knowledge_import_previews(token,file_name,format,digest,file_bytes,pages_json)
+         VALUES('keep-preview','pending.txt','txt','new-digest',X'6e6577','[{\"page\":1,\"text\":\"pending\"}]');"
+    ).unwrap();
+    connection
+}
+
+#[test]
+fn schema_five_migration_deduplicates_full_content_and_preserves_business_and_history() {
+    let root = TempData::new();
+    let connection = legacy_content_database(&root);
+    connection.execute_batch(
+        "INSERT INTO knowledge_documents(id,title,tags_json,source,kind,status,visibility,current_version)
+         VALUES(3,'Shared legacy file','[]','Synthetic','file','confirmed','public',1);
+         INSERT INTO knowledge_versions(document_id,version,format,file_name,digest,file_bytes)
+         VALUES(3,1,'pdf','shared.pdf','same-digest',X'706466');
+         INSERT INTO knowledge_pages(document_id,version,page,text)
+         VALUES(3,1,1,'first page'),(3,1,2,'second page');",
+    ).unwrap();
+    drop(connection);
+    for _ in 0..2 {
+        let status =
+            serde_json::to_value(crate::storage::initialize(root.0.clone()).unwrap()).unwrap();
+        assert_eq!(status["schemaVersion"], 5);
+    }
+    let connection = open_catalog(root.0.clone()).unwrap();
+    assert_eq!(content_count(&connection), 3);
+    for version in [1, 2] {
+        let pages = read_pages(&connection, 1, version).unwrap();
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[1].page, 2);
+        assert_eq!(pages[1].text, "second page");
+    }
+    assert_eq!(
+        read_pages(&connection, 2, 1).unwrap()[0].text,
+        "different extraction"
+    );
+    let detail = get_knowledge_document(root.0.clone(), 1).unwrap();
+    assert_eq!(detail.history.len(), 3);
+    assert_eq!(detail.history[1].file_name, "renamed.pdf");
+    assert_eq!(detail.history[1].created_at, "revision-time");
+    assert_eq!(detail.pages[0].text, "replacement");
+    assert_eq!(
+        check_knowledge_reference(root.0.clone(), 1, 1).unwrap(),
+        "old_version"
+    );
+    assert_eq!(
+        connection
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+        0
+    );
+    let business =
+        serde_json::to_value(crate::storage::business_snapshot(root.0.clone()).unwrap()).unwrap();
+    assert_eq!(business["customers"][0]["name"], "Legacy Buyer");
+    assert_eq!(
+        business["quotes"][0]["content"],
+        "只有文本的旧报价，不推断数量"
+    );
+    drop(connection);
+    delete_knowledge(root.0.clone(), 1).unwrap();
+    let connection = open_catalog(root.0.clone()).unwrap();
+    assert_eq!(content_count(&connection), 2);
+    assert_eq!(
+        read_pages(&connection, 3, 1).unwrap()[1].text,
+        "second page"
+    );
+    assert_eq!(
+        read_pages(&connection, 2, 1).unwrap()[0].text,
+        "different extraction"
+    );
+    // Deleting the matching saved file must not cancel an independent preview.
+    assert_eq!(
+        connection
+            .query_row(
+                "SELECT count(*) FROM knowledge_import_previews WHERE token='keep-preview'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn schema_five_late_failure_rolls_back_tables_data_and_version_then_retries() {
+    let root = TempData::new();
+    let connection = legacy_content_database(&root);
+    connection
+        .execute(
+            "CREATE INDEX knowledge_content_idx ON knowledge_documents(title)",
+            [],
+        )
+        .unwrap();
+    drop(connection);
+    assert!(crate::storage::initialize(root.0.clone()).is_err());
+    let connection = Connection::open(root.0.join("tradequill.sqlite3")).unwrap();
+    assert_eq!(
+        connection
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        4
+    );
+    assert_eq!(
+        connection
+            .query_row("SELECT count(*) FROM knowledge_versions", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        4
+    );
+    assert_eq!(
+        connection
+            .query_row(
+                "SELECT file_bytes FROM knowledge_versions WHERE document_id=1 AND version=1",
+                [],
+                |r| r.get::<_, Vec<u8>>(0)
+            )
+            .unwrap(),
+        b"pdf"
+    );
+    assert_eq!(
+        connection
+            .query_row("SELECT count(*) FROM knowledge_pages", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        6
+    );
+    assert_eq!(connection.query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('knowledge_contents','knowledge_content_pages','knowledge_versions_v5')", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
+    connection
+        .execute("DROP INDEX knowledge_content_idx", [])
+        .unwrap();
+    drop(connection);
+    crate::storage::initialize(root.0.clone()).unwrap();
+    assert_eq!(content_count(&open_catalog(root.0.clone()).unwrap()), 3);
+}

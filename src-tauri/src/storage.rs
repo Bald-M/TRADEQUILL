@@ -20,7 +20,7 @@ pub use restore::import_database;
 const DATABASE: &str = "tradequill.sqlite3";
 const ATTACHMENTS: &str = "attachments";
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 const FOLLOW_UP_STAGES: [&str; 6] = ["new", "contacted", "quoted", "sampling", "won", "paused"];
 const SAMPLE_STAGES: [&str; 6] = [
     "requested",
@@ -254,12 +254,12 @@ pub fn shared_access() -> Result<RwLockReadGuard<'static, ()>, String> {
 
 fn check_restart_required() -> Result<(), String> {
     if NEEDS_RESTART.load(Ordering::Relaxed) {
-        return Err("上次替换本机数据未能回滚，请重启应用以恢复原有数据。".into());
+        return Err("上次数据替换未完成，请重启应用后继续。".into());
     }
     Ok(())
 }
 
-/// After a failed rollback only a restart may touch the data again (startup recovery runs first).
+/// An unfinished replacement must recover on restart before another data operation may run.
 fn block_until_restart() {
     NEEDS_RESTART.store(true, Ordering::Relaxed);
 }
@@ -434,6 +434,11 @@ fn initialize_database(data_dir: &Path) -> Result<WorkspaceStatus, String> {
         }
         if version == 3 {
             transaction.execute_batch(include_str!("storage/commerce/schema.sql"))?;
+            version = 4;
+        }
+        if version == 4 {
+            crate::catalog::content::migrate(&transaction)?;
+            transaction.pragma_update(None, "user_version", 5)?;
         }
         transaction.commit()?;
         Ok(WorkspaceStatus {
