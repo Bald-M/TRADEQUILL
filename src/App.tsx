@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   BookOpen,
@@ -92,17 +92,21 @@ function App() {
   const [commerce, setCommerce] = useState<CommerceSnapshot | null>(null);
   const [commerceError, setCommerceError] = useState("");
   const [commerceLoading, setCommerceLoading] = useState(false);
+  const snapshotVersion = useRef(0);
   const refreshCommerce = useCallback(async () => {
+    const version = snapshotVersion.current;
     setCommerceLoading(true);
     try {
       const data = await getCommerceSnapshot();
+      if (version !== snapshotVersion.current) return;
       setCommerce(data);
       setCommerceError("");
     } catch (error) {
+      if (version !== snapshotVersion.current) return;
       setCommerceError(error instanceof Error ? error.message : String(error));
       throw error;
     } finally {
-      setCommerceLoading(false);
+      if (version === snapshotVersion.current) setCommerceLoading(false);
     }
   }, []);
   const openCommerce = (route: CommerceRoute) => {
@@ -125,10 +129,13 @@ function App() {
   const catalogNavigationBlocked = page === "catalog" && catalogEditing;
 
   const refreshBusiness = useCallback(async () => {
+    const version = snapshotVersion.current;
     try {
       const data = await getBusinessSnapshot();
+      if (version !== snapshotVersion.current) return;
       setBusiness({ kind: "ready", data });
     } catch (error) {
+      if (version !== snapshotVersion.current) return;
       setBusiness((current) =>
         current.kind === "ready"
           ? current
@@ -201,6 +208,9 @@ function App() {
         setImportState({ kind: "idle" });
         return;
       }
+      // IPC response delivery is outside the Rust data gate. A late response from
+      // the previous database must not overwrite the newly connected workspace.
+      snapshotVersion.current += 1;
       setImportState({
         kind: "done",
         message: `已加载所选数据库。原数据的安全备份：safety-backups/${backup}`,

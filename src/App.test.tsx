@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getBusinessSnapshot, saveCustomer } from "@/lib/business";
 import { getWorkspaceStatus, importDatabase } from "@/lib/workspace";
+import { getCommerceSnapshot, type CommerceSnapshot } from "@/lib/commerce";
 import App from "./App";
 
 vi.mock("@/hooks/use-daily-reminder", () => ({
@@ -31,6 +32,32 @@ vi.mock("@/lib/business", async (importOriginal) => {
     getBusinessSnapshot: vi.fn(),
     saveCustomer: vi.fn(),
   };
+});
+vi.mock("@/lib/commerce", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/commerce")>();
+  return { ...actual, getCommerceSnapshot: vi.fn() };
+});
+
+const emptyCommerce: CommerceSnapshot = {
+  products: [],
+  suppliers: [],
+  offers: [],
+  quotes: [],
+  orders: [],
+  seller: "",
+};
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+beforeEach(() => {
+  vi.mocked(getCommerceSnapshot).mockReset().mockResolvedValue(emptyCommerce);
 });
 
 const mockedGetWorkspaceStatus = vi.mocked(getWorkspaceStatus);
@@ -186,6 +213,122 @@ describe("Settings database import", () => {
       }),
     );
     expect(screen.getByRole("button", { name: "客户管理" })).toBeEnabled();
+  });
+
+  it("ignores a business snapshot delivered after the database was replaced", async () => {
+    const old = deferred<Awaited<ReturnType<typeof getBusinessSnapshot>>>();
+    mockedGetBusinessSnapshot.mockReturnValueOnce(old.promise);
+    const imported = {
+      customers: [
+        {
+          id: 1,
+          name: "Imported contact",
+          company: "",
+          email: "",
+          phone: "",
+          country: "",
+          source: "",
+          notes: "",
+          createdAt: "",
+          updatedAt: "",
+        },
+      ],
+      inquiries: [],
+      quotes: [],
+      samples: [],
+      tasks: [],
+    };
+    mockedGetBusinessSnapshot.mockResolvedValue(imported);
+    mockedImportDatabase.mockResolvedValue("恢复前-test.tqbackup");
+    const user = await openSettings();
+    await user.click(screen.getByRole("button", { name: "选择文件…" }));
+    await waitFor(() =>
+      expect(mockedGetBusinessSnapshot).toHaveBeenCalledTimes(2),
+    );
+    await user.click(screen.getByRole("button", { name: "客户管理" }));
+    expect(
+      await screen.findByRole("heading", { name: "Imported contact" }),
+    ).toBeVisible();
+    await act(async () =>
+      old.resolve({
+        customers: [],
+        inquiries: [],
+        quotes: [],
+        samples: [],
+        tasks: [],
+      }),
+    );
+    expect(
+      screen.getByRole("heading", { name: "Imported contact" }),
+    ).toBeVisible();
+  });
+
+  it.each(["success", "failure"])(
+    "ignores late commerce %s after loading a new database",
+    async (outcome) => {
+      const old = deferred<CommerceSnapshot>();
+      vi.mocked(getCommerceSnapshot).mockReturnValueOnce(old.promise);
+      const imported: CommerceSnapshot = {
+        ...emptyCommerce,
+        products: [
+          {
+            id: 1,
+            code: "NEW",
+            name: "Imported widget",
+            unit: "pcs",
+            parameters: [],
+            moq: null,
+            leadDaysMin: null,
+            leadDaysMax: null,
+            notes: "",
+            archived: false,
+          },
+        ],
+      };
+      vi.mocked(getCommerceSnapshot).mockResolvedValue(imported);
+      mockedImportDatabase.mockResolvedValue("恢复前-test.tqbackup");
+      const user = await openSettings();
+      await user.click(screen.getByRole("button", { name: "选择文件…" }));
+      await waitFor(() =>
+        expect(mockedGetWorkspaceStatus).toHaveBeenCalledTimes(2),
+      );
+      await user.click(screen.getByRole("button", { name: "业务管理" }));
+      await user.click(
+        screen.getByRole("button", { name: "产品、报价与订单" }),
+      );
+      expect(await screen.findByText(/Imported widget/)).toBeVisible();
+      await act(async () => {
+        if (outcome === "success") old.resolve(emptyCommerce);
+        else old.reject(new Error("stale commerce error"));
+      });
+      expect(screen.getByText(/Imported widget/)).toBeVisible();
+      expect(
+        screen.queryByText(/stale commerce error/),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("keeps the new commerce loading state when an old request finishes", async () => {
+    const old = deferred<CommerceSnapshot>();
+    const current = deferred<CommerceSnapshot>();
+    vi.mocked(getCommerceSnapshot).mockReturnValueOnce(old.promise);
+    mockedImportDatabase.mockResolvedValue("恢复前-test.tqbackup");
+    const user = await openSettings();
+    vi.mocked(getCommerceSnapshot).mockReturnValue(current.promise);
+    await user.click(screen.getByRole("button", { name: "选择文件…" }));
+    await waitFor(() =>
+      expect(mockedGetWorkspaceStatus).toHaveBeenCalledTimes(2),
+    );
+    await user.click(screen.getByRole("button", { name: "业务管理" }));
+    await user.click(screen.getByRole("button", { name: "产品、报价与订单" }));
+    expect(await screen.findByText("正在读取产品、报价与订单…")).toBeVisible();
+    await act(async () => old.reject(new Error("stale request")));
+    expect(screen.getByText("正在读取产品、报价与订单…")).toBeVisible();
+    expect(screen.queryByText(/stale request/)).not.toBeInTheDocument();
+    await act(async () => current.resolve(emptyCommerce));
+    expect(
+      screen.queryByText("正在读取产品、报价与订单…"),
+    ).not.toBeInTheDocument();
   });
 
   it("tells the user when startup rolled back an interrupted load", async () => {
