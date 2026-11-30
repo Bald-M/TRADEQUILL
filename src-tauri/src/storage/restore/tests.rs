@@ -508,6 +508,32 @@ fn cancellation_expiry_and_wrong_workspace_never_mutate_current_data() {
 }
 
 #[test]
+fn cancellation_succeeds_if_the_owned_staging_directory_is_already_gone() {
+    let _serial = crate::storage::tests::gate_serial();
+    let source = named_data("Archived buyer");
+    let output = tempfile::tempdir().unwrap();
+    let archive = output.path().join("source.tqbackup");
+    backup::create_backup(source.path(), &archive).unwrap();
+    let target = named_data("Original buyer");
+    let original = fs::read(target.path().join(DATABASE)).unwrap();
+    let runtime = RestoreRuntime::default();
+    let prepared = runtime.prepare_restore(target.path(), &archive).unwrap();
+    fs::remove_dir_all(target.path().join(RESTORE_STAGING)).unwrap();
+
+    runtime.cancel_restore(&prepared.token).unwrap();
+    assert!(runtime
+        .confirm_restore(target.path(), &prepared.token)
+        .is_err());
+    assert_eq!(fs::read(target.path().join(DATABASE)).unwrap(), original);
+    assert_eq!(
+        fs::read(target.path().join("attachments/owner.txt")).unwrap(),
+        b"Original buyer"
+    );
+    assert!(!target.path().join(backup::SAFETY_BACKUPS).exists());
+    assert!(leftovers(target.path()).is_empty());
+}
+
+#[test]
 fn concurrent_confirmation_and_cancellation_consume_a_token_only_once() {
     let _serial = crate::storage::tests::gate_serial();
     let source = named_data("Archived buyer");
@@ -552,6 +578,65 @@ fn concurrent_confirmation_and_cancellation_consume_a_token_only_once() {
             expected
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn cancellation_reports_cleanup_failure_without_blocking_live_data_and_startup_retries() {
+    let _serial = crate::storage::tests::gate_serial();
+    let source = named_data("Archived buyer");
+    let output = tempfile::tempdir().unwrap();
+    let archive = output.path().join("source.tqbackup");
+    backup::create_backup(source.path(), &archive).unwrap();
+    let target = named_data("Original buyer");
+    let original = fs::read(target.path().join(DATABASE)).unwrap();
+    let runtime = RestoreRuntime::default();
+    let prepared = runtime.prepare_restore(target.path(), &archive).unwrap();
+    let staged = fs::read_dir(target.path().join(RESTORE_STAGING))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let permissions = UnixPermissionsGuard::set(&staged, 0o555);
+
+    let error = runtime.cancel_restore(&prepared.token).unwrap_err();
+    assert!(error.contains("暂存") && error.contains("重启"), "{error}");
+    assert!(staged.exists());
+    assert!(runtime
+        .confirm_restore(target.path(), &prepared.token)
+        .is_err());
+    assert!(runtime.cancel_restore(&prepared.token).is_err());
+    assert_eq!(fs::read(target.path().join(DATABASE)).unwrap(), original);
+    assert_eq!(
+        fs::read(target.path().join("attachments/owner.txt")).unwrap(),
+        b"Original buyer"
+    );
+    assert_eq!(
+        crate::storage::business_snapshot(target.path().into())
+            .unwrap()
+            .customers[0]
+            .name,
+        "Original buyer"
+    );
+    assert!(!target.path().join(backup::SAFETY_BACKUPS).exists());
+    assert!(!target.path().join(JOURNAL).exists());
+    assert!(!target.path().join(RESTORE_PREVIOUS).exists());
+
+    drop(permissions);
+    // A new process starts with no identities already swept for orphan staging directories.
+    let identity = target.path().canonicalize().unwrap();
+    CLEANED_DIRS
+        .lock()
+        .unwrap()
+        .retain(|directory| directory != &identity);
+    initialize(target.path().into()).unwrap();
+    assert!(!target.path().join(RESTORE_STAGING).exists());
+    assert_eq!(fs::read(target.path().join(DATABASE)).unwrap(), original);
+    assert_eq!(
+        fs::read(target.path().join("attachments/owner.txt")).unwrap(),
+        b"Original buyer"
+    );
 }
 
 #[test]

@@ -221,10 +221,16 @@ impl RestoreRuntime {
             .pending
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(token);
-        pending
-            .map(drop)
-            .ok_or_else(|| "恢复确认已失效，请重新选择备份。".into())
+            .remove(token)
+            .ok_or("恢复确认已失效，请重新选择备份。")?;
+        // The token stays invalid even if cleanup fails, so a cancelled copy cannot be confirmed.
+        match fs::remove_dir_all(&pending.staging.0) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!(
+                "取消恢复时清理暂存副本失败：{error}。本机数据未改动；请关闭占用程序或检查目录权限后重启应用，以重试清理。"
+            )),
+        }
     }
 
     fn prune_expired(&self, now: Instant) {
