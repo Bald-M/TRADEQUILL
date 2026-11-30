@@ -1032,3 +1032,201 @@ fn preparation_lifetime_starts_after_archive_verification_finishes() {
         .confirm_restore(target.path(), &prepared.token)
         .expect("verification time does not consume the token's fifteen minutes");
 }
+
+#[cfg(unix)]
+struct UnixPermissionsGuard(PathBuf, fs::Permissions);
+
+#[cfg(unix)]
+impl UnixPermissionsGuard {
+    fn set(path: &Path, mode: u32) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let original = fs::metadata(path).unwrap().permissions();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        Self(path.to_path_buf(), original)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for UnixPermissionsGuard {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.0, self.1.clone());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unsearchable_original_directory_never_counts_as_a_successful_rollback() {
+    let _serial = crate::storage::tests::gate_serial();
+    let _restart = RestartState;
+    let source = named_data("Archived buyer");
+    let output = tempfile::tempdir().unwrap();
+    let archive = output.path().join("source.tqbackup");
+    backup::create_backup(source.path(), &archive).unwrap();
+    let target = named_data("Original buyer");
+    let original = fs::read(target.path().join(DATABASE)).unwrap();
+    let runtime = RestoreRuntime::default();
+    let prepared = runtime.prepare_restore(target.path(), &archive).unwrap();
+    let permissions = Mutex::new(None);
+    let error = runtime
+        .confirm_with(target.path(), &prepared.token, &|step| {
+            if step == Step::MovedIn {
+                permissions
+                    .lock()
+                    .unwrap()
+                    .replace(UnixPermissionsGuard::set(
+                        &target.path().join(RESTORE_PREVIOUS),
+                        0o000,
+                    ));
+                Err("simulated swap failure before inaccessible-original rollback".into())
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap_err();
+    assert!(
+        error.contains("回滚未完成") && error.contains("恢复前-"),
+        "{error}"
+    );
+    assert!(!error.contains("已保留原有数据"), "{error}");
+    assert!(crate::storage::shared_access().is_err());
+    let journal: Journal =
+        serde_json::from_slice(&fs::read(target.path().join(JOURNAL)).unwrap()).unwrap();
+    assert!(journal.state == JournalState::Swapping);
+    drop(permissions);
+    assert_eq!(
+        fs::read(
+            target
+                .path()
+                .join(RESTORE_PREVIOUS)
+                .join(&journal.id)
+                .join(DATABASE)
+        )
+        .unwrap(),
+        original
+    );
+    crate::storage::NEEDS_RESTART.store(false, Ordering::Relaxed);
+    assert!(
+        initialize(target.path().into())
+            .unwrap()
+            .interrupted_restore
+    );
+    assert_eq!(fs::read(target.path().join(DATABASE)).unwrap(), original);
+    assert_eq!(
+        fs::read(target.path().join("attachments/owner.txt")).unwrap(),
+        b"Original buyer"
+    );
+    assert!(leftovers(target.path()).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn journal_cleanup_failure_blocks_access_after_commit_or_rollback() {
+    let _serial = crate::storage::tests::gate_serial();
+    let _restart = RestartState;
+    let source = named_data("Archived buyer");
+    let output = tempfile::tempdir().unwrap();
+    let archive = output.path().join("source.tqbackup");
+    backup::create_backup(source.path(), &archive).unwrap();
+    for committed in [false, true] {
+        let target = named_data("Original buyer");
+        let original = fs::read(target.path().join(DATABASE)).unwrap();
+        let runtime = RestoreRuntime::default();
+        let prepared = runtime.prepare_restore(target.path(), &archive).unwrap();
+        let permissions = Mutex::new(None);
+        let fail_at = if committed {
+            Step::CommittedJournalInstalled
+        } else {
+            Step::SwappingJournalInstalled
+        };
+        let error = runtime
+            .confirm_with(target.path(), &prepared.token, &|step| {
+                if step == fail_at {
+                    permissions
+                        .lock()
+                        .unwrap()
+                        .replace(UnixPermissionsGuard::set(target.path(), 0o555));
+                    if !committed {
+                        return Err("simulated journal sync failure before rollback".into());
+                    }
+                }
+                Ok(())
+            })
+            .expect_err("an installed recovery journal must be removed before access resumes");
+        assert!(
+            error.contains("日志") && error.contains("重启") && error.contains("恢复前-"),
+            "{error}"
+        );
+        assert!(crate::storage::shared_access().is_err());
+        let journal: Journal =
+            serde_json::from_slice(&fs::read(target.path().join(JOURNAL)).unwrap()).unwrap();
+        assert!(
+            journal.state
+                == if committed {
+                    JournalState::Committed
+                } else {
+                    JournalState::Swapping
+                }
+        );
+        if committed {
+            assert_eq!(
+                fs::read(
+                    target
+                        .path()
+                        .join(RESTORE_PREVIOUS)
+                        .join(&journal.id)
+                        .join(DATABASE)
+                )
+                .unwrap(),
+                original
+            );
+        } else {
+            assert_eq!(fs::read(target.path().join(DATABASE)).unwrap(), original);
+        }
+        drop(permissions);
+        crate::storage::NEEDS_RESTART.store(false, Ordering::Relaxed);
+        initialize(target.path().into()).unwrap();
+        let expected = if committed {
+            b"Archived buyer".as_slice()
+        } else {
+            b"Original buyer".as_slice()
+        };
+        assert_eq!(
+            fs::read(target.path().join("attachments/owner.txt")).unwrap(),
+            expected
+        );
+        assert!(leftovers(target.path()).is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn journal_cleanup_failure_during_startup_never_reports_the_workspace_ready() {
+    let _serial = crate::storage::tests::gate_serial();
+    let _restart = RestartState;
+    let target = named_data("Original buyer");
+    let original = fs::read(target.path().join(DATABASE)).unwrap();
+    let id = unique_id();
+    write_journal(target.path(), &id, JournalState::Swapping).unwrap();
+    let original_journal = fs::read(target.path().join(JOURNAL)).unwrap();
+    let permissions = UnixPermissionsGuard::set(target.path(), 0o555);
+    let result = initialize(target.path().into());
+    assert!(
+        result.is_err(),
+        "startup cannot leave a live swapping journal and report ready"
+    );
+    assert!(crate::storage::shared_access().is_err());
+    assert_eq!(fs::read(target.path().join(DATABASE)).unwrap(), original);
+    assert_eq!(
+        fs::read(target.path().join(JOURNAL)).unwrap(),
+        original_journal
+    );
+    drop(permissions);
+    crate::storage::NEEDS_RESTART.store(false, Ordering::Relaxed);
+    assert!(
+        initialize(target.path().into())
+            .unwrap()
+            .interrupted_restore
+    );
+    assert_eq!(fs::read(target.path().join(DATABASE)).unwrap(), original);
+    assert!(leftovers(target.path()).is_empty());
+}
