@@ -44,3 +44,8 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+[[test]]
+name = "pdf_process"
+path = "tests/pdf_process.rs"
+harness = false

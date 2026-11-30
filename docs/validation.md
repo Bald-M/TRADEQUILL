@@ -482,3 +482,46 @@ Standards 和 Spec 两项独立审查通过（`671c40b`）。已修复迟到状�
 ### 平台范围
 
 Windows/macOS Intel 实机流程、安装包安装、签名及公证未执行；无额外发布或部署。schema 5 不支持原地降级；升级前退出应用并备份完整应用数据目录，回退时恢复升级前备份，不能改小 `user_version`。
+
+## 2026-11-30：#38 PDF 子进程与桌面验证
+
+基线 `c6194b8`，受测运行代码 `13b75bf`；macOS 15.2、Apple Silicon arm64。使用独立应用标识 `com.tradequill.issue38.validation`、900 × 600 调试应用与合成 PDF/旧业务记录，未读取正式业务目录。首次验收时 main 为 schema 4；当时从冻结的 schema 2 业务表加 `catalog_schema3.sql` 组成 schema 3 旧库，以此验证升级保留数据。
+
+### 首次自动回归（`356741b`）
+
+- `pnpm install --frozen-lockfile --offline`、`pnpm build`（含类型检查）、`pnpm format:check` 通过；`pnpm exec vitest run --maxWorkers=2 --testTimeout=30000`：17 文件、133 passed。本机使用有限并发，仓库与 CI 的默认参数未修改。
+- `cargo fmt --manifest-path src-tauri/Cargo.toml --check` 通过；`cargo test --manifest-path src-tauri/Cargo.toml --locked`：68 passed、1 ignored（既有系统钥匙串测试），另有 `pdf_process` 原生集成测试通过。`cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` 通过；心跳循环改用有界范围后，相关进程集成测试再次通过。
+- 可单独复现生产链：`cargo test --manifest-path src-tauri/Cargo.toml --locked --test pdf_process`。测试通过 Cargo 提供的真实应用可执行文件启动 `--tradequill-extract-pdf`，以 stdin 输入合成三页 PDF，并经生产进程管理代码读取 stdout JSON。第 1 页为 `Synthetic steel`，第 2 页只有图片且文字为空，第 3 页为 `MOQ 100 pieces`；页面位置不因空白文字页移动。扫描件、损坏 PDF 和超过 5 MiB 的输入返回对应错误。
+- 原生测试可执行文件同时充当故障子进程，覆盖异常退出、非 JSON、输出超过 4 MB、成功 JSON 却无页面，以及不读 stdin／读完输入但不结束 stdout。前者使用真实 10 秒上限，后者注入 2 秒上限加速测试；生产仍为 10 秒。超时后心跳停止，读写线程结束，每次失败后均能重新提取真实 PDF；整个测试有 45 秒看门狗，避免清理回归无限阻塞 CI。
+- 空页面响应在修正前稳定失败（`unwrap_err()` 收到 `Ok([])`），增加最小校验后通过。未增加生产故障开关、外部脚本依赖或前端进程配置入口。
+- 持久化回归在同一解析失败边界注入各类错误，核对资料、版本、页面和预览表数量不变，已有内容与版本不变；确认版本冲突不消费有效预览、不产生部分记录，重试成功后保留两版且重启仍可读取。现有 schema 2/3 升级、迁移回滚、重复启动和高版本拒绝测试继续通过。
+
+### 首次 macOS 实际桌面验收（schema 4）
+
+- `pnpm tauri build --debug --bundles app --config <隔离验收配置>` 生成并实际运行独立调试 `.app`。配置只覆盖应用名称、标识、900 × 600 窗口及跳过已单独完成的前端构建；这不是安装包、正式签名或公证验收。
+- 从 schema 3 启动后变为 schema 4；客户页保留 `Legacy Buyer`、原询盘、USD 1234.56 旧报价和样品数量。知识库仍能打开 `Legacy schema 3 material` 的原文和 v1。升级前后及重启后只读逐行比对冻结的客户、询盘、旧报价、样品、样品进度、跟进和提醒记录，全部相同。
+- 通过真实系统文件选择器选择 `text.pdf`，显示三页预览，第 2 页只有图片、提取文字为空，第 3 页为 `MOQ 100 pieces`。未确认时尝试保存被阻止，标题、来源和预览保留；此时数据库只有原有 1 份资料/1 个版本和 1 条待确认预览。用空格操作确认框，再以 Tab/Enter 保存，才新增 `Issue38 PDF` v1（草稿、仅内部）。
+- 本地搜索 `MOQ` 命中 v1 第 3 页；点击结果后焦点定位第 3 页，滚动后可见对应原文。900 × 600 下浅色/深色的页码、空文字页、文本及来源布局可读，无页面横向溢出。
+- 对已保存 PDF 分别选择损坏文件和图片扫描件进行替换，显示损坏原因/不提供 OCR 的提示，保留标题、来源和现行文件。两次失败后只读检查为 2 份资料、2 个版本、4 页、0 个待确认预览；PDF 原件字节、SHA-256 和 v1 均未改变。
+- 失败后同一表单重新选择 `replacement.pdf`，成功预览第 3 页 `MOQ 200 pieces`，再次显式确认后保存 v2。完全退出并重新启动 `.app`，深色主题、旧产品、旧资料和 PDF 两个版本都保留；检索 `MOQ` 只命中现行 v2 第 3 页。
+- 最终只读检查 `integrity_check=ok`、schema 4；2 份资料、3 个版本、7 页、0 个待确认预览。两个 PDF 版本各自的原件字节与 SHA-256 均匹配合成样本，旧业务逐行比较仍一致。验收应用已退出。
+
+截图仅包含合成资料，1800 × 1200 Retina 像素对应 900 × 600 逻辑窗口：[浅色三页原文](validation/issue38/pdf-pages-light.png)、[深色三页原文](validation/issue38/pdf-pages-dark.png)、[损坏替换失败](validation/issue38/pdf-replacement-failure-dark.png)、[重启后 v2 原文](validation/issue38/pdf-restart-dark.png)。
+
+### schema 5 主分支整合复验
+
+首次候选 `356741b` 的双平台 CI 通过后，main 合入 `65e38a1`（#88，共享资料内容、schema 5）。本次保留该存储实现和完整回归，将失败原子性断言扩展到 `knowledge_contents` / `knowledge_content_pages`，同时检查没有孤立内容。受测运行代码为 `eb15507`；下述原生应用由相同运行源码构建，后续仅补充本节记录和截图。
+
+- macOS 15.2 arm64：Rust 单元测试 73 passed、1 ignored，`pdf_process` 原生进程测试通过。首次并行原生构建使 doc-test 依赖产物失效；停止共享产物目录的并行编译后，统一 Tauri CLI 的 `MACOSX_DEPLOYMENT_TARGET=10.13`，串行 `cargo test --manifest-path src-tauri/Cargo.toml --locked --doc`（0 项）、Clippy 全目标 `-D warnings`、Rust 格式及 `pnpm format:check` 全部通过。未用忽略测试或修改检查配置处理该环境问题。
+- 以独立标识 `com.tradequill.issue38.schema5` 构建并实际运行 900 × 600 调试 `.app`，仅使用新建合成库。首次启动从冻结 schema 3 直接迁移至 5；旧客户/询盘/报价/样品等全部业务记录逐行相同，旧产品与 `Legacy schema 3 material` v1 正文仍能在界面打开。
+- 通过真实文件选择器导入三页 `text.pdf`：第 2 页仅有图片，第 3 页为 `MOQ 100 pieces`。未确认时保存被阻止；显式确认后使用 Tab/Enter 保存 v1，本地检索命中第 3 页。
+- 损坏和扫描 PDF 替换均显示对应错误并保留输入及现行文件。损坏替换后只读核对资料/版本/内容/内容页/预览数量为 `2/2/2/4/0`，原件字节、SHA-256 与现行 v1 不变。随后在同一表单重选有效 `replacement.pdf`，确认后保存 v2（第 3 页为 `MOQ 200 pieces`）。
+- 切换深色主题，完全退出并重启，旧业务、两版 PDF、深色主题均保留；检索只命中现行 v2 第 3 页。最终 schema 5、`integrity_check=ok`、`foreign_key_check` 无结果；资料/版本/内容/内容页/预览为 `2/3/3/7/0`。两个 PDF 版本的原件字节和 SHA-256 均匹配样本，旧业务仍逐行相同，验收进程已退出。
+
+当前 schema 5 的合成数据截图：[扫描件替换失败（浅色）](validation/issue38/schema5-failure-light.png)、[重启后现行 v2（深色）](validation/issue38/schema5-restart-dark.png)。上面的四张 schema 4 截图仅表示首次候选；最终双平台自动检查以 PR #90 最新 head 的 Checks 为准，不能替代 Windows 实机验收。
+
+最终提交另整合 main `a5bc8cd` 的独立搜索设置；冲突仅为更新日志新增条目，双方内容均保留。PDF、产品知识库和 SQLite 存储运行源码与 `eb15507` 相同，worker 仍在 Tauri 初始化之前返回，上述桌面证据适用于本票 PDF 范围；搜索配置新增界面沿用上游验收，最终完整前后端检查以 PR 最新 head 的 CI 为准。
+
+### 验证边界
+
+历史 PDF/知识库截图见上文 Issue #11/#23；不能替代本节当前版本的实际结果。Windows x64 原生编译与自动测试以本 PR 最新 SHA 的 CI 为准；Windows 实机 WebView、macOS Intel 实机、安装包安装、正式签名和公证未执行，均保持未验证。未执行额外部署。

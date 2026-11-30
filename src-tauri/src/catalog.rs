@@ -1,20 +1,16 @@
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{
-    io::{Read, Write},
-    path::PathBuf,
-    process::{Command, Stdio},
-    thread,
-    time::{Duration, Instant},
-};
+use std::{io::Read, path::PathBuf, process::Command};
+
+mod pdf_process;
+use pdf_process::{KnowledgePage, PdfWorkerOutput};
 
 const MAX_FILE_BYTES: usize = 5 * 1024 * 1024;
 const MAX_TEXT_CHARS: usize = 500_000;
 const MAX_PAGES: usize = 100;
 const MAX_DOCUMENTS: i64 = 100;
 const MAX_MANAGED_BYTES: i64 = 500 * 1024 * 1024;
-const PDF_TIMEOUT: Duration = Duration::from_secs(10);
 const PDF_WORKER_FLAG: &str = "--tradequill-extract-pdf";
 
 pub(crate) mod answers;
@@ -64,13 +60,6 @@ pub struct ProductRecord {
 pub struct FileImportInput {
     pub file_name: String,
     pub bytes: Vec<u8>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct KnowledgePage {
-    pub page: i64,
-    pub text: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -655,12 +644,6 @@ fn extract_pdf(bytes: &[u8]) -> Result<Vec<KnowledgePage>, String> {
     validate_pages(pages)
 }
 
-#[derive(Serialize, Deserialize)]
-struct PdfWorkerOutput {
-    pages: Vec<KnowledgePage>,
-    error: Option<String>,
-}
-
 /// Called before starting Tauri. The worker does not initialize Tauri/app state
 /// or use paths/the database; its parsing input is limited to stdin bytes.
 pub fn maybe_run_pdf_worker() -> bool {
@@ -692,60 +675,9 @@ pub fn maybe_run_pdf_worker() -> bool {
 
 fn parse_pdf_bounded(bytes: Vec<u8>) -> Result<Vec<KnowledgePage>, String> {
     let executable = std::env::current_exe().map_err(|_| "无法启动 PDF 解析，请重试。")?;
-    let mut child = Command::new(executable)
-        .arg(PDF_WORKER_FLAG)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "无法启动 PDF 解析，请重试。")?;
-    let mut stdin = child.stdin.take().ok_or("无法连接 PDF 解析器。")?;
-    let stdout = child.stdout.take().ok_or("无法读取 PDF 提取预览。")?;
-    let writer = thread::spawn(move || stdin.write_all(&bytes));
-    let reader = thread::spawn(move || {
-        let mut output = Vec::new();
-        stdout
-            .take((MAX_TEXT_CHARS * 8 + 1) as u64)
-            .read_to_end(&mut output)
-            .map(|_| output)
-    });
-    let start = Instant::now();
-    let result = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                break if status.success() {
-                    Ok(())
-                } else {
-                    Err("PDF 解析器退出，请换用其他资料。")
-                }
-            }
-            Ok(None) if start.elapsed() < PDF_TIMEOUT => thread::sleep(Duration::from_millis(20)),
-            Ok(None) => {
-                let _ = child.kill();
-                break Err("PDF 解析超过 10 秒，已停止；请减少页数或改用文本。");
-            }
-            Err(_) => {
-                let _ = child.kill();
-                break Err("无法取得 PDF 解析结果。");
-            }
-        }
-    };
-    let _ = child.wait();
-    let _ = writer.join();
-    let output = reader
-        .join()
-        .map_err(|_| "无法读取 PDF 提取结果。")?
-        .map_err(|_| "无法读取 PDF 提取结果。")?;
-    result?;
-    if output.len() > MAX_TEXT_CHARS * 8 {
-        return Err("PDF 提取内容过大，已停止。".into());
-    }
-    let output: PdfWorkerOutput =
-        serde_json::from_slice(&output).map_err(|_| "PDF 返回的提取结果无效。")?;
-    if let Some(error) = output.error {
-        return Err(error);
-    }
-    Ok(output.pages)
+    let mut command = Command::new(executable);
+    command.arg(PDF_WORKER_FLAG);
+    pdf_process::parse(command, bytes, pdf_process::PDF_TIMEOUT)
 }
 
 pub fn preview_knowledge_import(
@@ -759,6 +691,15 @@ fn preview_knowledge_import_with_capacity(
     data_dir: PathBuf,
     input: FileImportInput,
     max_bytes: i64,
+) -> Result<ImportPreview, String> {
+    preview_knowledge_import_with_parser(data_dir, input, max_bytes, parse_pdf_bounded)
+}
+
+fn preview_knowledge_import_with_parser(
+    data_dir: PathBuf,
+    input: FileImportInput,
+    max_bytes: i64,
+    parse_pdf: impl FnOnce(Vec<u8>) -> Result<Vec<KnowledgePage>, String>,
 ) -> Result<ImportPreview, String> {
     let file_name = clean(input.file_name, "文件名", 200, true)?;
     if file_name.contains(['/', '\\']) {
@@ -782,7 +723,7 @@ fn preview_knowledge_import_with_capacity(
         return Err("相同文件已导入（包括旧版本及归档资料），请查看已有资料。".into());
     }
     let pages = if format == "pdf" {
-        parse_pdf_bounded(input.bytes.clone())?
+        parse_pdf(input.bytes.clone())?
     } else {
         let text =
             std::str::from_utf8(&input.bytes).map_err(|_| "文本不是 UTF-8，请转换编码后重试。")?;
