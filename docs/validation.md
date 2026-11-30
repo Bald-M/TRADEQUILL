@@ -421,7 +421,7 @@ Windows 原生界面、文件对话框和运行流程未在 Windows 实机执行
 
 ## 2026-11-30：#40 完整本地备份与恢复（实施与验收跟踪）
 
-本节分别记录较早候选的自动化检查、最终候选的完整检查和真实安装包验收。备份与恢复核心、受控桌面 IPC 和数据管理界面已整合；#84 尚未完成全部平台场景，#40 保持总追踪。
+本节分别记录较早候选的自动化检查、最终候选的完整检查和真实安装包验收。备份与恢复核心、受控桌面 IPC 和数据管理界面已整合。#84 的场景按平台记录在本节末表：macOS 全部实测；Windows 的回滚、中断重启和备份期间拒绝以 Windows CI 的 Rust 测试为依据，Windows 低空间卷未验证。
 
 ### 较早集成候选的核心检查
 
@@ -465,34 +465,64 @@ Windows 原生界面、文件对话框和运行流程未在 Windows 实机执行
 - [深色最小窗口：恢复确认](validation/issue40-backup/mac-dark-confirm-min.jpg)、[恢复成功与焦点返回](validation/issue40-backup/mac-dark-restored-min.jpg)、[损坏备份拒绝](validation/issue40-backup/mac-dark-corrupt-rejected-min.jpg)。
 - [浅色最小窗口：真实空间不足](validation/issue40-backup/mac-light-lowspace-min.jpg)、[实际替换失败与回滚](validation/issue40-backup/mac-light-rollback-min.jpg)。
 
-### Windows x64 最终安装包的已验证子项
+### Windows x64 安装包实测
 
 环境：Windows Server 2025 Datacenter，10.0.26100（build 26100）、x64、交互桌面及 WebView2。安装最终候选工作流生成的 `TradeQuill_0.1.0_x64_en-US.msi`，SHA-256 为 `8fd40e38dedc8709dedc76bf3f60ec2b605bc78c72bbf7fdb57bdc46c777ac2c`；运行真实安装后的 TradeQuill 0.1.0。下列子项来自[安装包 GUI 验收运行](https://github.com/Bald-M/TRADEQUILL/actions/runs/46392191280)，原始日志与指纹的[工作流产物](https://github.com/Bald-M/TRADEQUILL/actions/runs/46392191280/artifacts/15364451311)保留 14 天。
 
 - **schema 4→5：**通过原生文件对话框、确认和实际替换完成升级。独立核对 19 张原有表及资料内容，失败列表为空，目标数据库完整性和外键检查通过；产生安全备份且无暂存或日志残留。已人工复核真实成功界面、工作空间重连、安全备份文件名和入口焦点。
 - **macOS→Windows：**实际选择上面 macOS GUI 创建、SHA-256 为 `3d39dc81ec94ca69677b0654186977499b2a46f3ba4cfb0636bc1593e6c401a8` 的归档，确认后整体恢复。独立比较来源归档与恢复后的指纹：24 张表、BLOB 和 2 个附件完全一致，数据库健康；安全备份存在，暂存及日志清理。已人工复核[真实跨平台恢复结果截图](validation/issue40-backup/windows-mac-cross-restore.png)，显示成功、重连、安全备份文件名及焦点返回。
 
-后续创建步骤的测试脚本未正确提交目标文件名，尚未取得 Windows 原生创建备份的独立校验结果；本次运行整体未完成。Windows 自建备份往返、Windows→macOS 及其余场景仍未验证。临时测试编排不进入产品代码。
+后续 Windows 安装包 GUI 运行（交互桌面、原生文件对话框、真实安装的 TradeQuill 0.1.0；测试编排在临时分支，不进入产品代码）：
+
+- [运行 46394518008](https://github.com/Bald-M/TRADEQUILL/actions/runs/46394518008)，安装包同上（候选 `55e95e5`，schema 5）。21 个场景依次执行：Windows 原生创建并校验备份（`sourcePlatform=windows`，待确认预览与删除内容探针未进入归档）、修改后完整恢复并无需重启刷新、连续 4 次以上恢复后仅保留 3 份安全备份、schema 2/3→5、高版本/截断/数据库字节篡改/错误哈希/清单外条目/路径穿越/schema 不一致/其他产品/无关数据库/普通 ZIP/改后缀 SQLite 共 11 类拒绝、确认页默认取消与 Escape、浅/深色 900 × 600 最小窗口。脚本对每个场景比对全部表、BLOB、附件指纹和暂存/日志残留，任一不符即令运行失败；本运行成功。
+- [运行 46395572832](https://github.com/Bald-M/TRADEQUILL/actions/runs/46395572832)，同一安装包：准备恢复后真实等待 15 分钟再确认，界面显示“恢复确认已失效”，现有数据与安全备份不变、暂存清理。
+- [运行 46399694836](https://github.com/Bald-M/TRADEQUILL/actions/runs/46399694836)，[`e8f205c` 安装包](https://github.com/Bald-M/TRADEQUILL/actions/runs/46396626473)（MSI SHA-256 `51d874d9044f2986aa59ac19e57dda71f6dbd0434668daa274da954b54685590`；与最终候选 `0311d12` 的应用代码相同，后者只增加测试）：Windows 自建 schema 5 归档恢复并升级到 schema 6；含非空人工答案的 schema 6 归档恢复；schema 6 下 Windows 原生创建、校验、修改后恢复并找回被删除的人工答案。
+- 2026-11-30 人工复核了上述运行的关键截图（校验通过、恢复成功与重新连接、恢复后客户页、路径穿越与高版本拒绝、15 分钟失效、schema 2 升级确认、深色最小窗口确认页），与脚本的数据断言一致。`55e95e5` 运行属于上一候选的安装包；最终应用代码在 Windows 上的 GUI 证据为运行 46399694836。
+
+![Windows 原生创建后校验通过](validation/issue40-backup/windows-backup-verified.png)
+
+截图：[Windows 15 分钟失效](validation/issue40-backup/windows-expiry-rejected.png)、[schema 6 修改后恢复成功](validation/issue40-backup/windows-schema6-restored.png)。
+
+### 最终应用代码的 macOS 补充实测
+
+环境：macOS 15.2、Apple Silicon arm64；[`e8f205c` 安装包](https://github.com/Bald-M/TRADEQUILL/actions/runs/46396626473)的 `TradeQuill_0.1.0_aarch64.dmg`（SHA-256 `2ddc9ea79b597ff8fdebff43f68ff531ac568b58ffa92d0ebb91e9dfa295e4ae`），应用代码与 `0311d12` 相同。为避免界面自动化误操作本机其他 TradeQuill 实例，测试副本只修改 Info.plist 的应用标识并重新临时签名（去签名后的可执行文件仅 Mach-O 头 1 字节不同），数据目录使用独立 HOME 下的合成数据。
+
+- **Windows→macOS：**恢复运行 46399694836 中 Windows GUI 创建的 schema 6 归档，25 张表、BLOB、附件及非空人工答案与来源一致，安全备份与恢复前一致，无残留。另以运行 46394518008 的 Windows 原生 schema 5 归档恢复到空数据，确认页显示“将升级到 schema 6”，恢复成功。
+- **15 分钟失效：**准备恢复后等待 16 分 23 秒再点“替换为此备份”，显示“恢复确认已失效，请重新选择备份”。前后数据指纹（全部表、BLOB、附件、安全备份列表）完全一致，未生成安全备份，暂存目录已删除。
+- **committed 遗留清理：**退出应用后按规格第 4.5 节构造 `committed` 状态（替换数据已就位、原数据在 `.restore-previous/<id>/`、日志为 `committed`）再启动。应用保留替换后的数据（3 位客户），删除日志与旧副本，完整性检查通过，首页无“上次恢复未完成”提示。这是构造的遗留状态，不是在提交瞬间强杀进程。
+- **备份进行中：**加入 1.5 GiB 合成附件后创建备份，约 1 分钟内显示进行中，侧栏导航禁用，点击“客户管理”不跳转；完成后显示文件名、1,610,875,354 字节和 schema 6，导航恢复。独立校验归档条目与清单一致、全部 SHA-256 匹配。后端读写门对并发业务命令的拒绝无法从界面触发，由 Rust 测试覆盖。
+
+截图：[15 分钟失效](validation/issue40-backup/mac-expiry-rejected.jpg)、[备份进行中导航禁用](validation/issue40-backup/mac-busy-backup-nav-blocked.jpg)、[committed 清理后首页](validation/issue40-backup/mac-committed-cleanup-home.jpg)。
+
+### Windows 仅由自动化测试覆盖的场景
+
+以下 Windows 场景未在安装包 GUI 中执行，经用户确认以 Windows CI 的 Rust 测试作为验收依据（`cargo test` 在 `windows-latest` 上运行，见 PR 最新 head 的标准 CI）：
+
+- 替换失败回滚：`safety_backup_failure_and_every_swap_failure_preserve_original_bytes`、`a_commit_sync_failure_preserves_originals_and_never_rolls_back_under_committed_state`。
+- 中断后重启与 `committed` 清理：`startup_recovers_every_partial_rename_and_preserves_true_orphan_originals`、`journal_cleanup_failure_during_startup_never_reports_the_workspace_ready`。
+- 备份期间业务命令拒绝：读写门测试。
+- 空间不足：没有专门的 Windows 自动化测试，按共享的预检代码路径处理，Windows 实际低空间卷未验证。
+- 依赖 Unix 权限位的真实权限故障测试（`#[cfg(unix)]`）不在 Windows 上运行。
 
 ### 按平台的完整场景状态（#84）
 
-下表对应[规格第 8 节](backup-restore.md#8-验收场景)。通过仅指该平台的实际安装包证据；自动化测试、前端预览和包构建不能替代实测。Windows x64 已独立核对的子项如上，其余场景继续标为未验证。#84 与总追踪 #40 保持打开。
+下表对应[规格第 8 节](backup-restore.md#8-验收场景)。“通过”仅指该平台的实际安装包证据；“仅 Rust 测试”表示经用户确认以 Windows CI 的自动化测试作为该场景依据，未在安装包中实测。
 
-| 场景                                          | macOS arm64 安装包                                          | Windows x64 安装包                       |
-| --------------------------------------------- | ----------------------------------------------------------- | ---------------------------------------- |
-| 正常备份及独立校验                            | 通过，含预览和删除内容排除                                  | 未验证                                   |
-| 备份期间业务命令拒绝                          | 未验证；读写门已有 Rust 测试                                | 未验证                                   |
-| 完整恢复及恢复前安全备份                      | 通过，24 表、BLOB、版本和附件逐项一致；即时刷新             | 本机自建备份往返未验证；跨平台恢复见下行 |
-| 跨平台恢复                                    | Windows→macOS 未验证                                        | macOS→Windows 通过，含安全备份及清理     |
-| 低版本备份升级（schema 2、3，补充 4）         | 通过，schema 2/3/4→5，原有数据保留                          | 部分通过：4→5；2/3 未验证                |
-| 高版本备份拒绝                                | 通过，清单与库均为 99；现有数据不变                         | 未验证                                   |
-| 截断、字节/哈希改动、清单外条目、路径穿越拒绝 | 通过，五种变体均实际拒绝，业务数据不变且无残留              | 未验证                                   |
-| 普通 ZIP / 非 TradeQuill 数据库拒绝           | 通过，含无关 SQLite 改后缀及其他产品标识归档                | 未验证                                   |
-| 真实卷空间不足                                | 通过，写入前拒绝且无输出或暂存残留                          | 未验证                                   |
-| 实际替换失败后的回滚                          | 通过，原库实际移开后附件移入失败，全部原数据回位            | 未验证                                   |
-| 实际中断后重启与 committed 清理               | 部分通过：`swapping` 强杀及重启恢复；`committed` 清理未验证 | 未验证                                   |
-| 重复恢复与最近 3 份安全备份                   | 通过，同源连续两次一致；仅保留最新 3 份且均独立校验通过     | 未验证                                   |
-| 取消与 15 分钟令牌过期                        | 部分通过：默认回车及原生 Escape 取消；15 分钟过期未验证     | 未验证                                   |
+| 场景                                          | macOS arm64 安装包                                                    | Windows x64 安装包                                        |
+| --------------------------------------------- | --------------------------------------------------------------------- | --------------------------------------------------------- |
+| 正常备份及独立校验                            | 通过，含预览和删除内容排除；最终代码另以 1.5 GiB 附件复验             | 通过，原生创建与校验，含预览和删除内容排除；schema 6 复验 |
+| 备份期间业务命令拒绝                          | 界面通过：进行中导航禁用；后端拒绝由 Rust 测试覆盖                    | 仅 Rust 测试（Windows CI）                                |
+| 完整恢复及恢复前安全备份                      | 通过，24 表、BLOB、版本和附件逐项一致；即时刷新                       | 通过，全部表、BLOB、附件一致；无需重启刷新；schema 6 复验 |
+| 跨平台恢复                                    | Windows→macOS 通过（schema 5 与 schema 6 归档）                       | macOS→Windows 通过，含安全备份及清理                      |
+| 低版本备份升级（schema 2、3，补充 4）         | 通过，schema 2/3/4→5；最终代码 5→6                                    | 通过，schema 2/3/4→5；最终代码 5→6                        |
+| 高版本备份拒绝                                | 通过，清单与库均为 99；现有数据不变                                   | 通过，现有数据不变                                        |
+| 截断、字节/哈希改动、清单外条目、路径穿越拒绝 | 通过，五种变体均实际拒绝，业务数据不变且无残留                        | 通过，另含 schema 不一致，业务数据不变且无残留            |
+| 普通 ZIP / 非 TradeQuill 数据库拒绝           | 通过，含无关 SQLite 改后缀及其他产品标识归档                          | 通过，含无关 SQLite 改后缀及其他产品标识归档              |
+| 真实卷空间不足                                | 通过，写入前拒绝且无输出或暂存残留                                    | 未验证（见上节）                                          |
+| 实际替换失败后的回滚                          | 通过，原库实际移开后附件移入失败，全部原数据回位                      | 仅 Rust 测试（Windows CI）                                |
+| 实际中断后重启与 committed 清理               | 通过：`swapping` 强杀后重启恢复；`committed` 以构造的遗留状态验证清理 | 仅 Rust 测试（Windows CI）                                |
+| 重复恢复与最近 3 份安全备份                   | 通过，同源连续两次一致；仅保留最新 3 份且均独立校验通过               | 通过，4 次以上恢复后仅保留 3 份                           |
+| 取消与 15 分钟令牌过期                        | 通过，默认回车及原生 Escape 取消；真实等待 16 分钟后拒绝              | 通过，默认取消与 Escape；真实等待 15 分钟后拒绝           |
 
 较早 `3ca8e13` 安装包的 macOS schema 4→5 恢复和 Windows 原生窗口/文件对话框冒烟不替代本表最终候选结果。macOS Intel 仅完成包构建，未运行。签名、公证和正式发布不在本票平台验收范围内。
 
