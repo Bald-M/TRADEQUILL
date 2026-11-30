@@ -211,6 +211,9 @@ describe("App unsaved input protection", () => {
     await openCatalog(user);
     await user.click(screen.getByRole("button", { name: "新建产品" }));
     await user.type(screen.getByLabelText("产品名称 *"), "尚未保存的型号");
+    await user.click(screen.getByRole("button", { name: "产品与知识库" }));
+    await user.click(screen.getByRole("button", { name: "产品档案" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     const customers = screen.getByRole("button", { name: "客户管理" });
     expect(customers).toBeEnabled();
     await user.click(customers);
@@ -398,7 +401,7 @@ it("asks before commerce module and page changes, and keeps input after a failed
   await user.type(screen.getByLabelText("产品编号 *"), "KEPT");
   await user.type(screen.getByLabelText("产品名称 *"), "Unsaved");
   await user.type(screen.getByLabelText("计量单位 *"), "pcs");
-  expect(screen.getByRole("button", { name: "新建产品" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "新建产品" })).toBeEnabled();
   await user.click(screen.getByRole("button", { name: "报价单" }));
   await user.click(
     within(leaveDialog()).getByRole("button", { name: "保存后离开" }),

@@ -34,6 +34,9 @@ export function CatalogWorkspace() {
   const [error, setError] = useState("");
   const [editing, setEditing] = useState(false);
   const generation = useRef(0);
+  const navigate = (next: typeof section) => {
+    if (next !== section) guard(() => setSection(next));
+  };
 
   const refresh = useCallback(async () => {
     const request = ++generation.current;
@@ -87,7 +90,7 @@ export function CatalogWorkspace() {
           variant={section === "products" ? "default" : "outline"}
           aria-pressed={section === "products"}
           disabled={saving}
-          onClick={() => guard(() => setSection("products"))}
+          onClick={() => navigate("products")}
         >
           <Package aria-hidden="true" />
           产品档案
@@ -96,7 +99,7 @@ export function CatalogWorkspace() {
           variant={section === "knowledge" ? "default" : "outline"}
           aria-pressed={section === "knowledge"}
           disabled={saving}
-          onClick={() => guard(() => setSection("knowledge"))}
+          onClick={() => navigate("knowledge")}
         >
           <BookOpen aria-hidden="true" />
           知识资料
@@ -105,7 +108,7 @@ export function CatalogWorkspace() {
           variant={section === "answers" ? "default" : "outline"}
           aria-pressed={section === "answers"}
           disabled={saving}
-          onClick={() => guard(() => setSection("answers"))}
+          onClick={() => navigate("answers")}
         >
           <FileQuestionMark aria-hidden="true" />
           问答草稿
@@ -114,7 +117,7 @@ export function CatalogWorkspace() {
           variant={section === "competitors" ? "default" : "outline"}
           aria-pressed={section === "competitors"}
           disabled={saving}
-          onClick={() => guard(() => setSection("competitors"))}
+          onClick={() => navigate("competitors")}
         >
           <Columns3 aria-hidden="true" />
           竞品对比

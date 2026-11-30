@@ -104,7 +104,7 @@ function Actions({
         onClick={onCancel}
         disabled={saving}
       >
-        取消
+        {committed ? "关闭" : "取消"}
       </Button>
       <Button type="submit" disabled={saving || committed}>
         {saving && (
@@ -173,6 +173,7 @@ export function CustomerForm({
   useUnsavedChanges({ dirty: changed && !committed, busy: saving, save });
 
   async function save(): Promise<boolean> {
+    if (saving || committed) return false;
     const next: Record<string, string> = {};
     if (!form.name.trim()) next.name = "请输入客户姓名。";
     if (form.email && !/^\S+@\S+$/.test(form.email))
@@ -208,78 +209,80 @@ export function CustomerForm({
   return (
     <form onSubmit={submit} className="space-y-4" noValidate>
       <FormError message={serverError} />
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="客户姓名 *" error={errors.name}>
-          {(id, errorId) => (
-            <Input
-              id={id}
-              autoFocus
-              value={form.name}
-              onChange={(event) => set("name", event.target.value)}
-              aria-invalid={Boolean(errors.name)}
-              aria-describedby={errorId}
-            />
-          )}
-        </Field>
-        <Field label="公司名称">
+      <fieldset disabled={saving || committed} className="space-y-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="客户姓名 *" error={errors.name}>
+            {(id, errorId) => (
+              <Input
+                id={id}
+                autoFocus
+                value={form.name}
+                onChange={(event) => set("name", event.target.value)}
+                aria-invalid={Boolean(errors.name)}
+                aria-describedby={errorId}
+              />
+            )}
+          </Field>
+          <Field label="公司名称">
+            {(id) => (
+              <Input
+                id={id}
+                value={form.company}
+                onChange={(event) => set("company", event.target.value)}
+              />
+            )}
+          </Field>
+          <Field label="电子邮箱" error={errors.email}>
+            {(id, errorId) => (
+              <Input
+                id={id}
+                type="email"
+                value={form.email}
+                onChange={(event) => set("email", event.target.value)}
+                aria-invalid={Boolean(errors.email)}
+                aria-describedby={errorId}
+              />
+            )}
+          </Field>
+          <Field label="联系电话">
+            {(id) => (
+              <Input
+                id={id}
+                value={form.phone}
+                onChange={(event) => set("phone", event.target.value)}
+              />
+            )}
+          </Field>
+          <Field label="国家或地区">
+            {(id) => (
+              <Input
+                id={id}
+                value={form.country}
+                onChange={(event) => set("country", event.target.value)}
+              />
+            )}
+          </Field>
+          <Field label="客户来源">
+            {(id) => (
+              <Input
+                id={id}
+                value={form.source}
+                onChange={(event) => set("source", event.target.value)}
+              />
+            )}
+          </Field>
+        </div>
+        <Field label="备注">
           {(id) => (
-            <Input
+            <Textarea
               id={id}
-              value={form.company}
-              onChange={(event) => set("company", event.target.value)}
+              rows={3}
+              value={form.notes}
+              onChange={(event) => set("notes", event.target.value)}
             />
           )}
         </Field>
-        <Field label="电子邮箱" error={errors.email}>
-          {(id, errorId) => (
-            <Input
-              id={id}
-              type="email"
-              value={form.email}
-              onChange={(event) => set("email", event.target.value)}
-              aria-invalid={Boolean(errors.email)}
-              aria-describedby={errorId}
-            />
-          )}
-        </Field>
-        <Field label="联系电话">
-          {(id) => (
-            <Input
-              id={id}
-              value={form.phone}
-              onChange={(event) => set("phone", event.target.value)}
-            />
-          )}
-        </Field>
-        <Field label="国家或地区">
-          {(id) => (
-            <Input
-              id={id}
-              value={form.country}
-              onChange={(event) => set("country", event.target.value)}
-            />
-          )}
-        </Field>
-        <Field label="客户来源">
-          {(id) => (
-            <Input
-              id={id}
-              value={form.source}
-              onChange={(event) => set("source", event.target.value)}
-            />
-          )}
-        </Field>
-      </div>
-      <Field label="备注">
-        {(id) => (
-          <Textarea
-            id={id}
-            rows={3}
-            value={form.notes}
-            onChange={(event) => set("notes", event.target.value)}
-          />
-        )}
-      </Field>
+      </fieldset>
       <Actions
         saving={saving}
         committed={committed}
@@ -317,6 +320,7 @@ export function InquiryForm({
   useUnsavedChanges({ dirty: changed && !committed, busy: saving, save });
 
   async function save(): Promise<boolean> {
+    if (saving || committed) return false;
     const next: Record<string, string> = {};
     if (dateInputError(form.receivedOn))
       next.receivedOn = dateInputError(form.receivedOn);
@@ -366,84 +370,87 @@ export function InquiryForm({
   return (
     <form onSubmit={submit} className="space-y-4" noValidate>
       <FormError message={serverError} />
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="收到日期 *" error={errors.receivedOn}>
-          {(id, errorId) => (
-            <DateTimeField
-              id={id}
-              label="收到日期"
-              required
-              disabled={saving || committed}
-              value={form.receivedOn}
-              onChange={(value) => set("receivedOn", value)}
-              aria-invalid={Boolean(errors.receivedOn)}
-              aria-describedby={errorId}
-            />
-          )}
-        </Field>
-        <Field label="跟进阶段 *">
-          {(id) => (
-            <SelectField
-              id={id}
-              value={form.stage}
-              onValueChange={(value) => set("stage", value)}
-              options={followUpStages.map(([value, label]) => ({
-                value,
-                label,
-              }))}
-            />
-          )}
-        </Field>
-        <Field label="询盘来源 *" error={errors.source}>
+      <fieldset disabled={saving || committed} className="space-y-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="收到日期 *" error={errors.receivedOn}>
+            {(id, errorId) => (
+              <DateTimeField
+                id={id}
+                label="收到日期"
+                required
+                disabled={saving || committed}
+                value={form.receivedOn}
+                onChange={(value) => set("receivedOn", value)}
+                aria-invalid={Boolean(errors.receivedOn)}
+                aria-describedby={errorId}
+              />
+            )}
+          </Field>
+          <Field label="跟进阶段 *">
+            {(id) => (
+              <SelectField
+                disabled={saving || committed}
+                id={id}
+                value={form.stage}
+                onValueChange={(value) => set("stage", value)}
+                options={followUpStages.map(([value, label]) => ({
+                  value,
+                  label,
+                }))}
+              />
+            )}
+          </Field>
+          <Field label="询盘来源 *" error={errors.source}>
+            {(id, errorId) => (
+              <Input
+                id={id}
+                value={form.source}
+                onChange={(event) => set("source", event.target.value)}
+                aria-invalid={Boolean(errors.source)}
+                aria-describedby={errorId}
+              />
+            )}
+          </Field>
+          <Field label="国家或地区 *" error={errors.country}>
+            {(id, errorId) => (
+              <Input
+                id={id}
+                value={form.country}
+                onChange={(event) => set("country", event.target.value)}
+                aria-invalid={Boolean(errors.country)}
+                aria-describedby={errorId}
+              />
+            )}
+          </Field>
+        </div>
+        <Field
+          label="意向产品 *"
+          error={errors.products}
+          hint="多个产品使用逗号、顿号或换行分隔；重复项会自动合并。"
+        >
           {(id, errorId) => (
             <Input
               id={id}
-              value={form.source}
-              onChange={(event) => set("source", event.target.value)}
-              aria-invalid={Boolean(errors.source)}
+              value={form.products}
+              onChange={(event) => set("products", event.target.value)}
+              aria-invalid={Boolean(errors.products)}
               aria-describedby={errorId}
             />
           )}
         </Field>
-        <Field label="国家或地区 *" error={errors.country}>
+        <Field label="询盘内容 *" error={errors.content}>
           {(id, errorId) => (
-            <Input
+            <Textarea
               id={id}
-              value={form.country}
-              onChange={(event) => set("country", event.target.value)}
-              aria-invalid={Boolean(errors.country)}
+              rows={4}
+              value={form.content}
+              onChange={(event) => set("content", event.target.value)}
+              aria-invalid={Boolean(errors.content)}
               aria-describedby={errorId}
             />
           )}
         </Field>
-      </div>
-      <Field
-        label="意向产品 *"
-        error={errors.products}
-        hint="多个产品使用逗号、顿号或换行分隔；重复项会自动合并。"
-      >
-        {(id, errorId) => (
-          <Input
-            id={id}
-            value={form.products}
-            onChange={(event) => set("products", event.target.value)}
-            aria-invalid={Boolean(errors.products)}
-            aria-describedby={errorId}
-          />
-        )}
-      </Field>
-      <Field label="询盘内容 *" error={errors.content}>
-        {(id, errorId) => (
-          <Textarea
-            id={id}
-            rows={4}
-            value={form.content}
-            onChange={(event) => set("content", event.target.value)}
-            aria-invalid={Boolean(errors.content)}
-            aria-describedby={errorId}
-          />
-        )}
-      </Field>
+      </fieldset>
       <Actions
         saving={saving}
         committed={committed}
@@ -455,6 +462,7 @@ export function InquiryForm({
 }
 
 function InquirySelect({
+  disabled,
   id,
   value,
   inquiries,
@@ -463,10 +471,12 @@ function InquirySelect({
   id: string;
   value: number | null;
   inquiries: InquiryRecord[];
+  disabled?: boolean;
   onChange: (value: number | null) => void;
 }) {
   return (
     <SelectField
+      disabled={disabled}
       id={id}
       value={value === null ? "" : String(value)}
       onValueChange={(value) => onChange(value ? Number(value) : null)}
@@ -510,6 +520,7 @@ export function QuoteForm({
   useUnsavedChanges({ dirty: changed && !committed, busy: saving, save });
 
   async function save(): Promise<boolean> {
+    if (saving || committed) return false;
     const next: Record<string, string> = {};
     if (dateInputError(form.quotedOn))
       next.quotedOn = dateInputError(form.quotedOn);
@@ -552,82 +563,86 @@ export function QuoteForm({
   return (
     <form onSubmit={submit} className="space-y-4" noValidate>
       <FormError message={serverError} />
-      <p className="text-xs leading-5 text-muted-foreground">
-        商业报价发生修订时请新建记录；编辑只用于更正录入错误。
-      </p>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="报价日期 *" error={errors.quotedOn}>
+      <fieldset disabled={saving || committed} className="space-y-4">
+        <p className="text-xs leading-5 text-muted-foreground">
+          商业报价发生修订时请新建记录；编辑只用于更正录入错误。
+        </p>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="报价日期 *" error={errors.quotedOn}>
+            {(id, errorId) => (
+              <DateTimeField
+                id={id}
+                label="报价日期"
+                required
+                disabled={saving || committed}
+                value={form.quotedOn}
+                onChange={(value) => set("quotedOn", value)}
+                aria-invalid={Boolean(errors.quotedOn)}
+                aria-describedby={errorId}
+              />
+            )}
+          </Field>
+          <Field label="关联询盘">
+            {(id) => (
+              <InquirySelect
+                disabled={saving || committed}
+                id={id}
+                value={form.inquiryId}
+                inquiries={inquiries}
+                onChange={(inquiryId) => set("inquiryId", inquiryId)}
+              />
+            )}
+          </Field>
+          <Field label="金额 *" error={errors.amount}>
+            {(id, errorId) => (
+              <Input
+                id={id}
+                inputMode="decimal"
+                value={form.amount}
+                onChange={(event) => set("amount", event.target.value)}
+                aria-invalid={Boolean(errors.amount)}
+                aria-describedby={errorId}
+              />
+            )}
+          </Field>
+          <Field label="币种 *">
+            {(id) => (
+              <SelectField
+                disabled={saving || committed}
+                id={id}
+                value={form.currency}
+                onValueChange={(value) => set("currency", value)}
+                options={currencies.map((currency) => ({
+                  value: currency,
+                  label: currency,
+                }))}
+              />
+            )}
+          </Field>
+        </div>
+        <Field label="产品或报价内容 *" error={errors.content}>
           {(id, errorId) => (
-            <DateTimeField
+            <Textarea
               id={id}
-              label="报价日期"
-              required
-              disabled={saving || committed}
-              value={form.quotedOn}
-              onChange={(value) => set("quotedOn", value)}
-              aria-invalid={Boolean(errors.quotedOn)}
+              rows={3}
+              value={form.content}
+              onChange={(event) => set("content", event.target.value)}
+              aria-invalid={Boolean(errors.content)}
               aria-describedby={errorId}
             />
           )}
         </Field>
-        <Field label="关联询盘">
+        <Field label="备注">
           {(id) => (
-            <InquirySelect
+            <Textarea
               id={id}
-              value={form.inquiryId}
-              inquiries={inquiries}
-              onChange={(inquiryId) => set("inquiryId", inquiryId)}
+              rows={2}
+              value={form.notes}
+              onChange={(event) => set("notes", event.target.value)}
             />
           )}
         </Field>
-        <Field label="金额 *" error={errors.amount}>
-          {(id, errorId) => (
-            <Input
-              id={id}
-              inputMode="decimal"
-              value={form.amount}
-              onChange={(event) => set("amount", event.target.value)}
-              aria-invalid={Boolean(errors.amount)}
-              aria-describedby={errorId}
-            />
-          )}
-        </Field>
-        <Field label="币种 *">
-          {(id) => (
-            <SelectField
-              id={id}
-              value={form.currency}
-              onValueChange={(value) => set("currency", value)}
-              options={currencies.map((currency) => ({
-                value: currency,
-                label: currency,
-              }))}
-            />
-          )}
-        </Field>
-      </div>
-      <Field label="产品或报价内容 *" error={errors.content}>
-        {(id, errorId) => (
-          <Textarea
-            id={id}
-            rows={3}
-            value={form.content}
-            onChange={(event) => set("content", event.target.value)}
-            aria-invalid={Boolean(errors.content)}
-            aria-describedby={errorId}
-          />
-        )}
-      </Field>
-      <Field label="备注">
-        {(id) => (
-          <Textarea
-            id={id}
-            rows={2}
-            value={form.notes}
-            onChange={(event) => set("notes", event.target.value)}
-          />
-        )}
-      </Field>
+      </fieldset>
       <Actions
         saving={saving}
         committed={committed}
@@ -666,6 +681,7 @@ export function SampleForm({
   useUnsavedChanges({ dirty: changed && !committed, busy: saving, save });
 
   async function save(): Promise<boolean> {
+    if (saving || committed) return false;
     const quantity = Number(form.quantity);
     const next: Record<string, string> = {};
     if (!form.product.trim()) next.product = "请输入样品产品。";
@@ -713,67 +729,70 @@ export function SampleForm({
   return (
     <form onSubmit={submit} className="space-y-4" noValidate>
       <FormError message={serverError} />
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="样品产品 *" error={errors.product}>
-          {(id, errorId) => (
-            <Input
-              id={id}
-              value={form.product}
-              onChange={(event) => set("product", event.target.value)}
-              aria-invalid={Boolean(errors.product)}
-              aria-describedby={errorId}
-            />
-          )}
-        </Field>
-        <Field label="数量 *" error={errors.quantity}>
-          {(id, errorId) => (
-            <Input
-              id={id}
-              type="number"
-              min="1"
-              step="1"
-              value={form.quantity}
-              onChange={(event) => set("quantity", event.target.value)}
-              aria-invalid={Boolean(errors.quantity)}
-              aria-describedby={errorId}
-            />
-          )}
-        </Field>
-        <Field label="申请日期 *" error={errors.requestedOn}>
-          {(id, errorId) => (
-            <DateTimeField
-              id={id}
-              label="申请日期"
-              required
-              disabled={saving || committed}
-              value={form.requestedOn}
-              onChange={(value) => set("requestedOn", value)}
-              aria-invalid={Boolean(errors.requestedOn)}
-              aria-describedby={errorId}
-            />
-          )}
-        </Field>
-        <Field label="关联询盘">
+      <fieldset disabled={saving || committed} className="space-y-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="样品产品 *" error={errors.product}>
+            {(id, errorId) => (
+              <Input
+                id={id}
+                value={form.product}
+                onChange={(event) => set("product", event.target.value)}
+                aria-invalid={Boolean(errors.product)}
+                aria-describedby={errorId}
+              />
+            )}
+          </Field>
+          <Field label="数量 *" error={errors.quantity}>
+            {(id, errorId) => (
+              <Input
+                id={id}
+                type="number"
+                min="1"
+                step="1"
+                value={form.quantity}
+                onChange={(event) => set("quantity", event.target.value)}
+                aria-invalid={Boolean(errors.quantity)}
+                aria-describedby={errorId}
+              />
+            )}
+          </Field>
+          <Field label="申请日期 *" error={errors.requestedOn}>
+            {(id, errorId) => (
+              <DateTimeField
+                id={id}
+                label="申请日期"
+                required
+                disabled={saving || committed}
+                value={form.requestedOn}
+                onChange={(value) => set("requestedOn", value)}
+                aria-invalid={Boolean(errors.requestedOn)}
+                aria-describedby={errorId}
+              />
+            )}
+          </Field>
+          <Field label="关联询盘">
+            {(id) => (
+              <InquirySelect
+                disabled={saving || committed}
+                id={id}
+                value={form.inquiryId}
+                inquiries={inquiries}
+                onChange={(inquiryId) => set("inquiryId", inquiryId)}
+              />
+            )}
+          </Field>
+        </div>
+        <Field label="备注">
           {(id) => (
-            <InquirySelect
+            <Textarea
               id={id}
-              value={form.inquiryId}
-              inquiries={inquiries}
-              onChange={(inquiryId) => set("inquiryId", inquiryId)}
+              rows={3}
+              value={form.notes}
+              onChange={(event) => set("notes", event.target.value)}
             />
           )}
         </Field>
-      </div>
-      <Field label="备注">
-        {(id) => (
-          <Textarea
-            id={id}
-            rows={3}
-            value={form.notes}
-            onChange={(event) => set("notes", event.target.value)}
-          />
-        )}
-      </Field>
+      </fieldset>
       <Actions
         saving={saving}
         committed={committed}
@@ -811,6 +830,7 @@ export function TaskForm({
   useUnsavedChanges({ dirty: changed && !committed, busy: saving, save });
 
   async function save(): Promise<boolean> {
+    if (saving || committed) return false;
     const next: Record<string, string> = {};
     if (dateInputError(form.dueAt, true))
       next.dueAt = dateInputError(form.dueAt, true);
@@ -851,45 +871,48 @@ export function TaskForm({
   return (
     <form onSubmit={submit} className="space-y-4" noValidate>
       <FormError message={serverError} />
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="跟进时间 *" error={errors.dueAt}>
+      <fieldset disabled={saving || committed} className="space-y-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="跟进时间 *" error={errors.dueAt}>
+            {(id, errorId) => (
+              <DateTimeField
+                id={id}
+                label="跟进时间"
+                required
+                disabled={saving || committed}
+                withTime
+                value={form.dueAt}
+                onChange={(value) => set("dueAt", value)}
+                aria-invalid={Boolean(errors.dueAt)}
+                aria-describedby={errorId}
+              />
+            )}
+          </Field>
+          <Field label="关联询盘">
+            {(id) => (
+              <InquirySelect
+                disabled={saving || committed}
+                id={id}
+                value={form.inquiryId}
+                inquiries={inquiries}
+                onChange={(inquiryId) => set("inquiryId", inquiryId)}
+              />
+            )}
+          </Field>
+        </div>
+        <Field label="跟进内容 *" error={errors.content}>
           {(id, errorId) => (
-            <DateTimeField
+            <Textarea
               id={id}
-              label="跟进时间"
-              required
-              disabled={saving || committed}
-              withTime
-              value={form.dueAt}
-              onChange={(value) => set("dueAt", value)}
-              aria-invalid={Boolean(errors.dueAt)}
+              rows={3}
+              value={form.content}
+              onChange={(event) => set("content", event.target.value)}
+              aria-invalid={Boolean(errors.content)}
               aria-describedby={errorId}
             />
           )}
         </Field>
-        <Field label="关联询盘">
-          {(id) => (
-            <InquirySelect
-              id={id}
-              value={form.inquiryId}
-              inquiries={inquiries}
-              onChange={(inquiryId) => set("inquiryId", inquiryId)}
-            />
-          )}
-        </Field>
-      </div>
-      <Field label="跟进内容 *" error={errors.content}>
-        {(id, errorId) => (
-          <Textarea
-            id={id}
-            rows={3}
-            value={form.content}
-            onChange={(event) => set("content", event.target.value)}
-            aria-invalid={Boolean(errors.content)}
-            aria-describedby={errorId}
-          />
-        )}
-      </Field>
+      </fieldset>
       <Actions
         saving={saving}
         committed={committed}
@@ -903,9 +926,11 @@ export function TaskForm({
 export function SampleProgressForm({
   sample,
   onSaved,
+  onSaveFailed,
 }: {
   sample: SampleRecord;
   onSaved: () => Promise<void> | void;
+  onSaveFailed?: () => void;
 }) {
   const [stage, setStage] = useState("");
   const [occurredOn, setOccurredOn] = useState(localDateValue());
@@ -915,7 +940,19 @@ export function SampleProgressForm({
   const [saving, setSaving] = useState(false);
   const [committed, setCommitted] = useState(false);
   const changed = useDraftChanged({ stage, occurredOn, notes });
-  useUnsavedChanges({ dirty: changed && !committed, busy: saving, save });
+  const initialDate = useRef(occurredOn);
+  useUnsavedChanges({
+    dirty: changed && !committed,
+    busy: saving,
+    save,
+    discard: () => {
+      setStage("");
+      setOccurredOn(initialDate.current);
+      setNotes("");
+      setErrors({});
+      setServerError("");
+    },
+  });
   const nextStages = sampleStages.filter(([value]) => {
     const transitions: Record<string, string[]> = {
       requested: ["preparing", "cancelled"],
@@ -928,6 +965,7 @@ export function SampleProgressForm({
   if (nextStages.length === 0) return null;
 
   async function save(): Promise<boolean> {
+    if (saving || committed) return false;
     const next: Record<string, string> = {};
     if (!stage) next.stage = "请选择下一阶段。";
     if (dateInputError(occurredOn))
@@ -935,6 +973,7 @@ export function SampleProgressForm({
     setErrors(next);
     if (Object.keys(next).length) {
       setServerError("请检查表单中标记的字段。已填写内容会保留。");
+      onSaveFailed?.();
       return false;
     }
     setSaving(true);
@@ -952,6 +991,7 @@ export function SampleProgressForm({
       setServerError,
     );
     setSaving(false);
+    if (!saved) onSaveFailed?.();
     return saved;
   }
 
@@ -966,57 +1006,60 @@ export function SampleProgressForm({
       className="mt-4 space-y-3 rounded-md bg-muted/50 p-3"
     >
       <FormError message={serverError} />
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="下一阶段" error={errors.stage}>
-          {(id, errorId) => (
-            <SelectField
+      <fieldset disabled={saving || committed} className="space-y-4">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="下一阶段" error={errors.stage}>
+            {(id, errorId) => (
+              <SelectField
+                disabled={saving || committed}
+                id={id}
+                value={stage}
+                onValueChange={(value) => {
+                  setStage(value);
+                  setErrors((current) => ({ ...current, stage: "" }));
+                  setServerError("");
+                }}
+                aria-invalid={Boolean(errors.stage)}
+                aria-describedby={errorId}
+                options={[
+                  { value: "", label: "请选择" },
+                  ...nextStages.map(([value, label]) => ({ value, label })),
+                ]}
+              />
+            )}
+          </Field>
+          <Field label="发生日期" error={errors.occurredOn}>
+            {(id, errorId) => (
+              <DateTimeField
+                id={id}
+                label="发生日期"
+                required
+                disabled={saving || committed}
+                value={occurredOn}
+                onChange={(value) => {
+                  setOccurredOn(value);
+                  setErrors((current) => ({ ...current, occurredOn: "" }));
+                  setServerError("");
+                }}
+                aria-invalid={Boolean(errors.occurredOn)}
+                aria-describedby={errorId}
+              />
+            )}
+          </Field>
+        </div>
+        <Field label="进度备注">
+          {(id) => (
+            <Input
               id={id}
-              value={stage}
-              onValueChange={(value) => {
-                setStage(value);
-                setErrors((current) => ({ ...current, stage: "" }));
+              value={notes}
+              onChange={(event) => {
+                setNotes(event.target.value);
                 setServerError("");
               }}
-              aria-invalid={Boolean(errors.stage)}
-              aria-describedby={errorId}
-              options={[
-                { value: "", label: "请选择" },
-                ...nextStages.map(([value, label]) => ({ value, label })),
-              ]}
             />
           )}
         </Field>
-        <Field label="发生日期" error={errors.occurredOn}>
-          {(id, errorId) => (
-            <DateTimeField
-              id={id}
-              label="发生日期"
-              required
-              disabled={saving || committed}
-              value={occurredOn}
-              onChange={(value) => {
-                setOccurredOn(value);
-                setErrors((current) => ({ ...current, occurredOn: "" }));
-                setServerError("");
-              }}
-              aria-invalid={Boolean(errors.occurredOn)}
-              aria-describedby={errorId}
-            />
-          )}
-        </Field>
-      </div>
-      <Field label="进度备注">
-        {(id) => (
-          <Input
-            id={id}
-            value={notes}
-            onChange={(event) => {
-              setNotes(event.target.value);
-              setServerError("");
-            }}
-          />
-        )}
-      </Field>
+      </fieldset>
       <Button type="submit" size="sm" disabled={saving || committed}>
         {committed ? "已更新" : saving ? "更新中…" : "追加进度"}
       </Button>
@@ -1027,9 +1070,11 @@ export function SampleProgressForm({
 export function ShipmentForm({
   sample,
   onSaved,
+  onSaveFailed,
 }: {
   sample: SampleRecord;
   onSaved: () => Promise<void> | void;
+  onSaveFailed?: () => void;
 }) {
   const [carrier, setCarrier] = useState(sample.carrier);
   const [trackingNumber, setTrackingNumber] = useState(sample.trackingNumber);
@@ -1038,17 +1083,29 @@ export function ShipmentForm({
   const [saving, setSaving] = useState(false);
   const [committed, setCommitted] = useState(false);
   const changed = useDraftChanged({ carrier, trackingNumber });
-  useUnsavedChanges({ dirty: changed && !committed, busy: saving, save });
+  useUnsavedChanges({
+    dirty: changed && !committed,
+    busy: saving,
+    save,
+    discard: () => {
+      setCarrier(sample.carrier);
+      setTrackingNumber(sample.trackingNumber);
+      setErrors({});
+      setServerError("");
+    },
+  });
   if (!["sent", "received", "completed"].includes(sample.currentStage))
     return null;
 
   async function save(): Promise<boolean> {
+    if (saving || committed) return false;
     const next: Record<string, string> = {};
     if (!carrier.trim()) next.carrier = "请输入物流承运方。";
     if (!trackingNumber.trim()) next.trackingNumber = "请输入物流单号。";
     setErrors(next);
     if (Object.keys(next).length) {
       setServerError("请检查表单中标记的字段。已填写内容会保留。");
+      onSaveFailed?.();
       return false;
     }
     setSaving(true);
@@ -1065,6 +1122,7 @@ export function ShipmentForm({
       setServerError,
     );
     setSaving(false);
+    if (!saved) onSaveFailed?.();
     return saved;
   }
 
@@ -1079,41 +1137,43 @@ export function ShipmentForm({
         物流信息由你手动维护，不代表实时物流状态。
       </p>
       <FormError message={serverError} />
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="承运方" error={errors.carrier}>
-          {(id, errorId) => (
-            <Input
-              id={id}
-              value={carrier}
-              onChange={(event) => {
-                setCarrier(event.target.value);
-                setErrors((current) => ({ ...current, carrier: "" }));
-                setServerError("");
-              }}
-              aria-invalid={Boolean(errors.carrier)}
-              aria-describedby={errorId}
-            />
-          )}
-        </Field>
-        <Field label="物流单号" error={errors.trackingNumber}>
-          {(id, errorId) => (
-            <Input
-              id={id}
-              value={trackingNumber}
-              onChange={(event) => {
-                setTrackingNumber(event.target.value);
-                setErrors((current) => ({
-                  ...current,
-                  trackingNumber: "",
-                }));
-                setServerError("");
-              }}
-              aria-invalid={Boolean(errors.trackingNumber)}
-              aria-describedby={errorId}
-            />
-          )}
-        </Field>
-      </div>
+      <fieldset disabled={saving || committed} className="space-y-4">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="承运方" error={errors.carrier}>
+            {(id, errorId) => (
+              <Input
+                id={id}
+                value={carrier}
+                onChange={(event) => {
+                  setCarrier(event.target.value);
+                  setErrors((current) => ({ ...current, carrier: "" }));
+                  setServerError("");
+                }}
+                aria-invalid={Boolean(errors.carrier)}
+                aria-describedby={errorId}
+              />
+            )}
+          </Field>
+          <Field label="物流单号" error={errors.trackingNumber}>
+            {(id, errorId) => (
+              <Input
+                id={id}
+                value={trackingNumber}
+                onChange={(event) => {
+                  setTrackingNumber(event.target.value);
+                  setErrors((current) => ({
+                    ...current,
+                    trackingNumber: "",
+                  }));
+                  setServerError("");
+                }}
+                aria-invalid={Boolean(errors.trackingNumber)}
+                aria-describedby={errorId}
+              />
+            )}
+          </Field>
+        </div>
+      </fieldset>
       <Button
         type="submit"
         size="sm"

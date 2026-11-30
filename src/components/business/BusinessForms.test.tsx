@@ -92,6 +92,9 @@ describe("CustomerForm", () => {
     );
 
     expect(mockedSaveCustomer).toHaveBeenCalledOnce();
+    expect(screen.getByLabelText("客户姓名 *")).toBeDisabled();
+    expect(screen.getByLabelText("电子邮箱")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "关闭" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "已保存" })).toBeDisabled();
   });
 });

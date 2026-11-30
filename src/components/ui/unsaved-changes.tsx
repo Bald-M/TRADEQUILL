@@ -20,6 +20,8 @@ export type UnsavedForm = {
   busy: boolean;
   /** Runs the form's own validation and save; true only when saved and refreshed. */
   save: () => Promise<boolean>;
+  /** Clears a draft when navigation keeps its form mounted. */
+  discard?: () => void;
 };
 
 type Registry = {
@@ -128,6 +130,9 @@ export function UnsavedChangesProvider({ children }: { children: ReactNode }) {
 
   const discard = () => {
     const target = pendingRef.current;
+    for (const ref of forms.current.values()) {
+      if (ref.current.dirty) ref.current.discard?.();
+    }
     close();
     target?.action();
   };

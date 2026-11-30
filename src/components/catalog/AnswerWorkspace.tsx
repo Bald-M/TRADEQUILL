@@ -8,7 +8,10 @@ import {
 import { Dialog } from "radix-ui";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Button } from "@/components/ui/button";
-import { useUnsavedChanges } from "@/components/ui/unsaved-changes";
+import {
+  useGuardedNavigation,
+  useUnsavedChanges,
+} from "@/components/ui/unsaved-changes";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -137,6 +140,7 @@ export function AnswerWorkspace({
   const editorTrigger = useRef<HTMLElement | null>(null);
   const editorWasOpen = useRef(false);
   const messageElement = useRef<HTMLParagraphElement>(null);
+  const guard = useGuardedNavigation();
   const editorInitial = useRef("");
 
   useEffect(() => {
@@ -447,8 +451,12 @@ export function AnswerWorkspace({
           </p>
           <div className="flex flex-wrap gap-2">
             <Button
-              disabled={editor !== null || busy !== null || refreshPending}
-              onClick={(event) => startEditor(undefined, event.currentTarget)}
+              disabled={busy !== null || refreshPending}
+              onClick={(event) => {
+                const trigger = event.currentTarget;
+                if (!editor || editor.id !== null)
+                  guard(() => startEditor(undefined, trigger));
+              }}
             >
               新建问答草稿
             </Button>
@@ -867,8 +875,12 @@ export function AnswerWorkspace({
                 <Button
                   variant="ghost"
                   size="sm"
-                  disabled={editor !== null || busy !== null || refreshPending}
-                  onClick={(event) => startEditor(answer, event.currentTarget)}
+                  disabled={busy !== null || refreshPending}
+                  onClick={(event) => {
+                    const trigger = event.currentTarget;
+                    if (editor?.id !== answer.id)
+                      guard(() => startEditor(answer, trigger));
+                  }}
                 >
                   编辑草稿
                 </Button>

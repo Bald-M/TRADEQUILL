@@ -1,3 +1,4 @@
+import { useNavigationSaving } from "@/components/ui/unsaved-changes";
 import { SelectInput } from "./Shared";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -756,6 +757,7 @@ export function Orders({
   navigate,
   route,
 }: Props) {
+  const saving = useNavigationSaving();
   const [customer, setCustomer] = useState(route.customerId?.toString() ?? "");
   const [status, setStatus] = useState("");
   const [from, setFrom] = useState("");
@@ -947,12 +949,9 @@ export function Orders({
           items.map((o) => (
             <button
               key={o.id}
-              disabled={editor !== null}
+              disabled={saving}
               className="flex w-full flex-wrap justify-between gap-3 rounded-lg border bg-card p-4 text-left text-sm focus-visible:ring-2 focus-visible:ring-ring"
-              onClick={() => {
-                setEditor(null);
-                navigate({ kind: "orders", id: o.id });
-              }}
+              onClick={() => navigate({ kind: "orders", id: o.id })}
             >
               <span className="font-medium">
                 {o.number} · {o.quote.customer.name}

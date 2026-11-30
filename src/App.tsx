@@ -95,7 +95,9 @@ function Workspace() {
   const guard = useGuardedNavigation();
   const formSaving = useNavigationSaving();
   const [page, setPageNow] = useState<Page>("overview");
-  const setPage = (next: Page) => guard(() => setPageNow(next));
+  const setPage = (next: Page) => {
+    if (next !== page) guard(() => setPageNow(next));
+  };
   const [storage, setStorage] = useState<StorageState>({ kind: "loading" });
   const [business, setBusiness] = useState<BusinessState>({ kind: "idle" });
   const [attempt, setAttempt] = useState(0);
@@ -131,12 +133,19 @@ function Workspace() {
       if (version === snapshotVersion.current) setCommerceLoading(false);
     }
   }, []);
-  const openCommerce = (route: CommerceRoute) =>
+  const openCommerce = (route: CommerceRoute) => {
+    if (
+      page === "business" &&
+      businessSection === "commerce" &&
+      JSON.stringify(route) === JSON.stringify(commerceRoute)
+    )
+      return;
     guard(() => {
       setCommerceRoute(route);
       setBusinessSection("commerce");
       setPageNow("business");
     });
+  };
 
   const { dark, toggleTheme } = useTheme();
   const activePage = pages.find((item) => item.id === page)!;
@@ -583,7 +592,10 @@ function Workspace() {
                     businessSection === "followups" ? "page" : undefined
                   }
                   disabled={formSaving}
-                  onClick={() => guard(() => setBusinessSection("followups"))}
+                  onClick={() => {
+                    if (businessSection !== "followups")
+                      guard(() => setBusinessSection("followups"));
+                  }}
                 >
                   跟进日历
                 </Button>
@@ -595,7 +607,10 @@ function Workspace() {
                     businessSection === "commerce" ? "page" : undefined
                   }
                   disabled={formSaving}
-                  onClick={() => guard(() => setBusinessSection("commerce"))}
+                  onClick={() => {
+                    if (businessSection !== "commerce")
+                      guard(() => setBusinessSection("commerce"));
+                  }}
                 >
                   产品、报价与订单
                 </Button>
