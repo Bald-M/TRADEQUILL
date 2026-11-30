@@ -402,6 +402,14 @@ async fn preview_knowledge_import(
 }
 
 #[tauri::command]
+async fn release_knowledge_preview(app: tauri::AppHandle, token: String) -> Result<(), String> {
+    catalog_task(app, move |path| {
+        catalog::release_knowledge_preview(path, token)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn save_knowledge(
     app: tauri::AppHandle,
     input: catalog::KnowledgeInput,
@@ -729,6 +737,7 @@ pub fn run() {
             save_product,
             set_product_archived,
             preview_knowledge_import,
+            release_knowledge_preview,
             save_knowledge,
             get_knowledge_document,
             set_knowledge_archived,
