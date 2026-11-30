@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { BookOpen, Package, RefreshCw } from "lucide-react";
+import { BookOpen, FileQuestionMark, Package, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import {
@@ -10,13 +10,16 @@ import {
 import { ErrorNotice } from "./CatalogForms";
 import { ProductWorkspace } from "./ProductWorkspace";
 import { KnowledgeWorkspace } from "./KnowledgeWorkspace";
+import { AnswerWorkspace } from "./AnswerWorkspace";
 
 export function CatalogWorkspace({
   onEditing,
 }: {
   onEditing?: (editing: boolean) => void;
 } = {}) {
-  const [section, setSection] = useState<"products" | "knowledge">("products");
+  const [section, setSection] = useState<"products" | "knowledge" | "answers">(
+    "products",
+  );
   const [snapshot, setSnapshot] = useState<CatalogSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -58,7 +61,7 @@ export function CatalogWorkspace({
       <div className="flex justify-end">
         <Button
           variant="outline"
-          disabled={loading || editing}
+          disabled={loading || (editing && section !== "answers")}
           onClick={() => {
             void refresh().catch(() => {});
           }}
@@ -91,6 +94,15 @@ export function CatalogWorkspace({
           <BookOpen aria-hidden="true" />
           知识资料
         </Button>
+        <Button
+          variant={section === "answers" ? "default" : "outline"}
+          aria-pressed={section === "answers"}
+          disabled={editing}
+          onClick={() => setSection("answers")}
+        >
+          <FileQuestionMark aria-hidden="true" />
+          问答草稿
+        </Button>
       </div>
       {editing && (
         <p className="text-xs text-muted-foreground">
@@ -112,11 +124,17 @@ export function CatalogWorkspace({
             refresh={refresh}
             onEditing={setEditing}
           />
-        ) : (
+        ) : section === "knowledge" ? (
           <KnowledgeWorkspace
             products={snapshot.products}
             documents={snapshot.documents}
             refresh={refresh}
+            onEditing={setEditing}
+          />
+        ) : (
+          <AnswerWorkspace
+            products={snapshot.products}
+            documents={snapshot.documents}
             onEditing={setEditing}
           />
         )

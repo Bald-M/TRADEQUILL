@@ -654,7 +654,7 @@ export function KnowledgeWorkspace({
                       role="status"
                       className="rounded-md border border-dashed p-5 text-sm text-muted-foreground"
                     >
-                      来源已删除。原文、文件副本和派生索引已移除，历史引用失效；产品档案和历史交易保留。
+                      来源已删除。原文、文件副本和派生索引已移除，历史引用失效；独立保存的人工问答快照仍保留，可另行删除。产品档案和历史交易保留。
                     </p>
                   ) : (
                     <>
@@ -754,7 +754,7 @@ export function KnowledgeWorkspace({
                         <div className="space-y-3 rounded-md border border-destructive/30 p-3">
                           <p className="text-sm leading-6">
                             永久删除“{selectedDocument.title}
-                            ”的全部应用内版本、文件副本和提取文本。历史引用将失效，产品档案和交易记录不受影响。
+                            ”的全部应用内版本、文件副本和提取文本。历史引用将失效；独立保存的人工问答正文和引用快照仍保留，需另行删除问答。产品档案和交易记录不受影响。
                           </p>
                           <div className="flex flex-wrap gap-2">
                             <Button

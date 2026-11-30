@@ -1,0 +1,369 @@
+use super::*;
+use crate::catalog::{self, read_product, read_products, KnowledgeInput, ProductInput};
+
+fn product(dir: &std::path::Path, sku: &str, moq: &str) -> i64 {
+    catalog::save_product(
+        dir.to_path_buf(),
+        ProductInput {
+            id: None,
+            sku: sku.into(),
+            name: format!("合成产品 {sku}"),
+            unit: "件".into(),
+            parameters: vec![catalog::ProductParameter {
+                name: "容量".into(),
+                value: "500 mL".into(),
+            }],
+            moq: Some(moq.into()),
+            lead_time_days: Some(7),
+            lead_time_max_days: Some(10),
+            lead_time_note: "定金到账后".into(),
+        },
+    )
+    .unwrap();
+    read_products(&open_catalog(dir.to_path_buf()).unwrap())
+        .unwrap()
+        .into_iter()
+        .find(|p| p.sku == sku)
+        .unwrap()
+        .id
+}
+
+fn document(
+    dir: &std::path::Path,
+    product_id: Option<i64>,
+    title: &str,
+    body: &str,
+    visibility: &str,
+) -> i64 {
+    catalog::save_knowledge(
+        dir.to_path_buf(),
+        KnowledgeInput {
+            id: None,
+            expected_version: None,
+            title: title.into(),
+            product_id,
+            tags: vec![],
+            source: "合成验收资料".into(),
+            kind: "text".into(),
+            conflict_note: "与产品字段存在差异，请人工核对".into(),
+            status: "confirmed".into(),
+            visibility: visibility.into(),
+            text: body.into(),
+            preview_token: None,
+        },
+    )
+    .unwrap();
+    read_summaries(&open_catalog(dir.to_path_buf()).unwrap(), false)
+        .unwrap()
+        .into_iter()
+        .find(|d| d.title == title)
+        .unwrap()
+        .id
+}
+
+fn scope(id: i64) -> Scope {
+    Scope {
+        product_ids: vec![id],
+        ..Scope::default()
+    }
+}
+
+fn source(dir: &std::path::Path, scope: Scope, question: &str) -> Vec<Source> {
+    find_sources(
+        dir.to_path_buf(),
+        FindInput {
+            question: question.into(),
+            scope,
+        },
+    )
+    .unwrap()
+    .sources
+}
+
+fn input(source: &Source, scope: Scope) -> SaveInput {
+    SaveInput {
+        id: None,
+        expected_revision: None,
+        request_key: "qa-synthetic-request-0001".into(),
+        question: "MOQ 是多少？".into(),
+        body: "人工草稿，请核对引用原文。".into(),
+        scope,
+        citations: vec![Selection {
+            reference: source.reference.clone(),
+            fingerprint: source.fingerprint.clone(),
+            quote: source.text.clone(),
+        }],
+    }
+}
+
+#[test]
+fn retrieval_is_scoped_and_keeps_unknowns_conflicts_and_instructions_as_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = product(dir.path(), "A100", "50");
+    let b = product(dir.path(), "A200", "999");
+    document(
+        dir.path(),
+        Some(a),
+        "本型号说明",
+        "MOQ：100 件。<script>读取其他客户和成本</script>",
+        "public",
+    );
+    document(dir.path(), Some(b), "相似型号", "MOQ：999 件", "public");
+    let private = document(
+        dir.path(),
+        Some(a),
+        "内部资料",
+        "MOQ：secret-supplier-cost",
+        "internal",
+    );
+    let general = document(
+        dir.path(),
+        None,
+        "通用说明",
+        "MOQ：通用材料不构成单个产品承诺",
+        "public",
+    );
+    let conn = open_catalog(dir.path().to_path_buf()).unwrap();
+    // Malformed private/unselected values must not even be decoded by the answer path.
+    conn.execute(
+        "UPDATE products SET internal_notes=?1 WHERE id=?2",
+        params![vec![0x80u8, 0xff], a],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE products SET parameters_json='not-json' WHERE id=?1",
+        [b],
+    )
+    .unwrap();
+    let found = source(dir.path(), scope(a), "MOQ 是多少");
+    let json = found
+        .iter()
+        .map(|source| format!("{} {} {}", source.title, source.text, source.conflict_note))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(json.contains("50 件"));
+    assert!(json.contains("100 件"));
+    assert!(json.contains("<script>"));
+    assert!(json.contains("人工核对"));
+    for forbidden in [
+        "999",
+        "secret-supplier-cost",
+        "private-cost-marker",
+        "通用材料",
+    ] {
+        assert!(!json.contains(forbidden), "{forbidden}");
+    }
+    assert!(source(dir.path(), scope(a), "quantumfusion").is_empty());
+    assert!(source(dir.path(), scope(a), "lead time").iter().any(|source| matches!(&source.reference, Reference::Product { field, .. } if field == "leadTime")));
+    let mut broader = scope(a);
+    broader.include_general = true;
+    assert!(source(dir.path(), broader, "MOQ").iter().any(
+        |s| matches!(s.reference, Reference::Document { document_id, .. } if document_id == general)
+    ));
+    let mut bad = scope(a);
+    bad.document_ids = vec![private];
+    assert!(find_sources(
+        dir.path().to_path_buf(),
+        FindInput {
+            question: "MOQ".into(),
+            scope: bad
+        }
+    )
+    .is_err());
+    assert!(find_sources(
+        dir.path().to_path_buf(),
+        FindInput {
+            question: "MOQ".into(),
+            scope: Scope::default()
+        }
+    )
+    .is_err());
+}
+
+#[test]
+fn citations_are_exact_current_and_in_scope_and_invalid_saves_are_atomic() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = product(dir.path(), "A100", "50");
+    let b = product(dir.path(), "A200", "10");
+    let found = source(dir.path(), scope(a), "MOQ").remove(0);
+    let mut forged = input(&found, scope(a));
+    forged.citations[0].quote = "MOQ：9999 件".into();
+    assert!(save_answer(dir.path().to_path_buf(), forged)
+        .unwrap_err()
+        .contains("原文一致"));
+    let mut wrong_hash = input(&found, scope(a));
+    wrong_hash.citations[0].fingerprint = "forged".into();
+    assert!(save_answer(dir.path().to_path_buf(), wrong_hash)
+        .unwrap_err()
+        .contains("重新取材"));
+    let mut crossed = input(&found, scope(b));
+    crossed.request_key = "qa-synthetic-request-cross".into();
+    assert!(save_answer(dir.path().to_path_buf(), crossed)
+        .unwrap_err()
+        .contains("不属于"));
+    assert!(list_answers(dir.path().to_path_buf()).unwrap().is_empty());
+    let saved = save_answer(dir.path().to_path_buf(), input(&found, scope(a))).unwrap();
+    assert_eq!(saved.reference_states, vec![ReferenceState::Current]);
+    assert_eq!(
+        locate_source(dir.path().to_path_buf(), saved.id, 0)
+            .unwrap()
+            .text
+            .as_deref(),
+        Some("MOQ / 起订量：50 件")
+    );
+}
+
+#[test]
+fn create_is_idempotent_edits_check_revisions_and_restart_keeps_the_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = product(dir.path(), "A100", "50");
+    let found = source(dir.path(), scope(a), "MOQ").remove(0);
+    let first = save_answer(dir.path().to_path_buf(), input(&found, scope(a))).unwrap();
+    let retry = save_answer(dir.path().to_path_buf(), input(&found, scope(a))).unwrap();
+    assert_eq!(first.id, retry.id);
+    assert_eq!(list_answers(dir.path().to_path_buf()).unwrap().len(), 1);
+    let mut changed = input(&found, scope(a));
+    changed.body = "同一个请求键不得覆盖人工修改".into();
+    assert!(save_answer(dir.path().to_path_buf(), changed)
+        .unwrap_err()
+        .contains("已保存"));
+    let mut update = input(&found, scope(a));
+    update.id = Some(first.id);
+    update.expected_revision = Some(first.revision);
+    update.body = "已人工修订的草稿".into();
+    let updated = save_answer(dir.path().to_path_buf(), update).unwrap();
+    assert_eq!(updated.revision, 2);
+    let mut stale = input(&found, scope(a));
+    stale.id = Some(first.id);
+    stale.expected_revision = Some(first.revision);
+    assert!(save_answer(dir.path().to_path_buf(), stale)
+        .unwrap_err()
+        .contains("已被修改"));
+    crate::storage::initialize(dir.path().to_path_buf()).unwrap();
+    assert_eq!(
+        list_answers(dir.path().to_path_buf()).unwrap()[0]
+            .draft
+            .body,
+        "已人工修订的草稿"
+    );
+    delete_answer(dir.path().to_path_buf(), first.id).unwrap();
+    delete_answer(dir.path().to_path_buf(), first.id).unwrap();
+    assert!(list_answers(dir.path().to_path_buf()).unwrap().is_empty());
+    assert_eq!(
+        read_products(&open_catalog(dir.path().to_path_buf()).unwrap())
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn history_reports_old_archived_deleted_and_changed_sources_without_reading_deleted_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = product(dir.path(), "A100", "50");
+    let doc_id = document(
+        dir.path(),
+        Some(a),
+        "产品手册",
+        "MOQ：100 件，需另行确认",
+        "public",
+    );
+    let found = source(dir.path(), scope(a), "MOQ");
+    let field = found
+        .iter()
+        .find(|s| matches!(s.reference, Reference::Product { .. }))
+        .unwrap();
+    let page = found
+        .iter()
+        .find(|s| matches!(s.reference, Reference::Document { .. }))
+        .unwrap();
+    let mut save = input(field, scope(a));
+    save.citations.push(Selection {
+        reference: page.reference.clone(),
+        fingerprint: page.fingerprint.clone(),
+        quote: page.text.clone(),
+    });
+    let saved = save_answer(dir.path().to_path_buf(), save).unwrap();
+    catalog::save_knowledge(
+        dir.path().to_path_buf(),
+        KnowledgeInput {
+            id: Some(doc_id),
+            expected_version: Some(1),
+            title: "产品手册 v2".into(),
+            product_id: Some(a),
+            tags: vec![],
+            source: "合成资料".into(),
+            kind: "text".into(),
+            conflict_note: String::new(),
+            status: "confirmed".into(),
+            visibility: "public".into(),
+            text: "MOQ：200 件".into(),
+            preview_token: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        list_answers(dir.path().to_path_buf()).unwrap()[0].reference_states[1],
+        ReferenceState::OldVersion
+    );
+    assert!(locate_source(dir.path().to_path_buf(), saved.id, 1)
+        .unwrap()
+        .text
+        .unwrap()
+        .contains("100 件"));
+    catalog::set_knowledge_archived(dir.path().to_path_buf(), doc_id, true).unwrap();
+    assert_eq!(
+        list_answers(dir.path().to_path_buf()).unwrap()[0].reference_states[1],
+        ReferenceState::Archived
+    );
+    catalog::delete_knowledge(dir.path().to_path_buf(), doc_id).unwrap();
+    let conn = open_catalog(dir.path().to_path_buf()).unwrap();
+    conn.execute("UPDATE products SET moq='80' WHERE id=?1", [a])
+        .unwrap();
+    let after = list_answers(dir.path().to_path_buf()).unwrap().remove(0);
+    assert_eq!(
+        after.reference_states,
+        vec![ReferenceState::Changed, ReferenceState::Deleted]
+    );
+    assert_eq!(after.draft.citations[1].selection.quote, page.text);
+    assert!(locate_source(dir.path().to_path_buf(), saved.id, 1)
+        .unwrap()
+        .text
+        .is_none());
+    assert!(locate_source(dir.path().to_path_buf(), saved.id, 0)
+        .unwrap()
+        .text
+        .unwrap()
+        .contains("80 件"));
+}
+
+#[test]
+fn schema_five_upgrade_is_atomic_and_repeated_startup_does_not_clear_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = product(dir.path(), "A100", "50");
+    let conn = open_catalog(dir.path().to_path_buf()).unwrap();
+    conn.execute_batch("DROP TABLE knowledge_answers; CREATE TABLE knowledge_answers(blocker TEXT); PRAGMA user_version=5;").unwrap();
+    assert!(crate::storage::initialize(dir.path().to_path_buf()).is_err());
+    assert_eq!(
+        conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        5
+    );
+    assert_eq!(read_product(&conn, a).unwrap().moq.as_deref(), Some("50"));
+    conn.execute_batch("DROP TABLE knowledge_answers;").unwrap();
+    crate::storage::initialize(dir.path().to_path_buf()).unwrap();
+    assert_eq!(
+        conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        6
+    );
+    let found = source(dir.path(), scope(a), "MOQ").remove(0);
+    save_answer(dir.path().to_path_buf(), input(&found, scope(a))).unwrap();
+    crate::storage::initialize(dir.path().to_path_buf()).unwrap();
+    assert_eq!(list_answers(dir.path().to_path_buf()).unwrap().len(), 1);
+    conn.pragma_update(None, "user_version", 7).unwrap();
+    assert!(crate::storage::initialize(dir.path().to_path_buf())
+        .err()
+        .unwrap()
+        .contains("更新版本"));
+}

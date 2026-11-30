@@ -17,6 +17,7 @@ const MAX_MANAGED_BYTES: i64 = 500 * 1024 * 1024;
 const PDF_TIMEOUT: Duration = Duration::from_secs(10);
 const PDF_WORKER_FLAG: &str = "--tradequill-extract-pdf";
 
+pub(crate) mod answers;
 pub(crate) mod content;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
