@@ -62,9 +62,21 @@ function Core-NativeSelect([string]$Trigger, [string]$Path, [string]$Label, [swi
     $edits = @($elements | Where-Object { $_.type -eq 'Edit' -and $_.name -match '^File name:?' -and $_.isEnabled })
     if ($edits.Count -ne 1) { throw 'Native File name field is not uniquely exposed' }
     Capture "$Label-native-panel" $window
+    if ($Save) {
+        # IFileSaveDialog did not commit its cached filename after UIA SetValue alone.
+        Ui @('focus', $edits[0].selector, '-w', [string]$window) "$Label-native-filename-focus" | Out-Null
+        Ui @('send-keys', 'ctrl+a', '-w', [string]$window, '--via', 'send-input') "$Label-native-select-filename" | Out-Null
+        Ui @('send-keys', $Path, '--verbatim', '-w', [string]$window, '--via', 'send-input') "$Label-native-type-path" | Out-Null
+        $readback = Ui @('get-value', $edits[0].selector, '-w', [string]$window) "$Label-native-path-readback"
+        if ($readback.text -ne $Path) { throw 'Native Save filename did not match the intended synthetic task path' }
+        Ui @('send-keys', 'enter', '-w', [string]$window, '--via', 'send-input') "$Label-native-save-enter" | Out-Null
+        return
+    }
     Ui @('set-value', $edits[0].selector, $Path, '-w', [string]$window) "$Label-native-path" | Out-Null
+    $readback = Ui @('get-value', $edits[0].selector, '-w', [string]$window) "$Label-native-path-readback"
+    if ($readback.text -ne $Path) { throw 'Native Open filename did not match the intended synthetic task path' }
     $tree = Get-Tree "$Label-native-filled" $window
-    $nativeName = if ($Save) { 'Save' } else { 'Open' }
+    $nativeName = 'Open'
     # The observed native tree also names ComboBox dropdown arrows "Open".
     $submitButtons = @(Flatten-Elements $tree.windows.elements | Where-Object {
         $_.name -eq $nativeName -and $_.type -eq 'Button' -and $_.className -eq 'Button' -and $_.isEnabled -and -not $_.isOffscreen
