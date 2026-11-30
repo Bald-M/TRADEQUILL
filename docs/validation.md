@@ -415,11 +415,42 @@ Windows 实际 WebView 交互、Windows/macOS Intel 实机、发行安装包安�
 
 Windows 原生界面、文件对话框和运行流程未在 Windows 实机执行；跨平台编译与测试以本 PR 最新提交的 GitHub Actions 结果为准。未做 NAS 实际传输、真实业务库导入、发布包签名或公证。空间预检、附件文件名 NFC 规范化、完整备份/恢复界面仍按 `backup-restore.md` 与 #81–#83 后续范围处理。
 
+## 知识资料内容复用验收（Issue #36）
+
+日期：2026-11-30；macOS Apple Silicon arm64，Node.js 22.22.2、pnpm 11.19.0、Rust 1.98.0。运行代码为 `bde4f9b`，基点 `c6194b8`；本节后续提交仅补充验收记录。存储与迁移方案见 [知识资料内容复用](knowledge-content-storage.md)。
+
+### 自动化验证
+
+- `pnpm install --frozen-lockfile --ignore-scripts`（沿用已安装依赖）、`pnpm format:check`、`pnpm build`、`cargo fmt --manifest-path src-tauri/Cargo.toml --check` 与 `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings` 通过。
+- `cargo test --manifest-path src-tauri/Cargo.toml --locked`：72 项通过、0 失败、1 项原有系统钥匙串测试按原配置忽略。包括新内容复用回归，以及原有高版本拒绝降级、旧客户业务、schema 2/3 升级和数据库加载/恢复回归。
+- 前端默认并行运行出现多项 5 秒超时，单 worker 的默认超时重试仍有超时并中止；在本机同时运行多个构建的条件下，以 `pnpm exec vitest run --maxWorkers=1 --testTimeout=30000` 重跑，17 个文件、133 项全部通过。未改动前端或测试配置；远端标准配置结果以本任务 PR 最新 head 的 Checks 为准。
+
+五项新增 Rust 回归的行为证据：
+
+1. UTF-8 合成 TXT 原件 304,000 字节、解析正文 303,999 字节；连续更改标题、标签和确认状态 20 次，共 21 个版本，只保存 1 份内容，受管理容量始终为 607,999 字节。恰好此容量可保存，少 1 字节会拒绝；全部历史版本仍可读取同一正文。
+2. 替换文件后原始字节与解析正文分别保留，容量包含旧、新两份内容。第三次替换故意超过容量时，当前版本、历史数量、内容数量保持不变，待确认预览仍可重试。
+3. 两份文本资料共享内容，一份的历史仍引用原文时，删除另一份或释放过期预览不清除该内容；直接删除被引用内容被外键拒绝。删除最后一份资料后内容及解析页全部回收。
+4. 冻结 schema 4 合成库升级并重复启动：重复原件与相同解析页合并；即使旧文件摘要相同，解析页不同也分别保留。保留页码、文件名、时间、历史版本、独立预览、旧客户及旧报价，`foreign_key_check` 无结果；跨资料共享的旧内容在删除其他资料后仍可读取。
+5. 故意让迁移最后一步创建索引失败，确认旧版本号 4、原始字节、全部旧版本和解析页仍在，新表全部回滚；移除冲突后重试成功。
+
+### macOS 真实桌面验证
+
+`pnpm tauri build --debug --bundles app --config <临时验收配置>` 通过，并实际启动生成的 arm64 调试 `.app`。配置使用独立名称和标识 `com.tradequill.issue36.qa`、1000 × 720 窗口；复用上述已通过的前端构建，关闭重复的 before-build 命令。仅使用合成 schema 4 数据及独立数据目录，未访问正式业务库。
+
+1. 启动后知识资料详情显示原正文和 v1/v2 历史。只读回查 schema 为 5、2 个版本只引用 1 份内容，受管理内容由升级前 124 字节减至 62 字节，`integrity_check=ok`。
+2. 在真实表单仅更改标题、标签并保存，界面显示 v3 和原正文；数据库有 3 个版本、1 份内容，容量仍为 62 字节。
+3. 通过系统文件选择器加载合成替换 TXT，核对提取预览并确认保存；详情显示 v4、新正文和 v1–v3 历史。只读核对 v1–v3 引用内容 1，v4 引用内容 2，旧、新原件及解析正文均完整，容量为 131 字节，外键检查无结果。
+4. 完全退出再启动调试应用，标题、标签、v4 新正文及全部 4 个版本仍显示；旧客户/询盘/报价/样品计数保留。
+
+### 平台范围
+
+Windows/macOS Intel 实机流程、安装包安装、签名及公证未执行；无额外发布或部署。schema 5 不支持原地降级；升级前退出应用并备份完整应用数据目录，回退时恢复升级前备份，不能改小 `user_version`。
+
 ## 2026-11-30：#38 PDF 子进程与桌面验证
 
-基线 `c6194b8`，受测运行代码 `13b75bf`；macOS 15.2、Apple Silicon arm64。使用独立应用标识 `com.tradequill.issue38.validation`、900 × 600 调试应用与合成 PDF/旧业务记录，未读取正式业务目录。当前 main 为 schema 4；本次从冻结的 schema 2 业务表加 `catalog_schema3.sql` 组成 schema 3 旧库，以此验证升级保留数据。
+基线 `c6194b8`，受测运行代码 `13b75bf`；macOS 15.2、Apple Silicon arm64。使用独立应用标识 `com.tradequill.issue38.validation`、900 × 600 调试应用与合成 PDF/旧业务记录，未读取正式业务目录。首次验收时 main 为 schema 4；当时从冻结的 schema 2 业务表加 `catalog_schema3.sql` 组成 schema 3 旧库，以此验证升级保留数据。
 
-### 自动回归
+### 首次自动回归（`356741b`）
 
 - `pnpm install --frozen-lockfile --offline`、`pnpm build`（含类型检查）、`pnpm format:check` 通过；`pnpm exec vitest run --maxWorkers=2 --testTimeout=30000`：17 文件、133 passed。本机使用有限并发，仓库与 CI 的默认参数未修改。
 - `cargo fmt --manifest-path src-tauri/Cargo.toml --check` 通过；`cargo test --manifest-path src-tauri/Cargo.toml --locked`：68 passed、1 ignored（既有系统钥匙串测试），另有 `pdf_process` 原生集成测试通过。`cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` 通过；心跳循环改用有界范围后，相关进程集成测试再次通过。
@@ -428,7 +459,7 @@ Windows 原生界面、文件对话框和运行流程未在 Windows 实机执行
 - 空页面响应在修正前稳定失败（`unwrap_err()` 收到 `Ok([])`），增加最小校验后通过。未增加生产故障开关、外部脚本依赖或前端进程配置入口。
 - 持久化回归在同一解析失败边界注入各类错误，核对资料、版本、页面和预览表数量不变，已有内容与版本不变；确认版本冲突不消费有效预览、不产生部分记录，重试成功后保留两版且重启仍可读取。现有 schema 2/3 升级、迁移回滚、重复启动和高版本拒绝测试继续通过。
 
-### macOS 实际桌面验收
+### 首次 macOS 实际桌面验收（schema 4）
 
 - `pnpm tauri build --debug --bundles app --config <隔离验收配置>` 生成并实际运行独立调试 `.app`。配置只覆盖应用名称、标识、900 × 600 窗口及跳过已单独完成的前端构建；这不是安装包、正式签名或公证验收。
 - 从 schema 3 启动后变为 schema 4；客户页保留 `Legacy Buyer`、原询盘、USD 1234.56 旧报价和样品数量。知识库仍能打开 `Legacy schema 3 material` 的原文和 v1。升级前后及重启后只读逐行比对冻结的客户、询盘、旧报价、样品、样品进度、跟进和提醒记录，全部相同。

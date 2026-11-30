@@ -739,7 +739,10 @@ fn schema_four_migration_is_atomic_and_preserves_schema_two_on_failure() {
         .execute_batch("DROP TABLE quote_versions")
         .unwrap();
     drop(connection);
-    assert_eq!(initialize(root.0.clone()).unwrap().schema_version, 4);
+    assert_eq!(
+        initialize(root.0.clone()).unwrap().schema_version,
+        SCHEMA_VERSION
+    );
 }
 
 #[test]
@@ -805,7 +808,10 @@ fn catalog_schema_three() -> TempData {
 fn catalog_schema_three_upgrades_with_shared_ids_knowledge_and_transaction_snapshots() {
     let root = catalog_schema_three();
     for _ in 0..2 {
-        assert_eq!(initialize(root.0.clone()).unwrap().schema_version, 4);
+        assert_eq!(
+            initialize(root.0.clone()).unwrap().schema_version,
+            SCHEMA_VERSION
+        );
     }
     let mut catalog = crate::catalog::list_catalog(root.0.clone()).unwrap();
     let original = catalog.products.remove(0);
@@ -890,7 +896,7 @@ fn catalog_schema_three_upgrades_with_shared_ids_knowledge_and_transaction_snaps
     assert_eq!(
         connection
             .query_row(
-                "SELECT file_bytes FROM knowledge_versions WHERE document_id=7",
+                "SELECT c.file_bytes FROM knowledge_versions v JOIN knowledge_contents c ON c.id=v.content_id WHERE v.document_id=7",
                 [],
                 |r| r.get::<_, Vec<u8>>(0)
             )
@@ -942,7 +948,10 @@ fn schema_four_failure_rolls_back_product_columns_and_preserves_knowledge() {
         "hello"
     );
     connection.execute_batch("DROP TABLE suppliers;").unwrap();
-    assert_eq!(initialize(root.0.clone()).unwrap().schema_version, 4);
+    assert_eq!(
+        initialize(root.0.clone()).unwrap().schema_version,
+        SCHEMA_VERSION
+    );
 }
 
 #[test]
