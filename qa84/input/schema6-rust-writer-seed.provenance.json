@@ -1,0 +1,50 @@
+{
+  "file": "schema6-rust-writer-seed.tqbackup",
+  "bytes": 8516,
+  "sha256": "820b4100c90f3b8f078282aee309d4c5a7a7c4fde790a0673d93a276384176d7",
+  "sourceKind": "synthetic Rust-writer fixture",
+  "origin": "Synthetic test fixture written by production backup writer after real find_sources/save_answer. This is not a macOS GUI-created archive and provides no schema6 cross-platform GUI evidence. Raw manifest and bytes preserved.",
+  "fixtureCandidate": "0311d124f1ac4ed93ef478e7a44b910ef13de39f",
+  "answer": {
+    "origin": "manual",
+    "question": "What is the product code?",
+    "body": "Manual fixture answer: product code SYN-01.",
+    "scope": {
+      "productIds": [
+        1
+      ],
+      "documentIds": [],
+      "includeGeneral": false
+    },
+    "citations": [
+      {
+        "reference": {
+          "kind": "product",
+          "productId": 1,
+          "field": "sku"
+        },
+        "fingerprint": "04a2b3484762b208e2fa6324745e9763b18d21520755c73083d5a7354e86d29f",
+        "quote": "产品编号：SYN-01",
+        "title": "Synthetic sample（SYN-01）· 产品编号",
+        "source": "产品档案字段",
+        "capturedAt": "2026-11-30T10:12:23.382110+00:00",
+        "conflictNote": ""
+      }
+    ]
+  },
+  "answerRevision": 1,
+  "versions": [
+    [
+      1,
+      1
+    ],
+    [
+      2,
+      2
+    ],
+    [
+      3,
+      2
+    ]
+  ]
+}

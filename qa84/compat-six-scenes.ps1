@@ -11,11 +11,14 @@ function Invoke-CompatSixScenes([string]$DataDir, [string]$Exe, [long]$MainHwnd)
     $legacyProvenance = Get-Content (Join-Path $inputRoot 'windows-schema5-native.provenance.json') -Raw | ConvertFrom-Json
     $legacy = Core-Python 'archive' $legacyPath 'historical-windows5-gui-source'
     if ($legacy.sha256 -ne $legacyProvenance.sha256 -or $legacy.manifest.schemaVersion -ne 5 -or $legacy.manifest.sourcePlatform -ne 'windows') { throw 'Historical genuine Windows5 source mismatch' }
-    if ([string]$config.mac_archive -notmatch '^[A-Za-z0-9._-]+\.tqbackup$' -or [string]$config.mac_archive_sha256 -notmatch '^[0-9a-f]{64}$') { throw 'Invalid genuine Mac6 archive config' }
-    $macPath = Join-Path $inputRoot ([string]$config.mac_archive)
-    $mac = Core-Python 'archive' $macPath 'genuine-mac6-gui-source'
-    if ($mac.sha256 -ne $config.mac_archive_sha256 -or $mac.manifest.sourcePlatform -ne 'macos' -or $mac.manifest.schemaVersion -ne 6) { throw 'Genuine Mac6 source mismatch' }
-    if (-not $mac.fingerprint.tables.knowledge_answers -or $mac.fingerprint.tables.knowledge_answers.rows -lt 1) { throw 'Schema6 source must include nonempty answer drafts' }
+    $seedPath = Join-Path $inputRoot 'schema6-rust-writer-seed.tqbackup'
+    $seedProvenance = Get-Content (Join-Path $inputRoot 'schema6-rust-writer-seed.provenance.json') -Raw | ConvertFrom-Json
+    $seed = Core-Python 'archive' $seedPath 'synthetic-rust-writer-schema6-source'
+    if ($seed.sha256 -ne $seedProvenance.sha256 -or $seed.manifest.schemaVersion -ne 6 -or $seedProvenance.sourceKind -ne 'synthetic Rust-writer fixture') { throw 'Schema6 synthetic seed provenance mismatch' }
+    if (-not $seed.fingerprint.tables.knowledge_answers -or $seed.fingerprint.tables.knowledge_answers.rows -lt 1) { throw 'Schema6 source must include nonempty answer drafts' }
+    $script:coreLedger.sourceKind = 'synthetic Rust-writer fixture'
+    $script:coreLedger.sourceArchiveSha256 = $seed.sha256
+    $script:coreLedger.crossPlatformGuiSchema6Claimed = $false
     $portable = Join-Path $evidence 'portable'
     New-Item -ItemType Directory -Path $portable -Force | Out-Null
     $script:windowsSixArchive = Join-Path $portable 'windows6-generated.tqbackup'
@@ -25,10 +28,10 @@ function Invoke-CompatSixScenes([string]$DataDir, [string]$Exe, [long]$MainHwnd)
         if (@($check.failures).Count) { throw 'Original schema5 data changed, or new schema6 table was not legitimately empty' }
         if ((Get-FileHash $legacyPath).Hash.ToLowerInvariant() -ne $legacyProvenance.sha256) { throw 'Historical source archive changed' }
     } -Critical
-    Core-Scene 'restore-genuine-mac6-nonempty-answer-draft' {
-        Core-Restore $macPath 'mac6-to-windows6' 6 6 | Out-Null
+    Core-Scene 'restore-synthetic-writer6-nonempty-answer-draft' {
+        Core-Restore $seedPath 'seed6-to-windows6' 6 6 | Out-Null
         $script:sixBaseline = Core-Python 'fingerprint' $script:qaDataDir 'schema6-baseline-fingerprint'
-        Core-JsonEqual $mac.fingerprint $script:sixBaseline 'All schema6 source rows including nonempty answer draft'
+        Core-JsonEqual $seed.fingerprint $script:sixBaseline 'All schema6 source rows including nonempty answer draft'
     } -Critical
     Core-Scene 'schema6-windows-native-create-and-verify' {
         Core-NativeSelect '创建备份' $script:windowsSixArchive 'create-windows6-backup' -Save
