@@ -1,11 +1,25 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getBusinessSnapshot } from "@/lib/business";
-import { getCatalogSnapshot, saveKnowledge, saveProduct } from "@/lib/catalog";
+import {
+  getCatalogSnapshot,
+  getKnowledgeDocument,
+  saveKnowledge,
+  saveProduct,
+  type KnowledgeDetail,
+} from "@/lib/catalog";
 import { getWorkspaceStatus } from "@/lib/workspace";
+import { prepareRestore, confirmRestore } from "@/lib/backup";
 import App from "./App";
 import {
   getCommerceSnapshot,
@@ -18,6 +32,14 @@ vi.mock("@/hooks/use-theme", () => ({
   useTheme: () => ({ dark: false, toggleTheme }),
 }));
 vi.mock("@/lib/workspace", () => ({ getWorkspaceStatus: vi.fn() }));
+vi.mock("@/lib/backup", () => ({
+  prepareRestore: vi.fn(),
+  confirmRestore: vi.fn(),
+  cancelRestore: vi.fn().mockResolvedValue(undefined),
+  createBackup: vi.fn(),
+  verifyBackup: vi.fn(),
+  cleanupRestorePrevious: vi.fn(),
+}));
 vi.mock("@/lib/business", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/business")>();
   return { ...actual, getBusinessSnapshot: vi.fn() };
@@ -27,9 +49,94 @@ vi.mock("@/lib/catalog", async (importOriginal) => {
   return {
     ...actual,
     getCatalogSnapshot: vi.fn(),
+    getKnowledgeDocument: vi.fn(),
     saveKnowledge: vi.fn(),
     saveProduct: vi.fn(),
   };
+});
+
+it("reloads same-ID knowledge detail after restoration and ignores a late previous body", async () => {
+  const user = userEvent.setup();
+  const document: KnowledgeDetail["document"] = {
+    id: 1,
+    title: "Same-ID manual",
+    productId: null,
+    tags: [],
+    source: "Local",
+    kind: "text",
+    status: "confirmed",
+    visibility: "public",
+    conflictNote: "",
+    archived: false,
+    deleted: false,
+    version: 1,
+    format: "text",
+    fileName: null,
+    createdAt: "2026-11-30",
+    updatedAt: "2026-11-30",
+  };
+  const detail: KnowledgeDetail = {
+    document,
+    pages: [{ page: 1, text: "Previous same-ID body" }],
+    history: [],
+  };
+  let finishOld!: (value: KnowledgeDetail) => void;
+  vi.mocked(getCatalogSnapshot).mockResolvedValue({
+    products: [],
+    documents: [document],
+  });
+  vi.mocked(getKnowledgeDocument).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishOld = resolve;
+    }),
+  );
+  vi.mocked(getKnowledgeDocument).mockResolvedValue({
+    ...detail,
+    pages: [{ page: 1, text: "Restored same-ID body" }],
+  });
+  vi.mocked(prepareRestore).mockResolvedValue({
+    token: "same-id-restore",
+    backup: {
+      schemaVersion: 4,
+      createdAt: "2026-11-30T10:00:00Z",
+      sourcePlatform: "macos",
+      counts: { customers: 0, orders: 0, knowledgeDocuments: 1 },
+    },
+    current: { customers: 0, orders: 0, knowledgeDocuments: 1 },
+    targetSchemaVersion: 4,
+  });
+  vi.mocked(confirmRestore).mockResolvedValue({
+    safetyBackupFileName: "恢复前-test.tqbackup",
+  });
+  render(<App />);
+  await waitFor(() => expect(getBusinessSnapshot).toHaveBeenCalled());
+  await user.click(screen.getByRole("button", { name: "产品与知识库" }));
+  await user.click(await screen.findByRole("button", { name: "知识资料" }));
+  await user.click(
+    await screen.findByRole("button", { name: /Same-ID manual.*v1/ }),
+  );
+  await waitFor(() => expect(getKnowledgeDocument).toHaveBeenCalledOnce());
+  await user.click(screen.getByRole("button", { name: "数据管理" }));
+  await user.click(screen.getByRole("button", { name: "从备份恢复" }));
+  await user.click(
+    within(await screen.findByRole("dialog")).getByRole("button", {
+      name: "替换为此备份",
+    }),
+  );
+  await screen.findByText("备份恢复成功");
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "产品与知识库" })).toBeEnabled(),
+  );
+  await user.click(screen.getByRole("button", { name: "产品与知识库" }));
+  await user.click(await screen.findByRole("button", { name: "知识资料" }));
+  await user.click(
+    await screen.findByRole("button", { name: /Same-ID manual.*v1/ }),
+  );
+  expect(await screen.findByText("Restored same-ID body")).toBeVisible();
+  await act(async () => finishOld(detail));
+  expect(screen.getByText("Restored same-ID body")).toBeVisible();
+  expect(screen.queryByText("Previous same-ID body")).not.toBeInTheDocument();
+  expect(getCatalogSnapshot).toHaveBeenCalledTimes(2);
 });
 
 vi.mock("@/lib/commerce", async (importOriginal) => {
@@ -50,6 +157,8 @@ beforeEach(() => {
   vi.mocked(getWorkspaceStatus).mockResolvedValue({
     databasePath: "/tmp/tradequill.sqlite3",
     attachmentsPath: "/tmp/attachments",
+    safetyBackupsPath: "/tmp/safety-backups",
+    hasRestorePrevious: false,
     schemaVersion: 3,
     interruptedRestore: false,
   });
