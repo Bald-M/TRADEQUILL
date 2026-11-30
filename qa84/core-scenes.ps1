@@ -66,9 +66,14 @@ function Core-NativeSelect([string]$Trigger, [string]$Path, [string]$Label, [swi
         # IFileSaveDialog did not commit its cached filename after UIA SetValue alone.
         Ui @('focus', $edits[0].selector, '-w', [string]$window) "$Label-native-filename-focus" | Out-Null
         Ui @('send-keys', 'ctrl+a', '-w', [string]$window, '--via', 'send-input') "$Label-native-select-filename" | Out-Null
-        Ui @('send-keys', $Path, '--verbatim', '-w', [string]$window, '--via', 'send-input') "$Label-native-type-path" | Out-Null
-        $readback = Ui @('get-value', $edits[0].selector, '-w', [string]$window) "$Label-native-path-readback"
-        if ($readback.text -ne $Path) { throw 'Native Save filename did not match the intended synthetic task path' }
+        # Use one native paste: per-character input was truncated by this filename provider.
+        # This is only the disposable runner's clipboard, never an OSC52/local clipboard transfer.
+        try {
+            Set-Clipboard -Value $Path -AsOSC52:$false -ErrorAction Stop
+            Ui @('send-keys', 'ctrl+v', '-w', [string]$window, '--via', 'send-input') "$Label-native-paste-path" | Out-Null
+            $readback = Ui @('get-value', $edits[0].selector, '-w', [string]$window) "$Label-native-path-readback"
+            if ($readback.text -ne $Path) { throw 'Native Save filename did not match the intended synthetic task path' }
+        } finally { Set-Clipboard -Value '' -AsOSC52:$false -ErrorAction Stop }
         Ui @('send-keys', 'enter', '-w', [string]$window, '--via', 'send-input') "$Label-native-save-enter" | Out-Null
         return
     }
