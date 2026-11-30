@@ -49,6 +49,24 @@ pub struct SearchReport {
     pub retrieved_at: String,
 }
 
+/// One web search. Built only by platform code; IPC never passes a raw URL or endpoint.
+pub struct WebQuery {
+    pub q: String,
+    pub count: usize,
+    /// Two-letter Brave country code, e.g. "DE".
+    pub country: Option<String>,
+}
+
+impl WebQuery {
+    fn connection_test() -> Self {
+        Self {
+            q: TEST_QUERY.into(),
+            count: MAX_RESULTS,
+            country: None,
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     next_id: u64,
@@ -203,7 +221,12 @@ fn transport_error(error: reqwest::Error) -> String {
     }
 }
 
+#[cfg(test)]
 fn parse_success(body: &[u8], key: &str) -> Result<SearchReport, String> {
+    parse_results(body, key, MAX_RESULTS)
+}
+
+fn parse_results(body: &[u8], key: &str, limit: usize) -> Result<SearchReport, String> {
     let value: serde_json::Value =
         serde_json::from_slice(body).map_err(|_| "搜索服务返回了无效响应。")?;
     if value.get("type").and_then(|v| v.as_str()) != Some("search") {
@@ -215,8 +238,8 @@ fn parse_success(body: &[u8], key: &str) -> Result<SearchReport, String> {
         _ => return Err("搜索服务返回了无效的网页结果。".into()),
     };
     let mut results = Vec::new();
-    let mut omitted_results = rows.len().saturating_sub(MAX_RESULTS);
-    for row in rows.iter().take(MAX_RESULTS) {
+    let mut omitted_results = rows.len().saturating_sub(limit);
+    for row in rows.iter().take(limit) {
         let title = row.get("title").and_then(|v| v.as_str());
         let url = row.get("url").and_then(|v| v.as_str());
         // Only show public HTTPS links as inert text. Never fetch URLs or interpret HTML.
@@ -249,7 +272,7 @@ fn parse_success(body: &[u8], key: &str) -> Result<SearchReport, String> {
     })
 }
 
-async fn send(endpoint: &str, key: &str) -> Result<SearchReport, String> {
+async fn send(endpoint: &str, key: &str, query: &WebQuery) -> Result<SearchReport, String> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(REQUEST_TIMEOUT)
@@ -257,12 +280,15 @@ async fn send(endpoint: &str, key: &str) -> Result<SearchReport, String> {
         .build()
         .map_err(|_| "无法初始化搜索请求。")?;
     let mut url = url::Url::parse(endpoint).map_err(|_| "搜索接口地址无效。")?;
-    url.query_pairs_mut().extend_pairs([
-        ("q", TEST_QUERY),
-        ("count", "3"),
-        ("text_decorations", "false"),
-        ("spellcheck", "false"),
-    ]);
+    {
+        let count = query.count.to_string();
+        let mut pairs = url.query_pairs_mut();
+        pairs.extend_pairs([("q", query.q.as_str()), ("count", count.as_str())]);
+        if let Some(country) = &query.country {
+            pairs.append_pair("country", country);
+        }
+        pairs.extend_pairs([("text_decorations", "false"), ("spellcheck", "false")]);
+    }
     let mut response = client
         .get(url)
         .header("X-Subscription-Token", key)
@@ -290,14 +316,23 @@ async fn send(endpoint: &str, key: &str) -> Result<SearchReport, String> {
         }
         body.extend_from_slice(&chunk);
     }
-    parse_success(&body, key)
+    parse_results(&body, key, query.count)
 }
 
 pub async fn run_test(
     runtime: &SearchRuntime,
     prepared: PreparedTest,
 ) -> Result<SearchReport, String> {
-    run_at(runtime, prepared, ENDPOINT).await
+    run_at(runtime, prepared, ENDPOINT, &WebQuery::connection_test()).await
+}
+
+/// A user-started search with platform-built parameters, bounded like the connection test.
+pub async fn run_query(
+    runtime: &SearchRuntime,
+    prepared: PreparedTest,
+    query: WebQuery,
+) -> Result<SearchReport, String> {
+    run_at(runtime, prepared, ENDPOINT, &query).await
 }
 
 // Endpoint substitution stays private to this module's tests; IPC cannot supply URLs or queries.
@@ -305,6 +340,7 @@ async fn run_at(
     runtime: &SearchRuntime,
     prepared: PreparedTest,
     endpoint: &str,
+    query: &WebQuery,
 ) -> Result<SearchReport, String> {
     let PreparedTest {
         id,
@@ -314,7 +350,7 @@ async fn run_at(
     let result = tokio::select! {
         biased;
         _ = &mut cancelled => Err("已取消搜索测试。已发送的查询无法撤回，应用不再处理其响应。".into()),
-        result = tokio::time::timeout(REQUEST_TIMEOUT, send(endpoint, &key)) => result.unwrap_or_else(|_| Err("搜索请求超时，请稍后重试。".into())),
+        result = tokio::time::timeout(REQUEST_TIMEOUT, send(endpoint, &key, query)) => result.unwrap_or_else(|_| Err("搜索请求超时，请稍后重试。".into())),
     };
     runtime.finish(id);
     result

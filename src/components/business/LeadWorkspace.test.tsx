@@ -1,0 +1,237 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as leads from "@/lib/leads";
+import * as search from "@/lib/search";
+import { chooseSelectOption } from "@/test/select";
+import { LeadWorkspace } from "./LeadWorkspace";
+
+vi.mock("@/lib/leads", async (original) => ({
+  ...(await original<typeof import("@/lib/leads")>()),
+  getLeadCountries: vi.fn(),
+  previewLeadQuery: vi.fn(),
+  searchLeads: vi.fn(),
+  listLeadSearches: vi.fn(),
+  getLeadSearch: vi.fn(),
+  markLeadCandidate: vi.fn(),
+  setLeadCandidateStatus: vi.fn(),
+  listLeadCandidates: vi.fn(),
+}));
+vi.mock("@/lib/search", async (original) => ({
+  ...(await original<typeof import("@/lib/search")>()),
+  getSearchStatus: vi.fn(),
+  cancelSearchTest: vi.fn(),
+}));
+
+const ready = {
+  settings: { enabled: true },
+  settingsError: null,
+  credentialStored: true,
+  credentialError: null,
+  testRunning: false,
+  endpoint: "https://api.search.brave.com/res/v1/web/search",
+  testQuery: "x",
+};
+
+const result: leads.LeadSearch = {
+  id: 3,
+  criteria: {
+    product: "vacuum flask",
+    country: "DE",
+    buyerType: "importer",
+    exclusions: [],
+  },
+  query: '"vacuum flask" importer Germany',
+  retrievedAt: "2026-11-30T03:00:00Z",
+  omittedResults: 1,
+  groups: [
+    {
+      domain: "alpha-trading.de",
+      results: [
+        {
+          title: "Alpha Trading GmbH",
+          url: "https://alpha-trading.de/",
+          description: "<b>Importer</b> of flasks",
+        },
+      ],
+      customerMatches: [
+        {
+          customerId: 1,
+          customerName: "Alpha Trading GmbH（Hans）",
+          reasons: ["客户邮箱域名 alpha-trading.de 与网站一致"],
+        },
+      ],
+      pool: null,
+    },
+  ],
+};
+
+const candidate: leads.LeadCandidate = {
+  id: 9,
+  domain: "alpha-trading.de",
+  name: "Alpha Trading GmbH",
+  status: "saved",
+  evidence: [
+    {
+      ...result.groups[0].results[0],
+      retrievedAt: result.retrievedAt,
+      query: result.query,
+    },
+  ],
+  customerMatches: [],
+  createdAt: "2026-11-30T03:01:00Z",
+  updatedAt: "2026-11-30T03:01:00Z",
+};
+
+beforeEach(() => {
+  vi.mocked(search.getSearchStatus).mockResolvedValue(ready);
+  vi.mocked(search.cancelSearchTest).mockResolvedValue(true);
+  vi.mocked(leads.getLeadCountries).mockResolvedValue([["DE", "Germany"]]);
+  vi.mocked(leads.previewLeadQuery).mockResolvedValue(result.query);
+  vi.mocked(leads.searchLeads).mockResolvedValue(result);
+  vi.mocked(leads.listLeadSearches).mockResolvedValue([]);
+  vi.mocked(leads.listLeadCandidates).mockResolvedValue([]);
+  vi.mocked(leads.markLeadCandidate).mockResolvedValue(candidate);
+  vi.mocked(leads.setLeadCandidateStatus).mockResolvedValue({
+    ...candidate,
+    status: "ignored",
+  });
+});
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+describe("LeadWorkspace", { timeout: 15_000 }, () => {
+  it("shows the exact query before searching and sends the edited text", async () => {
+    render(<LeadWorkspace />);
+    expect(screen.getByText(/公开获客搜索/)).toBeVisible();
+    await userEvent.type(screen.getByLabelText("产品或服务"), "vacuum flask");
+    await chooseSelectOption("目标国家", "Germany（DE）");
+    await userEvent.type(screen.getByLabelText("排除词"), "amazon，alibaba");
+    expect(
+      screen.queryByRole("button", { name: "搜索公开企业" }),
+    ).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "生成搜索语句" }));
+    expect(leads.previewLeadQuery).toHaveBeenCalledWith({
+      product: "vacuum flask",
+      country: "DE",
+      buyerType: "importer",
+      exclusions: ["amazon", "alibaba"],
+    });
+    const query = await screen.findByLabelText(/将发送的搜索语句/);
+    expect(query).toHaveValue(result.query);
+    await userEvent.type(query, " thermos");
+
+    await userEvent.click(screen.getByRole("button", { name: "搜索公开企业" }));
+    expect(leads.searchLeads).toHaveBeenCalledWith(
+      expect.objectContaining({ query: `${result.query} thermos` }),
+    );
+    expect(await screen.findByText("搜索结果 · 1 个网站")).toBeVisible();
+    // Provider text is shown as text, never as markup.
+    expect(screen.getByText(/<b>Importer<\/b> of flasks/)).toBeVisible();
+    expect(screen.getByRole("note")).toHaveTextContent(
+      "客户邮箱域名 alpha-trading.de 与网站一致",
+    );
+    expect(screen.getByText(/另有 1 条结果/)).toBeVisible();
+  });
+
+  it("blocks searching until search is enabled but keeps the pool readable", async () => {
+    vi.mocked(search.getSearchStatus).mockResolvedValue({
+      ...ready,
+      credentialStored: false,
+    });
+    vi.mocked(leads.listLeadCandidates).mockResolvedValue([candidate]);
+    render(<LeadWorkspace />);
+    expect(await screen.findByText(/公开搜索未启用/)).toBeVisible();
+    expect(
+      await screen.findByText(/alpha-trading\.de · 1 条来源/),
+    ).toBeVisible();
+    await userEvent.type(screen.getByLabelText("产品或服务"), "flask");
+    await userEvent.click(screen.getByRole("button", { name: "生成搜索语句" }));
+    expect(
+      await screen.findByRole("button", { name: "搜索公开企业" }),
+    ).toBeDisabled();
+  });
+
+  it("keeps earlier results when a search fails and supports cancel", async () => {
+    let fail: (reason: unknown) => void = () => undefined;
+    vi.mocked(leads.searchLeads)
+      .mockResolvedValueOnce(result)
+      .mockReturnValueOnce(
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+      );
+    vi.mocked(search.cancelSearchTest).mockImplementation(async () => {
+      fail("已取消搜索测试。已发送的查询无法撤回，应用不再处理其响应。");
+      return true;
+    });
+    render(<LeadWorkspace />);
+    await userEvent.type(screen.getByLabelText("产品或服务"), "flask");
+    await userEvent.click(screen.getByRole("button", { name: "生成搜索语句" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "搜索公开企业" }),
+    );
+    expect(await screen.findByText("搜索结果 · 1 个网站")).toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: "搜索公开企业" }));
+    await userEvent.click(screen.getByRole("button", { name: "取消搜索" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("无法撤回");
+    expect(screen.getByText("搜索结果 · 1 个网站")).toBeVisible();
+  });
+
+  it("saves to the pool without creating a customer and can ignore later", async () => {
+    vi.mocked(leads.listLeadCandidates)
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([candidate]);
+    render(<LeadWorkspace />);
+    await userEvent.type(screen.getByLabelText("产品或服务"), "flask");
+    await userEvent.click(screen.getByRole("button", { name: "生成搜索语句" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "搜索公开企业" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "保存到线索池" }),
+    );
+    expect(leads.markLeadCandidate).toHaveBeenCalledWith(
+      3,
+      "alpha-trading.de",
+      "saved",
+    );
+    expect(await screen.findByText(/未创建客户/)).toBeVisible();
+    expect(screen.getByText("已在线索池")).toBeVisible();
+
+    // The last ignore button belongs to the pool card (the result card keeps its own).
+    const ignore = await screen.findAllByRole("button", { name: "忽略" });
+    await userEvent.click(ignore[ignore.length - 1]);
+    expect(leads.setLeadCandidateStatus).toHaveBeenCalledWith(9, "ignored");
+  });
+
+  it("filters the pool and separates saved from ignored", async () => {
+    vi.mocked(leads.listLeadCandidates).mockResolvedValue([
+      candidate,
+      {
+        ...candidate,
+        id: 10,
+        domain: "beta.de",
+        name: "Beta",
+        status: "ignored",
+      },
+    ]);
+    render(<LeadWorkspace />);
+    expect(
+      await screen.findByText(/alpha-trading\.de · 1 条来源/),
+    ).toBeVisible();
+    expect(screen.queryByText(/beta\.de/)).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("检索线索池"), "zzz");
+    expect(screen.getByText("没有符合检索条件的线索。")).toBeVisible();
+    await userEvent.clear(screen.getByLabelText("检索线索池"));
+    await userEvent.click(screen.getByRole("button", { name: /已忽略/ }));
+    expect(screen.getByText(/beta\.de · 1 条来源/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "恢复到已保存" })).toBeVisible();
+  });
+});

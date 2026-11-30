@@ -1,0 +1,149 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export type BuyerType =
+  | "any"
+  | "importer"
+  | "distributor"
+  | "wholesaler"
+  | "retailer"
+  | "manufacturer";
+export type CandidateStatus = "saved" | "ignored";
+
+export interface LeadCriteria {
+  product: string;
+  country: string;
+  buyerType: BuyerType;
+  exclusions: string[];
+}
+
+export interface LeadResult {
+  title: string;
+  url: string;
+  description: string;
+}
+
+export interface CustomerMatch {
+  customerId: number;
+  customerName: string;
+  reasons: string[];
+}
+
+export interface PoolState {
+  candidateId: number;
+  status: CandidateStatus;
+}
+
+export interface ResultGroup {
+  domain: string;
+  results: LeadResult[];
+  customerMatches: CustomerMatch[];
+  pool: PoolState | null;
+}
+
+export interface LeadSearch {
+  id: number;
+  criteria: LeadCriteria;
+  query: string;
+  retrievedAt: string;
+  groups: ResultGroup[];
+  omittedResults: number;
+}
+
+export interface LeadSearchSummary {
+  id: number;
+  query: string;
+  retrievedAt: string;
+  domains: number;
+}
+
+export interface LeadEvidence extends LeadResult {
+  retrievedAt: string;
+  query: string;
+}
+
+export interface LeadCandidate {
+  id: number;
+  domain: string;
+  name: string;
+  status: CandidateStatus;
+  evidence: LeadEvidence[];
+  customerMatches: CustomerMatch[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const buyerTypeLabels: Record<BuyerType, string> = {
+  any: "不限",
+  importer: "进口商",
+  distributor: "分销商",
+  wholesaler: "批发商",
+  retailer: "零售商",
+  manufacturer: "生产商",
+};
+
+export function emptyCriteria(): LeadCriteria {
+  return { product: "", country: "", buyerType: "importer", exclusions: [] };
+}
+
+/** "a, b，c" → ["a","b","c"]; the backend trims and validates again. */
+export function parseExclusions(text: string): string[] {
+  return text
+    .split(/[,，]/)
+    .map((word) => word.trim())
+    .filter(Boolean);
+}
+
+export function formatTime(value: string): string {
+  return value.slice(0, 16).replace("T", " ");
+}
+
+export async function getLeadCountries(): Promise<[string, string][]> {
+  return invoke<[string, string][]>("lead_countries");
+}
+
+export async function previewLeadQuery(
+  criteria: LeadCriteria,
+): Promise<string> {
+  return invoke<string>("preview_lead_query", { criteria });
+}
+
+export async function searchLeads(input: {
+  criteria: LeadCriteria;
+  query: string;
+}): Promise<LeadSearch> {
+  return invoke<LeadSearch>("search_leads", { input });
+}
+
+export async function listLeadSearches(): Promise<LeadSearchSummary[]> {
+  return invoke<LeadSearchSummary[]>("list_lead_searches");
+}
+
+export async function getLeadSearch(searchId: number): Promise<LeadSearch> {
+  return invoke<LeadSearch>("get_lead_search", { searchId });
+}
+
+export async function markLeadCandidate(
+  searchId: number,
+  domain: string,
+  status: CandidateStatus,
+): Promise<LeadCandidate> {
+  return invoke<LeadCandidate>("mark_lead_candidate", {
+    searchId,
+    domain,
+    status,
+  });
+}
+
+export async function setLeadCandidateStatus(
+  candidateId: number,
+  status: CandidateStatus,
+): Promise<LeadCandidate> {
+  return invoke<LeadCandidate>("set_lead_candidate_status", {
+    candidateId,
+    status,
+  });
+}
+
+export async function listLeadCandidates(): Promise<LeadCandidate[]> {
+  return invoke<LeadCandidate[]>("list_lead_candidates");
+}

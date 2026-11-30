@@ -31,6 +31,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { CustomerWorkspace } from "@/components/business/CustomerWorkspace";
+import { LeadWorkspace } from "@/components/business/LeadWorkspace";
 import { FollowUpWorkspace } from "@/components/business/FollowUpWorkspace";
 import { CatalogWorkspace } from "@/components/catalog/CatalogWorkspace";
 import { AiSettingsCard } from "@/components/settings/AiSettingsCard";
@@ -89,6 +90,9 @@ function App() {
   const [importState, setImportState] = useState<ImportState>({
     kind: "idle",
   });
+  const [customerSection, setCustomerSection] = useState<"records" | "leads">(
+    "records",
+  );
   const [businessSection, setBusinessSection] = useState<
     "followups" | "commerce"
   >("followups");
@@ -570,12 +574,40 @@ function App() {
             )}
 
           {page === "customers" && business.kind === "ready" && (
-            <CustomerWorkspace
-              snapshot={business.data}
-              refresh={refreshAll}
-              commerce={commerce ?? undefined}
-              openCommerce={openCommerce}
-            />
+            <div className="space-y-5">
+              <nav aria-label="客户工作区" className="flex flex-wrap gap-2">
+                <Button
+                  variant={
+                    customerSection === "records" ? "default" : "outline"
+                  }
+                  aria-current={
+                    customerSection === "records" ? "page" : undefined
+                  }
+                  onClick={() => setCustomerSection("records")}
+                >
+                  客户档案
+                </Button>
+                <Button
+                  variant={customerSection === "leads" ? "default" : "outline"}
+                  aria-current={
+                    customerSection === "leads" ? "page" : undefined
+                  }
+                  onClick={() => setCustomerSection("leads")}
+                >
+                  线索智搜
+                </Button>
+              </nav>
+              {customerSection === "records" ? (
+                <CustomerWorkspace
+                  snapshot={business.data}
+                  refresh={refreshAll}
+                  commerce={commerce ?? undefined}
+                  openCommerce={openCommerce}
+                />
+              ) : (
+                <LeadWorkspace />
+              )}
+            </div>
           )}
 
           {page === "business" && business.kind === "ready" && (
