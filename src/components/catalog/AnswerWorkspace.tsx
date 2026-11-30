@@ -170,6 +170,7 @@ export function AnswerWorkspace({
     }
   }, []);
 
+  // Catalog replacement invalidates reads, while typing and busy-state changes must not restart them.
   useEffect(() => {
     findGeneration.current += 1;
     if (busy === "finding") {
@@ -367,6 +368,23 @@ export function AnswerWorkspace({
     editor?.scope.documentIds.filter(
       (id) => !documents.some((d) => d.id === id),
     ) ?? [];
+  const appendChosenQuotes = () => {
+    if (!editor) return;
+    const body = [
+      editor.body,
+      ...editor.chosen.map(
+        (item, index) => `${item.quote}\n[${index + 1}] ${item.source.title}`,
+      ),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    if (body.length > 12000) {
+      setError("追加会超过 12000 字符，草稿未更改。请先缩短正文或引用。");
+      return;
+    }
+    setEditor((current) => (current ? { ...current, body } : null));
+  };
+
   const canSave =
     editor &&
     editor.question.trim() &&
@@ -469,7 +487,7 @@ export function AnswerWorkspace({
                           })
                         }
                       />
-                      <span>
+                      <span className="min-w-0 break-words">
                         {product.name} · {product.sku}
                         {product.archived && "（已归档）"}
                       </span>
@@ -529,7 +547,12 @@ export function AnswerWorkspace({
                       const selected = editor.scope.documentIds.includes(
                         document.id,
                       );
+                      const inScope =
+                        document.productId !== null
+                          ? editor.scope.productIds.includes(document.productId)
+                          : editor.scope.includeGeneral;
                       const unavailable =
+                        !inScope ||
                         document.archived ||
                         document.deleted ||
                         document.status !== "confirmed" ||
@@ -555,7 +578,7 @@ export function AnswerWorkspace({
                               })
                             }
                           />
-                          <span className="break-words">
+                          <span className="min-w-0 break-words">
                             {document.title} · v{document.version}
                             {unavailable && "（当前不能用于取材）"}
                           </span>
@@ -651,7 +674,7 @@ export function AnswerWorkspace({
                               choose(source, event.target.checked)
                             }
                           />
-                          <span className="break-words">
+                          <span className="min-w-0 break-words">
                             引用 {source.title}
                           </span>
                         </label>
@@ -679,7 +702,7 @@ export function AnswerWorkspace({
                 {editor.chosen.map((item, index) => (
                   <div
                     key={referenceKey(item.source.reference)}
-                    className="space-y-2 rounded-md border p-3"
+                    className="min-w-0 space-y-2 break-words rounded-md border p-3"
                   >
                     <Field
                       id={`answer-quote-${index}`}
@@ -722,24 +745,7 @@ export function AnswerWorkspace({
                   type="button"
                   variant="outline"
                   disabled={busy !== null || editor.chosen.length === 0}
-                  onClick={() =>
-                    setEditor((current) =>
-                      current
-                        ? {
-                            ...current,
-                            body: [
-                              current.body,
-                              ...current.chosen.map(
-                                (item, index) =>
-                                  `${item.quote}\n[${index + 1}] ${item.source.title}`,
-                              ),
-                            ]
-                              .filter(Boolean)
-                              .join("\n\n"),
-                          }
-                        : null,
-                    )
-                  }
+                  onClick={appendChosenQuotes}
                 >
                   将所选原文追加到草稿
                 </Button>
@@ -801,7 +807,7 @@ export function AnswerWorkspace({
           <Card key={answer.id} className="shadow-none">
             <CardContent className="space-y-3 p-4">
               <div className="flex flex-wrap items-start justify-between gap-2">
-                <h3 className="break-words text-sm font-medium">
+                <h3 className="min-w-0 flex-1 break-words text-sm font-medium">
                   {answer.question}
                 </h3>
                 <Badge variant="outline">
@@ -861,7 +867,7 @@ export function AnswerWorkspace({
                       className="space-y-2 rounded-md border p-3 text-sm"
                     >
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="break-words font-medium">
+                        <span className="min-w-0 break-words font-medium">
                           [{index + 1}] {citation.title}
                         </span>
                         <Badge variant="outline">

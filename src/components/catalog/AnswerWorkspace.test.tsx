@@ -3,6 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -419,4 +420,19 @@ it("ignores an old list failure after a successful save and newer refresh", asyn
   await act(async () => reject("旧列表读取失败"));
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.getByText(saved.body)).toBeVisible();
+});
+
+it("refuses an append that would exceed the body limit without changing typed text", async () => {
+  view();
+  await openEditor();
+  await selectSource();
+  const body = screen.getByLabelText("答案草稿（人工编辑）");
+  const original = "a".repeat(11990);
+  fireEvent.change(body, { target: { value: original } });
+  await userEvent.click(
+    screen.getByRole("button", { name: "将所选原文追加到草稿" }),
+  );
+  expect(await screen.findByRole("alert")).toHaveTextContent("草稿未更改");
+  expect(body).toHaveValue(original);
+  expect(api.saveKnowledgeAnswer).not.toHaveBeenCalled();
 });
