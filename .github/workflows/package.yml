@@ -1,67 +1,54 @@
-name: Desktop packages
+name: Temporary QA84 Windows installed GUI
 
-run-name: Desktop packages · ${{ inputs.request_id || github.ref_name }}
+run-name: QA84 Windows smoke · ${{ github.ref_name }}
 
 on:
   workflow_dispatch:
     inputs:
       request_id:
-        description: Unique identifier used by the download command
-        required: false
+        description: JSON with package_run_id and candidate_sha
+        required: true
         type: string
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
-  package:
-    name: ${{ matrix.artifact }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            artifact: TradeQuill-macOS-arm64
-            bundle_paths: |
-              src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            artifact: TradeQuill-macOS-x64
-            bundle_paths: |
-              src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            artifact: TradeQuill-Windows-x64
-            bundle_paths: |
-              src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
-              src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
-
-    runs-on: ${{ matrix.os }}
-
+  installed-gui:
+    runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: microsoft/setup-WinAppCli@9288bd0729bd3f71e2ed1b9eb247dc91470b824e
         with:
-          node-version: 22
-          cache: pnpm
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ./src-tauri -> target
-          shared-key: ${{ matrix.target }}
-      - run: pnpm install --frozen-lockfile
-      - name: Build desktop package
+          version: v0.8.0
+      - name: Parse task-only config
+        id: config
+        shell: pwsh
         env:
-          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
-        run: pnpm desktop:build --target ${{ matrix.target }}
-      - uses: actions/upload-artifact@v4
+          TQ84_CONFIG: ${{ inputs.request_id }}
+        run: |
+          $config = $env:TQ84_CONFIG | ConvertFrom-Json
+          if ([string]$config.package_run_id -notmatch '^\d+$' -or [string]$config.candidate_sha -notmatch '^[0-9a-f]{40}$') { throw 'Invalid QA config' }
+          "package_run_id=$($config.package_run_id)" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.bundle_paths }}
+          name: TradeQuill-Windows-x64
+          run-id: ${{ steps.config.outputs.package_run_id }}
+          github-token: ${{ github.token }}
+          path: qa84/package
+      - name: Install and smoke actual packaged GUI
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TQ84_CONFIG: ${{ inputs.request_id }}
+          WINAPP_UI_WORKFLOW_ID: qa84-${{ github.run_id }}
+        run: ./qa84/installed-gui.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qa84-windows-${{ github.run_id }}
+          path: qa84/evidence/
           if-no-files-found: error
           retention-days: 14
-          compression-level: 0
