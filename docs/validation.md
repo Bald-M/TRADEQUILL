@@ -414,3 +414,34 @@ Windows 实际 WebView 交互、Windows/macOS Intel 实机、发行安装包安�
 ### 未验证
 
 Windows 原生界面、文件对话框和运行流程未在 Windows 实机执行；跨平台编译与测试以本 PR 最新提交的 GitHub Actions 结果为准。未做 NAS 实际传输、真实业务库导入、发布包签名或公证。空间预检、附件文件名 NFC 规范化、完整备份/恢复界面仍按 `backup-restore.md` 与 #81–#83 后续范围处理。
+
+## 公开搜索配置与连接测试（Issue #18，第二个增量）
+
+环境：2026-11-30，macOS Apple Silicon。基点 `c6194b8`，运行代码 `2f919d1`，测试证据修正 `671c40b`。本轮只补独立 Brave Search API 配置、凭据和固定公开查询连接测试；用户已确认首个数据源为 Brave。#18、#17 的完整验收保持未完成。
+
+### 自动验证
+
+- `pnpm install --frozen-lockfile`、`pnpm build`（含类型检查）、`pnpm format:check`、`cargo fmt --manifest-path src-tauri/Cargo.toml --check` 通过。构建有已有体积级别的 chunk 警告（约 540 kB），未改变拆包或门禁。
+- `pnpm exec vitest run --maxWorkers=2 --testTimeout=30000`：最终全量前端测试 18 文件、143 项通过，含搜索专项 10 项；成功禁用用例明确确认 mock 保存返回值及无错误状态。
+- `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings` 通过（本机隔离构建缓存、`CARGO_BUILD_JOBS=2`）。
+- Rust 搜索专项 7 项通过：默认关闭/缺凭据不准备请求、非敏感设置持久化和损坏拒绝、独立凭据校验/清除、固定 GET 查询及实际来源解析、恶意指令只作文本、不合规来源省略、不伪造空结果、错误不回显 Key、重定向拒绝、256 KiB 上限、禁用/清除凭据取消已准备请求、在途取消后立即重试不被旧请求清除，以及写入失败保留原测试。
+- 回环 HTTP 仅用于测试请求/响应边界，不代表真实 Brave 数据源或模型效果验收。首轮前端专项有一项在多任务高负载机器触发默认 5 秒超时；之后使用 `--maxWorkers=2 --testTimeout=30000` 的本机执行参数，不修改项目或 CI 的默认门禁。
+
+### 原生桌面验收
+
+使用独立应用标识 `com.tradequill.searchtest`、900 × 600 窗口的 macOS arm64 调试 `.app`。`CARGO_TARGET_DIR=<隔离构建缓存> CARGO_BUILD_JOBS=2 pnpm tauri build --debug --bundles app --config <临时验收配置>` 构建并运行；这不代表正式安装、签名、公证或 release 构建验收。
+
+- 浅/深主题中搜索卡片、固定远端地址、公开查询、容量/时长/费用说明可达，没有横向裁切；未保存凭据时测试按钮禁用。未发送外部搜索请求。
+- 点击启用、Tab/Enter 保存后徽标来自真实 IPC 保存结果；空格切换复选框、Tab 聚焦保存按钮，焦点环清晰；Enter 保存关闭后实际配置仅为 `{"enabled":false}`。
+- 关闭搜索后客户页空状态和筛选正常；没有用空库导航代替真实客户/报价/跟进业务操作验收。
+- 在独立 QA 目录把搜索设置文件改为损坏 JSON，重新进入设置显示默认关闭和修复提示；「保存搜索设置」恢复正常。退出重启后主题及关闭状态保留，无错误提示。QA 数据库 `integrity_check=ok`，schema 仍为 4。
+- [浅色关闭](assets/validation/issue18-search/light-disabled-min.png)、[浅色查询与上限](assets/validation/issue18-search/light-query-min.png)、[深色启用](assets/validation/issue18-search/dark-enabled-min.png)、[深色键盘焦点](assets/validation/issue18-search/dark-keyboard-min.png)、[真实损坏设置提示](assets/validation/issue18-search/dark-settings-error-min.png)。截图仅隔离环境，无业务资料、密钥或个人路径。
+- 在途加载/取消、服务端失败/空结果和安全文本渲染由上述回环与前端自动测试验证；没有在真实 Brave 服务或原生 UI 里伪造来源响应。
+
+### 本地审查
+
+Standards 和 Spec 两项独立审查通过（`671c40b`）。已修复迟到状态刷新恢复旧开关、刷新丢失开关草稿、写入/刷新双重失败丢失取消入口，以及同步取消命令等待钥匙串锁的问题。新增延迟响应和双重失败回归；测试明确断言保存成功且无错误提示。
+
+### 未完成
+
+尚未使用真实 Brave Key、Anthropic 或 OpenAI 兼容模型进行实测；未开通账号、采购搜索套餐或发送业务资料。Windows 原生界面、凭据管理器、安装包运行及 macOS Intel 实机未验证。未实现网页正文读取，未来需单独完成 DNS/IP、回环/内网/元数据地址和重定向等读取约束。线索智搜/评估、知识问答与竞品分析仍未实现。
