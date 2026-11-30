@@ -11,7 +11,8 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { SelectField } from "@/components/ui/select";
-import { fieldClass } from "@/components/business/BusinessForms";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import { Field } from "@/components/catalog/CatalogForms";
 import {
   DEFAULT_ANTHROPIC_MODEL,
@@ -262,9 +263,8 @@ export function AiSettingsCard() {
         )}
         <form onSubmit={submitSettings} className="space-y-4" noValidate>
           <label className="flex items-start gap-3 text-sm">
-            <input
-              type="checkbox"
-              className="mt-1"
+            <Checkbox
+              className="mt-0.5"
               checked={draft.enabled}
               onChange={(event) => set({ enabled: event.target.checked })}
             />
@@ -304,13 +304,12 @@ export function AiSettingsCard() {
                   : "填写服务端提供的模型 ID，例如 qwen3"
               }
             >
-              <input
+              <Input
                 id="ai-model"
                 value={draft.model}
                 onChange={(event) => set({ model: event.target.value })}
                 autoComplete="off"
                 spellCheck={false}
-                className={fieldClass}
               />
             </Field>
           </div>
@@ -320,14 +319,13 @@ export function AiSettingsCard() {
               label="接口地址"
               hint="填写到 /v1 为止，例如 https://api.example.com/v1；本机模型可用 http://localhost:11434/v1。远端地址必须使用 https。"
             >
-              <input
+              <Input
                 id="ai-base-url"
                 value={draft.baseUrl}
                 onChange={(event) => set({ baseUrl: event.target.value })}
                 autoComplete="off"
                 spellCheck={false}
                 inputMode="url"
-                className={fieldClass}
               />
             </Field>
           )}
@@ -385,7 +383,7 @@ export function AiSettingsCard() {
             label={status.credentialStored ? "替换 API Key" : "API Key"}
             hint="只保存在系统钥匙串，不写入数据库、日志或设置文件。"
           >
-            <input
+            <Input
               id="ai-key"
               type="password"
               value={keyInput}
@@ -396,7 +394,6 @@ export function AiSettingsCard() {
               }}
               autoComplete="off"
               spellCheck={false}
-              className={fieldClass}
             />
           </Field>
           {keyError && (

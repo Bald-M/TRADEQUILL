@@ -10,7 +10,8 @@ import { FileText, Pencil, Plus, Search } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { fieldClass } from "@/components/business/BusinessForms";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import { ErrorNotice, Field, KnowledgeForm } from "./CatalogForms";
 import {
   catalogError,
@@ -312,14 +313,13 @@ export function KnowledgeWorkspace({
             >
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field id={`${prefix}-query`} label="关键词">
-                  <input
+                  <Input
                     id={`${prefix}-query`}
                     value={query}
                     onChange={(event) => {
                       setQuery(event.target.value);
                       clearSearch();
                     }}
-                    className={fieldClass}
                   />
                 </Field>
                 <Field
@@ -327,14 +327,13 @@ export function KnowledgeWorkspace({
                   label="标签筛选"
                   hint="用逗号或顿号分隔。"
                 >
-                  <input
+                  <Input
                     id={`${prefix}-tags`}
                     value={tags}
                     onChange={(event) => {
                       setTags(event.target.value);
                       clearSearch();
                     }}
-                    className={fieldClass}
                   />
                 </Field>
               </div>
@@ -352,26 +351,22 @@ export function KnowledgeWorkspace({
                 )}
                 <div className="flex flex-wrap gap-4">
                   <label className="flex items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={allProducts}
                       onChange={(event) => {
                         setAllProducts(event.target.checked);
                         clearSearch();
                       }}
-                      className="accent-primary"
                     />
                     全部产品（{products.length}）
                   </label>
                   <label className="flex items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={includeGeneral}
                       onChange={(event) => {
                         setIncludeGeneral(event.target.checked);
                         clearSearch();
                       }}
-                      className="accent-primary"
                     />
                     包含通用资料
                   </label>
@@ -388,9 +383,8 @@ export function KnowledgeWorkspace({
                           key={product.id}
                           className="flex items-start gap-2 break-words text-sm"
                         >
-                          <input
-                            type="checkbox"
-                            className="mt-1 accent-primary"
+                          <Checkbox
+                            className="mt-0.5"
                             checked={selectedProducts.includes(product.id)}
                             onChange={(event) => {
                               setSelectedProducts((current) =>
@@ -428,9 +422,8 @@ export function KnowledgeWorkspace({
                           key={document.id}
                           className="flex items-start gap-2 break-words text-sm"
                         >
-                          <input
-                            type="checkbox"
-                            className="mt-1 accent-primary"
+                          <Checkbox
+                            className="mt-0.5"
                             checked={selectedDocuments.includes(document.id)}
                             onChange={(event) => {
                               setSelectedDocuments((current) =>
@@ -441,8 +434,10 @@ export function KnowledgeWorkspace({
                               clearSearch();
                             }}
                           />
-                          {document.title} ·{" "}
-                          {product ? product.sku : "通用资料"}
+                          <span className="min-w-0">
+                            {document.title} ·{" "}
+                            {product ? product.sku : "通用资料"}
+                          </span>
                         </label>
                       );
                     })}
@@ -473,9 +468,7 @@ export function KnowledgeWorkspace({
               </div>
               <div className="flex flex-wrap items-center gap-4">
                 <label className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    className="accent-primary"
+                  <Checkbox
                     checked={confirmedOnly}
                     onChange={(event) => {
                       setConfirmedOnly(event.target.checked);
@@ -485,9 +478,7 @@ export function KnowledgeWorkspace({
                   只检索已确认资料
                 </label>
                 <label className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    className="accent-primary"
+                  <Checkbox
                     checked={publicOnly}
                     onChange={(event) => {
                       setPublicOnly(event.target.checked);
@@ -570,11 +561,9 @@ export function KnowledgeWorkspace({
           <CardHeader>
             <CardTitle>资料库 · {visibleDocuments.length}</CardTitle>
             <label className="mt-2 flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={showArchived}
                 onChange={(event) => setShowArchived(event.target.checked)}
-                className="accent-primary"
               />
               显示已归档资料
             </label>

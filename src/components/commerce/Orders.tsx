@@ -1,6 +1,7 @@
 import { SelectInput } from "./Shared";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -616,8 +617,7 @@ function CostsForm({
           />
           <div className="flex flex-wrap items-center justify-between gap-3">
             <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={entry.confirmed}
                 onChange={(e) => change(index, { confirmed: e.target.checked })}
               />
@@ -665,8 +665,7 @@ function CostsForm({
       </Button>
       <div className="space-y-3 rounded-lg border p-4">
         <label className="flex items-start gap-2 text-sm leading-6">
-          <input
-            type="checkbox"
+          <Checkbox
             className="mt-1"
             checked={complete}
             onChange={(e) => setComplete(e.target.checked)}
