@@ -138,6 +138,7 @@ export function AnswerWorkspace({
   const popupTrigger = useRef<HTMLElement | null>(null);
   const popupClose = useRef<HTMLButtonElement>(null);
   const questionInput = useRef<HTMLTextAreaElement>(null);
+  const bodyInput = useRef<HTMLTextAreaElement>(null);
   const editorTrigger = useRef<HTMLElement | null>(null);
   const editorWasOpen = useRef(false);
   const messageElement = useRef<HTMLParagraphElement>(null);
@@ -787,7 +788,7 @@ export function AnswerWorkspace({
                 catalogVersion={catalogVersion}
                 disabled={busy !== null}
                 onBusy={modelBusy}
-                onAdopt={(preview) =>
+                onAdopt={(preview) => {
                   setEditor((current) =>
                     current
                       ? {
@@ -796,8 +797,9 @@ export function AnswerWorkspace({
                           generation: preview.generation,
                         }
                       : null,
-                  )
-                }
+                  );
+                  bodyInput.current?.focus();
+                }}
               />
               {editor.generation && (
                 <p className="break-words text-xs text-muted-foreground">
@@ -813,6 +815,7 @@ export function AnswerWorkspace({
               >
                 <Textarea
                   id="answer-body"
+                  ref={bodyInput}
                   rows={7}
                   maxLength={12000}
                   disabled={busy !== null}

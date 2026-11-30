@@ -39,25 +39,36 @@ export function AnswerGeneration({
   const operation = useRef(0);
   const active = useRef(false);
   const sending = useRef(false);
+  const pending = useRef<Promise<GeneratedAnswerPreview> | null>(null);
+  const stopping = useRef<Promise<boolean> | null>(null);
   const contextKey = JSON.stringify(context);
 
   // A new question, source selection or catalog refresh invalidates the reviewed payload.
   useEffect(() => {
     setStatus(null);
-    setPhase(null);
+    setPhase(stopping.current ? "cancelling" : null);
     setPreview(null);
     setError("");
     setMessage("");
     return () => {
       const id = ++operation.current;
-      if (sending.current) {
+      if (sending.current || stopping.current) {
         sending.current = false;
         // Do not allow a new send until this cancellation IPC has settled.
-        void cancelAiTest()
-          .catch(() => {})
+        const cancellation = stopping.current ?? cancelAiTest();
+        stopping.current = cancellation;
+        void cancellation
+          .catch((failure) => {
+            if (id === operation.current)
+              setError(
+                `取消旧请求失败：${errorText(failure)}。旧结果不会采用；请稍后重新查看模型状态。`,
+              );
+          })
           .finally(() => {
+            if (stopping.current === cancellation) stopping.current = null;
             if (id === operation.current) {
               active.current = false;
+              setPhase(null);
               onBusy(false);
             }
           });
@@ -106,10 +117,12 @@ export function AnswerGeneration({
     setError("");
     setMessage("");
     try {
-      const result = await generateKnowledgeAnswer({
+      const request = generateKnowledgeAnswer({
         ...context,
         expectedSettings: status.settings,
       });
+      pending.current = request;
+      const result = await request;
       if (id === operation.current) {
         setPreview(result);
         setMessage("已校验引用原文。模型解释仍需人工核对，现有草稿未更改。");
@@ -122,21 +135,32 @@ export function AnswerGeneration({
     }
   };
   const cancel = async () => {
-    if (!sending.current || phase === "cancelling") return;
+    if (!sending.current || stopping.current) return;
+    const id = ++operation.current;
+    const request = pending.current;
     setPhase("cancelling");
+    const cancellation = cancelAiTest();
+    stopping.current = cancellation;
     try {
-      await cancelAiTest();
-      operation.current += 1;
-      active.current = false;
-      sending.current = false;
+      await cancellation;
+      if (id !== operation.current) return;
       setPreview(null);
-      setPhase(null);
       setError("");
       setMessage("已取消，草稿与来源保留。已发送的内容无法撤回。");
-      onBusy(false);
+      finish(id);
     } catch (failure) {
+      if (id !== operation.current) return;
       setError(`取消失败：${errorText(failure)}。可再次取消或等待请求结束。`);
       if (sending.current) setPhase("sending");
+      // The old result stays invalid, including when it completed before cancel failed.
+      void request
+        ?.then(
+          () => {},
+          () => {},
+        )
+        .finally(() => finish(id));
+    } finally {
+      if (stopping.current === cancellation) stopping.current = null;
     }
   };
 
@@ -221,6 +245,11 @@ export function AnswerGeneration({
         </Button>
       )}
       <ErrorNotice message={error} />
+      {phase === "cancelling" && !sending.current && (
+        <p role="status" className="text-sm text-muted-foreground">
+          资料已变化，正在取消旧模型请求…
+        </p>
+      )}
       {message && (
         <p role="status" className="text-sm text-muted-foreground">
           {message}

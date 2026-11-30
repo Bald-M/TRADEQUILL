@@ -594,6 +594,7 @@ it("reviews the selected payload and explicitly adopts a model preview before sa
     screen.getByRole("button", { name: "采用预览并替换当前正文" }),
   );
   expect(body).toHaveValue(modelPreview.body);
+  expect(body).toHaveFocus();
   await userEvent.click(screen.getByRole("button", { name: "保存问答草稿" }));
   expect(api.saveKnowledgeAnswer).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -747,4 +748,110 @@ it("labels model-assisted history and preserves generation metadata when edited 
   expect(api.saveKnowledgeAnswer).toHaveBeenCalledWith(
     expect.objectContaining({ generation: modelPreview.generation }),
   );
+});
+
+it("keeps the form locked when generation finishes before a delayed cancel IPC", async () => {
+  let resolve!: (value: api.GeneratedAnswerPreview) => void;
+  let cancel!: (value: boolean) => void;
+  vi.mocked(api.generateKnowledgeAnswer).mockReturnValueOnce(
+    new Promise((done) => {
+      resolve = done;
+    }),
+  );
+  vi.mocked(cancelAiTest).mockReturnValueOnce(
+    new Promise((done) => {
+      cancel = done;
+    }),
+  );
+  view();
+  await openEditor();
+  await selectSource();
+  await reviewModel();
+  await sendToModel();
+  await userEvent.click(screen.getByRole("button", { name: "取消模型生成" }));
+  await act(async () => resolve(modelPreview));
+  expect(
+    screen.queryByRole("heading", { name: "生成预览（尚未写入草稿）" }),
+  ).toBeNull();
+  expect(screen.getByRole("button", { name: "正在生成预览…" })).toBeDisabled();
+  expect(screen.getByLabelText("问题或取材关键词")).toBeDisabled();
+  await act(async () => cancel(true));
+  expect(screen.getByLabelText("问题或取材关键词")).toBeEnabled();
+  await sendToModel();
+  await screen.findByRole("heading", { name: "生成预览（尚未写入草稿）" });
+  expect(api.generateKnowledgeAnswer).toHaveBeenCalledTimes(2);
+});
+
+it("unlocks after failed cancellation once the original response settles without adopting it", async () => {
+  let resolve!: (value: api.GeneratedAnswerPreview) => void;
+  vi.mocked(api.generateKnowledgeAnswer).mockReturnValueOnce(
+    new Promise((done) => {
+      resolve = done;
+    }),
+  );
+  vi.mocked(cancelAiTest).mockRejectedValueOnce("IPC unavailable");
+  view();
+  await openEditor();
+  await selectSource();
+  await reviewModel();
+  await sendToModel();
+  await userEvent.click(screen.getByRole("button", { name: "取消模型生成" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("取消失败");
+  expect(screen.getByLabelText("问题或取材关键词")).toBeDisabled();
+  await act(async () => resolve(modelPreview));
+  await waitFor(() =>
+    expect(screen.getByLabelText("问题或取材关键词")).toBeEnabled(),
+  );
+  expect(
+    screen.queryByRole("heading", { name: "生成预览（尚未写入草稿）" }),
+  ).toBeNull();
+});
+
+it("keeps repeated catalog refreshes locked until the same cancellation settles", async () => {
+  let resolve!: (value: api.GeneratedAnswerPreview) => void;
+  let cancel!: (value: boolean) => void;
+  vi.mocked(api.generateKnowledgeAnswer).mockReturnValueOnce(
+    new Promise((done) => {
+      resolve = done;
+    }),
+  );
+  vi.mocked(cancelAiTest).mockReturnValueOnce(
+    new Promise((done) => {
+      cancel = done;
+    }),
+  );
+  const rendered = view();
+  await openEditor();
+  await selectSource();
+  await reviewModel();
+  await sendToModel();
+  rendered.rerender(
+    <AnswerWorkspace
+      products={[...products]}
+      documents={documents}
+      onEditing={onEditing}
+    />,
+  );
+  rendered.rerender(
+    <AnswerWorkspace
+      products={[...products]}
+      documents={documents}
+      onEditing={onEditing}
+    />,
+  );
+  expect(cancelAiTest).toHaveBeenCalledTimes(1);
+  expect(
+    screen.getByRole("button", { name: "查看模型与发送范围" }),
+  ).toBeDisabled();
+  await act(async () => resolve(modelPreview));
+  expect(
+    screen.getByRole("button", { name: "查看模型与发送范围" }),
+  ).toBeDisabled();
+  await act(async () => cancel(true));
+  expect(
+    screen.getByRole("button", { name: "查看模型与发送范围" }),
+  ).toBeEnabled();
+  expect(
+    screen.queryByRole("heading", { name: "生成预览（尚未写入草稿）" }),
+  ).toBeNull();
 });
