@@ -461,8 +461,7 @@ fn replace_with(data_dir: &Path, staged: &Path, id: &str, fault: Fault<'_>) -> R
     }
     // New files and original files must reach disk before durable rename/commit records do.
     sync_tree(staged).map_err(|error| format!("无法同步恢复副本：{error}"))?;
-    File::open(data_dir.join(DATABASE))
-        .and_then(|file| file.sync_all())
+    sync_file(&data_dir.join(DATABASE))
         .and_then(|()| sync_tree(&data_dir.join(ATTACHMENTS)))
         .map_err(|error| format!("无法同步恢复前数据：{error}"))?;
 
@@ -514,9 +513,7 @@ fn replace_with(data_dir: &Path, staged: &Path, id: &str, fault: Fault<'_>) -> R
         backup::check_clean(&opened).map_err(|error| error.to_string())?;
         drop(opened);
         fault(Step::Opened)?;
-        File::open(data_dir.join(DATABASE))
-            .and_then(|file| file.sync_all())
-            .map_err(io)?;
+        sync_file(&data_dir.join(DATABASE)).map_err(io)?;
         sync_directory(data_dir).map_err(io)
     };
     if let Err(error) = swap() {
@@ -541,7 +538,7 @@ fn replace_with(data_dir: &Path, staged: &Path, id: &str, fault: Fault<'_>) -> R
 fn sync_tree(path: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata.file_type().is_file() {
-        return File::open(path)?.sync_all();
+        return sync_file(path);
     }
     if !metadata.file_type().is_dir() {
         return Err(io::Error::other("恢复数据包含非普通文件"));
@@ -550,6 +547,15 @@ fn sync_tree(path: &Path) -> io::Result<()> {
         sync_tree(&entry?.path())?;
     }
     sync_directory(path)
+}
+
+fn sync_file(path: &Path) -> io::Result<()> {
+    let mut options = File::options();
+    options.read(true);
+    // Windows FlushFileBuffers requires GENERIC_WRITE, even when no bytes are changed.
+    #[cfg(windows)]
+    options.write(true);
+    options.open(path)?.sync_all()
 }
 
 fn sync_directory(path: &Path) -> io::Result<()> {
