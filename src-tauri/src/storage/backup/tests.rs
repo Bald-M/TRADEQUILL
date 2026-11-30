@@ -1,25 +1,73 @@
 use super::*;
 
-pub(in crate::storage) fn synthetic_data() -> tempfile::TempDir {
+fn legacy_schema_data(version: i64) -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
-    super::super::initialize_database(root.path()).unwrap();
+    let db = configured_connection(&root.path().join(DATABASE)).unwrap();
+    db.execute_batch(include_str!("../fixtures/schema2.sql"))
+        .unwrap();
+    if version >= 3 {
+        db.execute_batch(include_str!("../fixtures/catalog_schema3.sql"))
+            .unwrap();
+    }
+    if version >= 4 {
+        db.execute_batch(include_str!("../commerce/schema.sql"))
+            .unwrap();
+    }
+    db.execute(
+        "INSERT INTO customers(id,name,company,email,phone,country,source,notes)
+         VALUES(1,'Synthetic buyer','Example Ltd','','','US','test','')",
+        [],
+    )
+    .unwrap();
+    root
+}
+
+/// Genuine pre-content-reuse layout, shared with the restore compatibility tests.
+pub(in crate::storage) fn legacy_schema_four_data() -> tempfile::TempDir {
+    let root = legacy_schema_data(4);
     let db = configured_connection(&root.path().join(DATABASE)).unwrap();
     db.execute_batch(
-        "INSERT INTO customers(id,name,company,email,phone,country,source,notes)
-         VALUES(1,'Synthetic buyer','Example Ltd','','','US','test','');
-         INSERT INTO knowledge_documents(id,title,tags_json,source,kind,status,visibility,current_version)
-         VALUES(1,'Synthetic manual','[]','test','file','confirmed','private',2);
-         INSERT INTO knowledge_versions(document_id,version,format,file_name,digest,file_bytes)
-         VALUES(1,1,'pdf','manual-v1.pdf','fixture',X'255044462D312E340A7631'),
-               (1,2,'pdf','manual-v2.pdf','fixture',X'255044462D312E340A7632');
-         INSERT INTO knowledge_pages(document_id,version,page,text)
-         VALUES(1,1,1,'Version one'),(1,2,1,'Version two');
-         INSERT INTO knowledge_import_previews(token,file_name,format,digest,file_bytes,pages_json)
+        "INSERT INTO knowledge_documents(id,title,tags_json,source,kind,status,visibility,current_version)
+         VALUES(1,'Synthetic manual','[]','test','file','confirmed','private',3);",
+    ).unwrap();
+    for version in 1..=3 {
+        let bytes = synthetic_pdf(version.min(2));
+        let file_name = if version == 3 {
+            "manual-v2-revised.pdf".into()
+        } else {
+            format!("manual-v{version}.pdf")
+        };
+        db.execute(
+            "INSERT INTO knowledge_versions(document_id,version,format,file_name,digest,file_bytes,created_at)
+             VALUES(1,?1,'pdf',?2,?3,?4,?5)",
+            rusqlite::params![version, file_name, format!("{:x}", Sha256::digest(&bytes)),
+                bytes, format!("2026-11-29T08:00:0{version}.000Z")],
+        )
+        .unwrap();
+    }
+    db.execute_batch(
+        "INSERT INTO knowledge_pages(document_id,version,page,text)
+         VALUES(1,1,1,'Version one'),(1,2,1,'Version two'),(1,2,2,'Second page'),
+               (1,3,1,'Version two'),(1,3,2,'Second page');",
+    )
+    .unwrap();
+    root
+}
+
+pub(in crate::storage) fn synthetic_data() -> tempfile::TempDir {
+    let root = legacy_schema_four_data();
+    super::super::initialize_database(root.path()).unwrap();
+    let db = configured_connection(&root.path().join(DATABASE)).unwrap();
+    // Seed residue after migration so the snapshot, rather than migration, must remove it.
+    db.execute_batch(
+        "INSERT INTO knowledge_import_previews(token,file_name,format,digest,file_bytes,pages_json)
          VALUES('preview','pending.pdf','pdf','fixture',X'50454E44494E472D534543524554','[]');
+         PRAGMA secure_delete=OFF;
          CREATE TABLE deleted_content(data BLOB);
          INSERT INTO deleted_content(data) VALUES(CAST('DELETED-CONTENT-MUST-NOT-SURVIVE' AS BLOB));
          DELETE FROM deleted_content;",
-    ).unwrap();
+    )
+    .unwrap();
     drop(db);
     use crate::storage::commerce::*;
     let product = Product {
@@ -94,15 +142,6 @@ pub(in crate::storage) fn synthetic_data() -> tempfile::TempDir {
         },
     )
     .unwrap();
-    let db = configured_connection(&root.path().join(DATABASE)).unwrap();
-    for version in 1..=2 {
-        let bytes = synthetic_pdf(version);
-        db.execute(
-            "UPDATE knowledge_versions SET file_bytes=?1,digest=?2 WHERE version=?3",
-            rusqlite::params![bytes, format!("{:x}", Sha256::digest(&bytes)), version],
-        )
-        .unwrap();
-    }
     fs::create_dir_all(root.path().join(ATTACHMENTS).join("nested")).unwrap();
     fs::write(
         root.path().join(ATTACHMENTS).join("nested/sample.bin"),
@@ -112,6 +151,81 @@ pub(in crate::storage) fn synthetic_data() -> tempfile::TempDir {
     root
 }
 
+fn assert_knowledge_history(db: &Connection) {
+    let bytes: Vec<Vec<u8>> = db
+        .prepare("SELECT c.file_bytes FROM knowledge_versions v JOIN knowledge_contents c ON c.id=v.content_id ORDER BY v.version")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        bytes,
+        vec![synthetic_pdf(1), synthetic_pdf(2), synthetic_pdf(2)]
+    );
+    let content_ids: Vec<i64> = db
+        .prepare("SELECT content_id FROM knowledge_versions ORDER BY version")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(content_ids.len(), 3);
+    assert_ne!(content_ids[0], content_ids[1]);
+    assert_eq!(content_ids[1], content_ids[2]);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM knowledge_contents", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    let pages: Vec<(i64, i64, String)> = db
+        .prepare("SELECT v.version,p.page,p.text FROM knowledge_versions v JOIN knowledge_content_pages p ON p.content_id=v.content_id ORDER BY v.version,p.page")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        pages,
+        vec![
+            (1, 1, "Version one".into()),
+            (2, 1, "Version two".into()),
+            (2, 2, "Second page".into()),
+            (3, 1, "Version two".into()),
+            (3, 2, "Second page".into()),
+        ]
+    );
+    let metadata: Vec<(i64, String, String)> = db
+        .prepare("SELECT version,file_name,created_at FROM knowledge_versions ORDER BY version")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        metadata,
+        vec![
+            (1, "manual-v1.pdf".into(), "2026-11-29T08:00:01.000Z".into()),
+            (2, "manual-v2.pdf".into(), "2026-11-29T08:00:02.000Z".into()),
+            (
+                3,
+                "manual-v2-revised.pdf".into(),
+                "2026-11-29T08:00:03.000Z".into()
+            ),
+        ]
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT current_version FROM knowledge_documents WHERE id=1",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        3
+    );
+}
+
 #[test]
 fn creates_a_complete_compact_snapshot_without_mutating_live_data() {
     let _serial = crate::storage::tests::gate_serial();
@@ -119,15 +233,12 @@ fn creates_a_complete_compact_snapshot_without_mutating_live_data() {
     let output = tempfile::tempdir().unwrap();
     let target = output.path().join("complete.tqbackup");
     let original = fs::read(data.path().join(DATABASE)).unwrap();
-    let original_db = Connection::open(data.path().join(DATABASE)).unwrap();
-    let original_pdfs: Vec<Vec<u8>> = original_db
-        .prepare("SELECT file_bytes FROM knowledge_versions ORDER BY version")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    drop(original_db);
+    for marker in [
+        b"PENDING-SECRET".as_slice(),
+        b"DELETED-CONTENT-MUST-NOT-SURVIVE".as_slice(),
+    ] {
+        assert!(original.windows(marker.len()).any(|bytes| bytes == marker));
+    }
     let result = create_backup(data.path(), &target).unwrap();
     let manifest = verify_backup(data.path(), &target).unwrap();
     assert_eq!(result.file_name, "complete.tqbackup");
@@ -143,14 +254,8 @@ fn creates_a_complete_compact_snapshot_without_mutating_live_data() {
     let restored = data.path().join(".restore-staging/extracted");
     verify_and_extract(data.path(), &target, &restored).unwrap();
     let db = Connection::open(restored.join(DATABASE)).unwrap();
-    let bytes: Vec<Vec<u8>> = db
-        .prepare("SELECT file_bytes FROM knowledge_versions ORDER BY version")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(bytes, original_pdfs);
+    assert_eq!(manifest.schema_version, SCHEMA_VERSION);
+    assert_knowledge_history(&db);
     assert_eq!(
         db.query_row("SELECT count(*) FROM knowledge_import_previews", [], |r| {
             r.get::<_, i64>(0)
@@ -169,8 +274,12 @@ fn creates_a_complete_compact_snapshot_without_mutating_live_data() {
         [0, 1, 2, 255]
     );
     let snapshot = fs::read(restored.join(DATABASE)).unwrap();
-    let deleted = b"DELETED-CONTENT-MUST-NOT-SURVIVE";
-    assert!(!snapshot.windows(deleted.len()).any(|w| w == deleted));
+    for marker in [
+        b"PENDING-SECRET".as_slice(),
+        b"DELETED-CONTENT-MUST-NOT-SURVIVE".as_slice(),
+    ] {
+        assert!(!snapshot.windows(marker.len()).any(|bytes| bytes == marker));
+    }
     drop(db);
     drop(StagingDir(restored));
     assert!(!data.path().join(BACKUP_STAGING).exists());
@@ -262,7 +371,7 @@ fn extraction_refuses_staging_outside_the_owned_restore_directory() {
 fn archive_with_attachment(path: &Path, attachment: &str) {
     let mut manifest = serde_json::json!({
         "format":"tradequill-backup", "formatVersion":1, "product":"TradeQuill",
-        "appVersion":"0.1.0", "schemaVersion":4, "createdAt":"2026-11-29T08:00:00.000Z",
+        "appVersion":"0.1.0", "schemaVersion":SCHEMA_VERSION, "createdAt":"2026-11-29T08:00:00.000Z",
         "sourcePlatform":"macos", "counts":{"customers":0,"orders":0,"knowledgeDocuments":0},
         "files":[]
     });
@@ -312,7 +421,7 @@ fn rejects_archives_without_the_business_database() {
     let path = root.path().join("empty.tqbackup");
     let manifest = serde_json::json!({
         "format": "tradequill-backup", "formatVersion": 1, "product": "TradeQuill",
-        "appVersion": "0.1.0", "schemaVersion": 4,
+        "appVersion": "0.1.0", "schemaVersion": SCHEMA_VERSION,
         "createdAt": "2026-11-29T08:00:00.000Z", "sourcePlatform": "macos",
         "counts": { "customers": 0, "orders": 0, "knowledgeDocuments": 0 }, "files": []
     });
@@ -359,27 +468,16 @@ fn database_archive(
 }
 
 #[test]
-fn verifies_and_migrates_schema_two_and_three_only_in_a_private_copy() {
+fn verifies_and_migrates_schema_two_three_and_four_only_in_a_private_copy() {
     let _serial = crate::storage::tests::gate_serial();
     let target = synthetic_data();
     let original = fs::read(target.path().join(DATABASE)).unwrap();
-    for version in [2, 3] {
-        let legacy = tempfile::tempdir().unwrap();
-        let mut db = configured_connection(&legacy.path().join(DATABASE)).unwrap();
-        db.execute_batch(include_str!("../fixtures/schema2.sql"))
-            .unwrap();
-        db.execute(
-            "INSERT INTO customers(name,company) VALUES('Legacy buyer','Synthetic')",
-            [],
-        )
-        .unwrap();
-        if version == 3 {
-            let transaction = db.transaction().unwrap();
-            crate::catalog::migrate(&transaction).unwrap();
-            transaction.pragma_update(None, "user_version", 3).unwrap();
-            transaction.commit().unwrap();
-        }
-        drop(db);
+    for version in [2, 3, 4] {
+        let legacy = if version == 4 {
+            legacy_schema_four_data()
+        } else {
+            legacy_schema_data(version)
+        };
         let source = fs::read(legacy.path().join(DATABASE)).unwrap();
         let archive = legacy.path().join("legacy.tqbackup");
         database_archive(
@@ -389,7 +487,7 @@ fn verifies_and_migrates_schema_two_and_three_only_in_a_private_copy() {
             Counts {
                 customers: 1,
                 orders: 0,
-                knowledge_documents: 0,
+                knowledge_documents: i64::from(version == 4),
             },
             |_| {},
         );
@@ -411,14 +509,17 @@ fn verifies_and_migrates_schema_two_and_three_only_in_a_private_copy() {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
                 .unwrap(),
-            4
+            SCHEMA_VERSION
         );
         assert_eq!(
             db.query_row("SELECT name FROM customers", [], |row| row
                 .get::<_, String>(0))
                 .unwrap(),
-            "Legacy buyer"
+            "Synthetic buyer"
         );
+        if version == 4 {
+            assert_knowledge_history(&db);
+        }
         drop(db);
         drop(StagingDir(staging));
         assert_eq!(fs::read(&archive).unwrap(), source_archive);
@@ -451,11 +552,13 @@ fn refuses_database_and_manifest_failures_without_changing_current_data() {
         "corrupt",
     ] {
         let source = tempfile::tempdir().unwrap();
-        super::super::initialize_database(source.path()).unwrap();
+        if case != "migration" {
+            super::super::initialize_database(source.path()).unwrap();
+        }
         let db = Connection::open(source.path().join(DATABASE)).unwrap();
         // Deliberately forge an invalid source; production connections always enforce relations.
         db.pragma_update(None, "foreign_keys", "OFF").unwrap();
-        let mut version = 4;
+        let mut version = SCHEMA_VERSION;
         match case {
             "zero" => {
                 version = 0;
@@ -466,8 +569,8 @@ fn refuses_database_and_manifest_failures_without_changing_current_data() {
                 db.pragma_update(None, "user_version", -1).unwrap();
             }
             "future-schema" => {
-                version = 5;
-                db.pragma_update(None, "user_version", 5).unwrap();
+                version = SCHEMA_VERSION + 1;
+                db.pragma_update(None, "user_version", version).unwrap();
             }
             "wrong-product" => {
                 db.execute("UPDATE app_metadata SET value='Other'", [])
@@ -478,8 +581,12 @@ fn refuses_database_and_manifest_failures_without_changing_current_data() {
                 db.execute("INSERT INTO inquiries(customer_id,received_on,content,source,country,products_json,stage) VALUES(99,'2026-11-29','Invalid','test','US','[]','new')",[]).unwrap();
             }
             "migration" => {
+                // A genuine old layout with a collision that makes its migration fail.
                 version = 2;
-                db.pragma_update(None, "user_version", 2).unwrap();
+                db.execute_batch(include_str!("../fixtures/schema2.sql"))
+                    .unwrap();
+                db.execute_batch("CREATE TABLE products(id INTEGER PRIMARY KEY)")
+                    .unwrap();
             }
             _ => {}
         }
@@ -499,7 +606,7 @@ fn refuses_database_and_manifest_failures_without_changing_current_data() {
                 knowledge_documents: 0,
             },
             |manifest| match case {
-                "mismatch" => manifest["schemaVersion"] = 3.into(),
+                "mismatch" => manifest["schemaVersion"] = (SCHEMA_VERSION - 1).into(),
                 "counts" => manifest["counts"]["customers"] = 1.into(),
                 "hash" => manifest["files"][0]["sha256"] = "0".repeat(64).into(),
                 "size" => manifest["files"][0]["size"] = 1.into(),
@@ -512,6 +619,12 @@ fn refuses_database_and_manifest_failures_without_changing_current_data() {
         let error = verify_backup(target.path(), &archive).expect_err(case);
         if case.starts_with("future-") {
             assert!(error.contains("升级应用"), "{case}: {error}");
+        }
+        if case == "migration" {
+            assert!(
+                error.contains("products") && error.contains("already exists"),
+                "{error}"
+            );
         }
         assert_eq!(
             fs::read(target.path().join(DATABASE)).unwrap(),
