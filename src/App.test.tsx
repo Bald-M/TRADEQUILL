@@ -421,7 +421,7 @@ describe("Backup restore replacement", () => {
       .mockResolvedValue({ safetyBackupFileName: "恢复前-test.tqbackup" });
   });
 
-  it("keeps navigation and reminders suspended through restore reconnection and preserves the result", async () => {
+  it("returns keyboard focus after restore reconnection while preserving the result and suspending navigation and reminders", async () => {
     const user = userEvent.setup();
     render(<App />);
     await waitFor(() =>
@@ -434,7 +434,7 @@ describe("Backup restore replacement", () => {
     await user.click(screen.getByRole("button", { name: "从备份恢复" }));
     expect(screen.getByRole("button", { name: "取消" })).toHaveFocus();
     expect(vi.mocked(useDailyReminder).mock.lastCall?.[0]).toBe(false);
-    await user.click(screen.getByRole("button", { name: "替换为此备份" }));
+    await user.keyboard("{Tab}{Enter}");
     expect(await screen.findByText("备份恢复成功")).toBeVisible();
     expect(screen.getByRole("button", { name: "客户管理" })).toBeDisabled();
     expect(screen.getByText(/恢复前-test.tqbackup/)).toBeVisible();
@@ -450,6 +450,9 @@ describe("Backup restore replacement", () => {
     );
     expect(screen.getByRole("button", { name: "客户管理" })).toBeEnabled();
     expect(screen.getByText("备份恢复成功")).toBeVisible();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "从备份恢复" })).toHaveFocus(),
+    );
     expect(vi.mocked(useDailyReminder).mock.lastCall).toEqual([true, 1]);
     expect(mockedGetBusinessSnapshot).toHaveBeenCalledTimes(2);
   });

@@ -75,7 +75,14 @@ export function BackupWorkspace({
   const [preview, setPreview] = useState<RestorePreparation | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const restoreButton = useRef<HTMLButtonElement>(null);
+  const restoreFocusPending = useRef(false);
   const busy = action !== null || preview !== null;
+  useEffect(() => {
+    if (restoreFocusPending.current && !disabled && !busy) {
+      restoreButton.current?.focus();
+      restoreFocusPending.current = false;
+    }
+  }, [disabled, busy]);
   useEffect(
     () => () => {
       if (token.current)
@@ -148,6 +155,7 @@ export function BackupWorkspace({
       fail("confirm", reason);
       onRestoreFailed();
     }
+    restoreFocusPending.current = true;
     setPreview(null);
     finish();
   };

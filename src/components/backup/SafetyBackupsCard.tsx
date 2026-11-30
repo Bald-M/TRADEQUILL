@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cleanupRestorePrevious } from "@/lib/backup";
@@ -22,6 +22,10 @@ export function SafetyBackupsCard({
   const [error, setError] = useState("");
   const locked = useRef(false);
   const cleanupButton = useRef<HTMLButtonElement>(null);
+  const resultMessage = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (message && !open && !busy) resultMessage.current?.focus();
+  }, [message, open, busy]);
   const reread = async () => {
     if (locked.current || disabled) return;
     locked.current = true;
@@ -105,7 +109,16 @@ export function SafetyBackupsCard({
             </Button>
           </div>
         )}
-        {message && <p role="status">{message}</p>}
+        {message && (
+          <p
+            ref={resultMessage}
+            tabIndex={-1}
+            role="status"
+            className="rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {message}
+          </p>
+        )}
         {error && (
           <p
             role="alert"

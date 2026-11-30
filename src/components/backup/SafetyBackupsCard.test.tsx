@@ -79,3 +79,29 @@ it("retries only the status read when cleanup succeeded but reading status faile
   expect(onCleaned).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
+
+it("focuses the cleanup result after keyboard confirmation removes its trigger", async () => {
+  const user = userEvent.setup();
+  vi.mocked(cleanupRestorePrevious).mockResolvedValue();
+  render(
+    <SafetyBackupsCard
+      status={status}
+      disabled={false}
+      onBusyChange={vi.fn()}
+      onCleaned={vi.fn().mockResolvedValue(undefined)}
+    />,
+  );
+  await user.tab();
+  expect(screen.getByRole("button", { name: "清理遗留副本…" })).toHaveFocus();
+  await user.keyboard("{Enter}");
+  expect(
+    within(await screen.findByRole("dialog")).getByRole("button", {
+      name: "取消",
+    }),
+  ).toHaveFocus();
+  await user.keyboard("{Tab}{Enter}");
+  expect(await screen.findByText("遗留恢复副本已清理。")).toHaveFocus();
+  expect(
+    screen.queryByRole("button", { name: "清理遗留副本…" }),
+  ).not.toBeInTheDocument();
+});

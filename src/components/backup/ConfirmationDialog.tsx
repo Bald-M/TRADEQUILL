@@ -43,7 +43,8 @@ export function ConfirmationDialog({
           onCloseAutoFocus={(event) => {
             if (returnFocus) {
               event.preventDefault();
-              returnFocus.current?.focus();
+              if (returnFocus.current && !returnFocus.current.disabled)
+                returnFocus.current.focus();
             }
           }}
           onEscapeKeyDown={(event) => {
