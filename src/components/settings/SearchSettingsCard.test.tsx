@@ -39,6 +39,9 @@ const report: search.SearchReport = {
 beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(search.getSearchStatus).mockResolvedValue(ready);
+  vi.mocked(search.saveSearchSettings).mockImplementation(
+    async (input) => input,
+  );
 });
 afterEach(cleanup);
 
@@ -137,6 +140,7 @@ it("disables during a test and ignores a late reply after disabling search", asy
   });
   await userEvent.click(screen.getByRole("button", { name: "保存搜索设置" }));
   expect(await screen.findByText("搜索未启用")).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
   await act(async () => resolve(report));
   expect(screen.queryByText("Actual source")).toBeNull();
   expect(screen.getByRole("button", { name: "测试搜索连接" })).toBeDisabled();
@@ -238,6 +242,7 @@ it("ignores a background status reply arriving after search was disabled", async
   });
   await userEvent.click(screen.getByRole("button", { name: "保存搜索设置" }));
   expect(await screen.findByText("搜索未启用")).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
   await act(async () => resolve({ ...ready, testRunning: true }));
   expect(screen.getByText("搜索未启用")).toBeVisible();
   expect(
