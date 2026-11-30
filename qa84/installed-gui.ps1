@@ -65,8 +65,17 @@ function Flatten-Elements($Nodes) {
 }
 
 function Get-Tree([string]$Label, [long]$Window = 0) {
-    if ($Window) { Ui @('inspect', '-w', [string]$Window, '--depth', '30') $Label }
-    else { Ui @('inspect', '-a', [string]$script:appPid, '--depth', '30') $Label }
+    $readDeadline = [DateTime]::UtcNow.AddSeconds(5)
+    for ($attempt = 0; $attempt -lt 5; $attempt++) {
+        try {
+            if ($Window) { return (Ui @('inspect', '-w', [string]$Window, '--depth', '30') $Label) }
+            return (Ui @('inspect', '-a', [string]$script:appPid, '--depth', '30') $Label)
+        } catch {
+            # Only refresh a read invalidated by DOM replacement; never repeat a GUI action.
+            if ($_.Exception.Message -notmatch '"code"\s*:\s*"stale_element"' -or $attempt -eq 4 -or [DateTime]::UtcNow -ge $readDeadline) { throw }
+            Start-Sleep -Milliseconds 300
+        }
+    }
 }
 
 function Unique-Button($Tree, [string]$Name) {
