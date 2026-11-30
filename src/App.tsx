@@ -33,6 +33,7 @@ import { Separator } from "@/components/ui/separator";
 import { CustomerWorkspace } from "@/components/business/CustomerWorkspace";
 import { FollowUpWorkspace } from "@/components/business/FollowUpWorkspace";
 import { CatalogWorkspace } from "@/components/catalog/CatalogWorkspace";
+import { AiSettingsCard } from "@/components/settings/AiSettingsCard";
 import { useTheme } from "@/hooks/use-theme";
 import { useDailyReminder } from "@/hooks/use-daily-reminder";
 import {
@@ -713,11 +714,15 @@ function App() {
                 </section>
                 <Separator />
                 <p className="text-sm leading-6 text-muted-foreground">
-                  本版本不接入在线
-                  AI、云端同步或遥测。数据库文件只能手动加载，不会自动同步；完整备份功能尚在规划中。
+                  不进行云端同步或遥测；AI
+                  服务默认关闭，可在下方自行配置。数据库文件只能手动加载，不会自动同步；完整备份功能尚在规划中。
                 </p>
               </CardContent>
             </Card>
+          )}
+
+          {page === "settings" && storage.kind === "ready" && (
+            <AiSettingsCard />
           )}
         </main>
       </div>
