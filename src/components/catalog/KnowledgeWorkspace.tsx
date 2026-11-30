@@ -71,6 +71,7 @@ export function KnowledgeWorkspace({
   const [tags, setTags] = useState("");
   const [allProducts, setAllProducts] = useState(true);
   const [selectedProducts, setSelectedProducts] = useState<number[]>([]);
+  const [selectedDocuments, setSelectedDocuments] = useState<number[]>([]);
   const [includeGeneral, setIncludeGeneral] = useState(true);
   const [confirmedOnly, setConfirmedOnly] = useState(false);
   const [publicOnly, setPublicOnly] = useState(false);
@@ -95,6 +96,30 @@ export function KnowledgeWorkspace({
   const productIds = allProducts
     ? products.map((product) => product.id)
     : selectedProducts;
+  const searchableDocuments = documents.filter(
+    (document) => !document.archived && !document.deleted,
+  );
+  const scopedDocuments = searchableDocuments.filter((document) =>
+    selectedDocuments.includes(document.id),
+  );
+  const tagList = splitTags(tags);
+  const scopeConditions = [
+    tagList.length ? `标签含 ${tagList.join("、")}` : "",
+    confirmedOnly ? "已确认" : "",
+    publicOnly ? "对外可用" : "",
+  ].filter(Boolean);
+  const scopeTargets = scopedDocuments.length
+    ? `仅所选 ${scopedDocuments.length} 份资料（${scopedDocuments.map((document) => document.title).join("、")}）`
+    : [
+        allProducts
+          ? `全部产品（${products.length}）的资料`
+          : selectedProducts.length
+            ? `所选 ${selectedProducts.length} 个产品的资料`
+            : "",
+        includeGeneral ? "通用资料" : "",
+      ]
+        .filter(Boolean)
+        .join(" + ") || "未选择";
 
   useEffect(() => {
     onEditing(editor !== null);
@@ -123,6 +148,16 @@ export function KnowledgeWorkspace({
   // A saved revision or deletion invalidates snippets from the previous snapshot.
   useEffect(() => {
     clearSearch();
+    // Archived or deleted documents leave the selection instead of returning when restored.
+    setSelectedDocuments((current) => {
+      const live = current.filter((id) =>
+        documents.some(
+          (document) =>
+            document.id === id && !document.archived && !document.deleted,
+        ),
+      );
+      return live.length === current.length ? current : live;
+    });
   }, [documents, clearSearch]);
 
   async function openDocument(
@@ -157,8 +192,8 @@ export function KnowledgeWorkspace({
       setSearchError("请输入关键词。已选择的资料范围会保留。");
       return;
     }
-    if (productIds.length === 0 && !includeGeneral) {
-      setSearchError("请选择至少一个产品，或包含通用资料。");
+    if (!scopedDocuments.length && productIds.length === 0 && !includeGeneral) {
+      setSearchError("请选择至少一个产品、包含通用资料，或限定具体资料。");
       return;
     }
     const generation = ++searchGeneration.current;
@@ -168,11 +203,12 @@ export function KnowledgeWorkspace({
     try {
       const next = await searchKnowledge({
         query,
-        allProducts,
-        productIds: allProducts ? [] : selectedProducts,
-        documentIds: [],
-        includeGeneral,
-        tags: splitTags(tags),
+        allProducts: scopedDocuments.length ? false : allProducts,
+        productIds:
+          scopedDocuments.length || allProducts ? [] : selectedProducts,
+        documentIds: scopedDocuments.map((document) => document.id),
+        includeGeneral: scopedDocuments.length ? false : includeGeneral,
+        tags: tagList,
         confirmedOnly,
         publicOnly,
       });
@@ -301,10 +337,18 @@ export function KnowledgeWorkspace({
                   />
                 </Field>
               </div>
-              <fieldset className="space-y-2 rounded-md border p-3">
+              <fieldset
+                disabled={scopedDocuments.length > 0}
+                className="space-y-2 rounded-md border p-3 disabled:opacity-60"
+              >
                 <legend className="px-1 text-sm font-medium">
                   检索产品范围
                 </legend>
+                {scopedDocuments.length > 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    已限定具体资料，产品和通用资料条件暂不适用。
+                  </p>
+                )}
                 <div className="flex flex-wrap gap-4">
                   <label className="flex items-center gap-2 text-sm">
                     <Checkbox
@@ -359,6 +403,69 @@ export function KnowledgeWorkspace({
                   </div>
                 )}
               </fieldset>
+              <fieldset className="space-y-2 rounded-md border p-3">
+                <legend className="px-1 text-sm font-medium">
+                  限定资料（可选）
+                </legend>
+                {searchableDocuments.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    暂无可检索的资料。
+                  </p>
+                ) : (
+                  <div className="grid max-h-48 gap-2 overflow-y-auto sm:grid-cols-2">
+                    {searchableDocuments.map((document) => {
+                      const product = products.find(
+                        (item) => item.id === document.productId,
+                      );
+                      return (
+                        <label
+                          key={document.id}
+                          className="flex items-start gap-2 break-words text-sm"
+                        >
+                          <Checkbox
+                            className="mt-0.5"
+                            checked={selectedDocuments.includes(document.id)}
+                            onChange={(event) => {
+                              setSelectedDocuments((current) =>
+                                event.target.checked
+                                  ? [...current, document.id]
+                                  : current.filter((id) => id !== document.id),
+                              );
+                              clearSearch();
+                            }}
+                          />
+                          <span className="min-w-0">
+                            {document.title} ·{" "}
+                            {product ? product.sku : "通用资料"}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </fieldset>
+              <div className="flex flex-wrap items-start justify-between gap-2 rounded-md bg-muted/50 px-3 py-2 text-sm">
+                <p aria-live="polite" className="min-w-0 break-words">
+                  实际检索范围：{scopeTargets}
+                  {scopeConditions.length
+                    ? `；需同时满足：${scopeConditions.join("、")}`
+                    : ""}
+                  。
+                </p>
+                {scopedDocuments.length > 0 && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setSelectedDocuments([]);
+                      clearSearch();
+                    }}
+                  >
+                    清除资料范围
+                  </Button>
+                )}
+              </div>
               <div className="flex flex-wrap items-center gap-4">
                 <label className="flex items-center gap-2 text-sm">
                   <Checkbox
@@ -397,7 +504,7 @@ export function KnowledgeWorkspace({
               <p role="status" className="text-sm text-muted-foreground">
                 {results.length
                   ? `找到 ${results.length} 个匹配片段`
-                  : "选定范围没有匹配片段。可调整关键词、标签或产品范围。"}
+                  : "选定范围没有匹配片段。可调整关键词、标签、产品或资料范围。"}
               </p>
               {results.map((snippet, index) => (
                 <button

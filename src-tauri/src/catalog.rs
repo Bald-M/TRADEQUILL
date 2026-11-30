@@ -1130,15 +1130,28 @@ pub fn search_knowledge(
     input: KnowledgeSearchInput,
 ) -> Result<Vec<KnowledgeSnippet>, String> {
     let query = clean(input.query, "检索词", 200, false)?;
-    if input.product_ids.len() > 100 || input.document_ids.len() > 100 || input.tags.len() > 20 {
+    if (input.document_ids.is_empty() && input.product_ids.len() > 100)
+        || input.document_ids.len() > 100
+        || input.tags.len() > 20
+    {
         return Err("检索范围超过上限。".into());
     }
     let connection = open_catalog(data_dir)?;
-    for id in &input.product_ids {
-        read_product(&connection, *id)?;
+    if input.document_ids.is_empty() {
+        for id in &input.product_ids {
+            read_product(&connection, *id)?;
+        }
     }
     let terms: Vec<String> = query.split_whitespace().map(|s| s.to_lowercase()).collect();
     let documents = read_summaries(&connection, false)?;
+    // Selected documents must still be live; a stale selection must not silently widen or empty the scope.
+    if input.document_ids.iter().any(|id| {
+        !documents
+            .iter()
+            .any(|document| document.id == *id && !document.archived)
+    }) {
+        return Err("所选资料已删除或归档，请重新选择检索范围。".into());
+    }
     let mut results = Vec::new();
     for document in documents {
         if document.archived
@@ -1149,10 +1162,12 @@ pub fn search_knowledge(
         {
             continue;
         }
-        let in_scope = match document.product_id {
-            None => input.include_general,
-            Some(id) => input.all_products || input.product_ids.contains(&id),
-        };
+        // Selected documents define the scope themselves; product and general switches only apply otherwise.
+        let in_scope = !input.document_ids.is_empty()
+            || match document.product_id {
+                None => input.include_general,
+                Some(id) => input.all_products || input.product_ids.contains(&id),
+            };
         if !in_scope {
             continue;
         }
