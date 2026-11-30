@@ -4,7 +4,7 @@
 
 “加载数据库文件”（#75）与完整恢复共用读写门、恢复前安全备份、日志化替换和启动恢复管线。单独加载数据库仍把附件替换为空目录；完整备份恢复则保留归档中的附件。
 
-规格最初以 schema 4 为基线；当前 `SCHEMA_VERSION` 为 5，知识内容复用结构见 [内容存储方案](knowledge-content-storage.md)，备份仍完整复制同一个数据库。第 9 节的设计决定已于 2026-11-30 确认。
+规格最初以 schema 4 为基线；当前 `SCHEMA_VERSION` 为 6。schema 5 的知识内容复用结构见 [内容存储方案](knowledge-content-storage.md)，schema 6 追加的人工问答及引用快照见 [问答草稿规格](knowledge-answers.md)；备份仍完整复制同一个数据库。第 9 节的设计决定已于 2026-11-30 确认。
 
 ## 1. 现状
 
@@ -20,7 +20,7 @@
 
 | 内容                                         | 是否纳入 | 说明                                                                         |
 | -------------------------------------------- | -------- | ---------------------------------------------------------------------------- |
-| `tradequill.sqlite3` 全部业务表              | 纳入     | 含资料原件、解析文本、全部历史版本和订单成本历史                             |
+| `tradequill.sqlite3` 全部业务表              | 纳入     | 含资料原件、解析文本、全部历史版本、订单成本历史及人工问答和引用快照         |
 | `attachments/` 下全部文件                    | 纳入     | 当前为空；以后写入的附件自动纳入，不需要改格式                               |
 | `knowledge_import_previews`（15 分钟待确认） | 不纳入   | 临时数据，快照中清空，恢复后需要重新预览                                     |
 | 已删除资料残留                               | 不纳入   | 快照用 `VACUUM INTO` 重建，不复制空闲页                                      |
@@ -65,7 +65,7 @@ attachments/<相对路径>
   "formatVersion": 1,
   "product": "TradeQuill",
   "appVersion": "0.1.0",
-  "schemaVersion": 5,
+  "schemaVersion": 6,
   "createdAt": "2026-11-29T08:00:00.000Z",
   "sourcePlatform": "macos",
   "counts": { "customers": 0, "orders": 0, "knowledgeDocuments": 0 },
