@@ -34,6 +34,7 @@ import { CustomerWorkspace } from "@/components/business/CustomerWorkspace";
 import { FollowUpWorkspace } from "@/components/business/FollowUpWorkspace";
 import { CatalogWorkspace } from "@/components/catalog/CatalogWorkspace";
 import { AiSettingsCard } from "@/components/settings/AiSettingsCard";
+import { SearchSettingsCard } from "@/components/settings/SearchSettingsCard";
 import { useTheme } from "@/hooks/use-theme";
 import { useDailyReminder } from "@/hooks/use-daily-reminder";
 import {
@@ -758,7 +759,10 @@ function App() {
           )}
 
           {page === "settings" && storage.kind === "ready" && (
-            <AiSettingsCard />
+            <>
+              <AiSettingsCard />
+              <SearchSettingsCard />
+            </>
           )}
         </main>
       </div>
