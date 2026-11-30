@@ -13,6 +13,7 @@ const MAX_DOCUMENTS: i64 = 100;
 const MAX_MANAGED_BYTES: i64 = 500 * 1024 * 1024;
 const PDF_WORKER_FLAG: &str = "--tradequill-extract-pdf";
 
+pub(crate) mod answers;
 pub(crate) mod content;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

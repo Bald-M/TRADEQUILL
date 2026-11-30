@@ -459,6 +459,49 @@ async fn check_knowledge_reference(
     .await
 }
 
+#[tauri::command]
+async fn find_answer_sources(
+    app: tauri::AppHandle,
+    input: catalog::answers::FindInput,
+) -> Result<catalog::answers::Findings, String> {
+    catalog_task(app, move |path| catalog::answers::find_sources(path, input)).await
+}
+
+#[tauri::command]
+async fn list_knowledge_answers(
+    app: tauri::AppHandle,
+) -> Result<Vec<catalog::answers::Answer>, String> {
+    catalog_task(app, catalog::answers::list_answers).await
+}
+
+#[tauri::command]
+async fn save_knowledge_answer(
+    app: tauri::AppHandle,
+    input: catalog::answers::SaveInput,
+) -> Result<catalog::answers::Answer, String> {
+    catalog_task(app, move |path| catalog::answers::save_answer(path, input)).await
+}
+
+#[tauri::command]
+async fn locate_answer_source(
+    app: tauri::AppHandle,
+    answer_id: i64,
+    citation_index: usize,
+) -> Result<catalog::answers::LocatedSource, String> {
+    catalog_task(app, move |path| {
+        catalog::answers::locate_source(path, answer_id, citation_index)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn delete_knowledge_answer(app: tauri::AppHandle, answer_id: i64) -> Result<(), String> {
+    catalog_task(app, move |path| {
+        catalog::answers::delete_answer(path, answer_id)
+    })
+    .await
+}
+
 async fn settings_blocking<T: Send + 'static>(
     app: &tauri::AppHandle,
     operation: impl FnOnce(std::path::PathBuf) -> Result<T, String> + Send + 'static,
@@ -605,6 +648,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .manage(ai::AiRuntime::default())
         .manage(search::SearchRuntime::default())
         .invoke_handler(tauri::generate_handler![
@@ -646,6 +690,11 @@ pub fn run() {
             delete_knowledge,
             search_knowledge,
             check_knowledge_reference,
+            find_answer_sources,
+            list_knowledge_answers,
+            save_knowledge_answer,
+            locate_answer_source,
+            delete_knowledge_answer,
             ai_status,
             save_ai_settings,
             set_ai_credential,

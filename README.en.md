@@ -38,13 +38,13 @@
 
 ## Current scope
 
-TradeQuill now provides its first complete local workflow: customer records, inquiry capture with four-dimensional combined filtering, quote history, sample progress history, follow-up calendar, today/overdue lists, and a daily system reminder. The detailed behavior is documented in [the customer workflow](docs/customer-workflow.md) (Chinese). Product records and the lightweight knowledge library add parameters, MOQ, lead time, text/FAQ entries, previewed TXT/Markdown/text-PDF imports, local search, and version management. See [the catalog workflow](docs/catalog-workflow.md) (Chinese).
+TradeQuill now provides its first complete local workflow: customer records, inquiry capture with four-dimensional combined filtering, quote history, sample progress history, follow-up calendar, today/overdue lists, and a daily system reminder. The detailed behavior is documented in [the customer workflow](docs/customer-workflow.md) (Chinese). Product records and the lightweight knowledge library add parameters, MOQ, lead time, text/FAQ entries, previewed TXT/Markdown/text-PDF imports, local search, and version management. See [the catalog workflow](docs/catalog-workflow.md) (Chinese). Local answer drafts let users find sources for explicitly selected products, quote original text, edit answers manually, and save them locally. See [source and draft rules](docs/knowledge-answers.md) (Chinese).
 
 Data import/export and full backups remain clearly labeled placeholders. The first version does not integrate AI, cloud synchronization, telemetry, or remote fonts, and it requires no database server. The app does not run in the background after it is fully closed, so reminders are recalculated when it is opened again.
 
 Suppliers, structured quotations/PDF, orders, cost/profit calculations and period reports share the product catalog. See [commerce workflow](docs/commerce-workflow.md).
 
-Later-version settings provide optional Anthropic or OpenAI-compatible model configuration and a separately enabled Brave Search API connection test. Both are off by default; credentials stay in the OS credential store. Search testing sends a fixed public query and displays actual source summaries without fetching result pages. Lead discovery, competitor analysis and knowledge Q&A are not implemented. See [AI and search settings](docs/ai-settings.md) (Chinese) for data flows and limits.
+Later-version settings provide optional Anthropic or OpenAI-compatible model configuration and a separately enabled Brave Search API connection test. Both are off by default; credentials stay in the OS credential store. Search testing sends a fixed public query and displays actual source summaries without fetching result pages. Lead discovery, competitor analysis and model-generated knowledge Q&A are not implemented. See [AI and search settings](docs/ai-settings.md) (Chinese) for data flows and limits.
 
 ## Development environment
 
@@ -92,7 +92,7 @@ pnpm exec shadcn add input dialog table
 
 - `src/App.tsx`: desktop navigation, home screen, business state loading, and settings.
 - `src/components/business/`: customer cards, inquiry/quote/sample forms, follow-up lists, and calendar UI.
-- `src/components/catalog/`: product records, knowledge import previews, versions, and local search.
+- `src/components/catalog/`: product records, knowledge import previews, versions, local search, and manual answer drafts.
 - `src-tauri/src/catalog.rs`: product/document validation, bounded PDF parsing, managed copies, and versions.
 - `src/components/ui/`: shadcn component source code, maintained as needed for the project.
 - `src/hooks/`: interface state logic.
@@ -112,7 +112,7 @@ Tauri uses the `com.tradequill.desktop` identifier to determine the application 
 - macOS: `~/Library/Application Support/com.tradequill.desktop/`.
 - Windows: `%APPDATA%/com.tradequill.desktop/`.
 
-The directory contains `tradequill.sqlite3`, `attachments/`, and the `safety-backups/` folder created when a database is loaded (unencrypted full `.tqbackup` copies of the previous data; the newest three are kept). Schema 5 preserves customers, inquiries, quotes, sample progress, follow-up tasks, and daily reminder records, and adds product records and the lightweight knowledge library. Original document copies, extracted text, and versions are stored in SQLite; revisions share unchanged content, so metadata edits do not duplicate content storage. Deletion transactionally clears only unreferenced content. See the [content storage and migration rules](docs/knowledge-content-storage.md) (Chinese). Migrations use transactions and `PRAGMA user_version`; data with a schema version newer than the application supports is rejected rather than overwritten or downgraded. Restarting the application does not clear existing data. The database currently has no application-level encryption.
+The directory contains `tradequill.sqlite3`, `attachments/`, and the `safety-backups/` folder created when a database is loaded (unencrypted full `.tqbackup` copies of the previous data; the newest three are kept). Schema 6 preserves customers, inquiries, quotes, sample progress, follow-up tasks, and daily reminder records, and includes product records, the lightweight knowledge library, and independently saved manual answers with citation snapshots. Original document copies, extracted text, and versions are stored in SQLite; revisions share unchanged content, so metadata edits do not duplicate content storage. Deletion transactionally clears only unreferenced content. See the [content storage and migration rules](docs/knowledge-content-storage.md) (Chinese). Migrations use transactions and `PRAGMA user_version`; data with a schema version newer than the application supports is rejected rather than overwritten or downgraded. Restarting the application does not clear existing data. The database currently has no application-level encryption.
 
 Theme preferences are stored in the local WebView's localStorage. Business data is accessed in SQLite only through Rust. For a temporary manual backup, fully exit the application and then copy the entire application data directory. Future CSV/Excel exports will not replace a full backup that includes attachments. The planned full backup and restore design is in the [implementation spec](docs/backup-restore.md) (Chinese); it is not implemented yet.
 
