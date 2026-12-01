@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type KeyboardEvent,
 } from "react";
 import {
   CircleCheck,
@@ -85,6 +86,10 @@ export function AiSettingsCard() {
   const [keyError, setKeyError] = useState("");
   const [test, setTest] = useState<TestState>({ kind: "idle" });
   const [lists, setLists] = useState(idleLists);
+  // The vendor tab in view; it changes the vendor in use only when saved.
+  const [tab, setTab] = useState<AiProvider | null>(null);
+  // Models picked on vendors that are not in use yet.
+  const [picks, setPicks] = useState<Partial<Record<AiProvider, string>>>({});
   // Latest list request per vendor; an older reply never overwrites a newer state.
   const listRequests = useRef<Record<AiProvider, number>>({
     deepseek: 0,
@@ -110,15 +115,13 @@ export function AiSettingsCard() {
     }
     if (listRequests.current[provider] !== request) return;
     setLists((current) => ({ ...current, [provider]: next }));
-    if (next.kind === "ready") {
-      const first = next.models[0]?.id ?? "";
-      // Preselect the newest model for a vendor that has no model chosen yet.
-      setDraft((current) =>
-        current && current.provider === provider && !current.model.trim()
-          ? { ...current, model: first }
-          : current,
+    // DeepSeek and Anthropic list only chat models, newest first, so the first is a
+    // safe default. OpenAI's list mixes in models that cannot chat: the user picks.
+    const first = next.kind === "ready" ? next.models[0]?.id : undefined;
+    if (first && provider !== "openai")
+      setPicks((current) =>
+        current[provider] ? current : { ...current, [provider]: first },
       );
-    }
   }, []);
 
   const resetModels = (provider: AiProvider) => {
@@ -136,17 +139,6 @@ export function AiSettingsCard() {
       (error: unknown) => setLoadError(errorText(error)),
     );
   }, [refresh]);
-
-  const tab = draft?.provider;
-  const tabKeyStored = Boolean(
-    tab && status?.credentials.find((c) => c.provider === tab)?.stored,
-  );
-  const tabListKind = tab ? lists[tab].kind : "idle";
-
-  // Opening a vendor whose key is saved fetches its model list once.
-  useEffect(() => {
-    if (tab && tabKeyStored && tabListKind === "idle") void loadModels(tab);
-  }, [tab, tabKeyStored, tabListKind, loadModels]);
 
   if (loadError && !status) {
     return (
@@ -191,7 +183,9 @@ export function AiSettingsCard() {
 
   const saved = status.settings;
   const dirty = !sameSettings(draft, saved);
-  const provider = draft.provider;
+  const provider = tab ?? saved.provider;
+  const inUse = provider === saved.provider;
+  const model = inUse ? draft.model : (picks[provider] ?? "");
   const credential = status.credentials.find((c) => c.provider === provider);
   const keyStored = credential?.stored ?? false;
   const savedKeyStored =
@@ -204,12 +198,9 @@ export function AiSettingsCard() {
   const modelOptions = (() => {
     const models = list.kind === "ready" ? list.models : [];
     const options = models.map((m) => ({ value: m.id, label: m.label }));
-    // Keep a model chosen earlier visible even if the vendor no longer lists it.
-    if (draft.model && !models.some((m) => m.id === draft.model))
-      options.unshift({
-        value: draft.model,
-        label: `${draft.model}（当前设置）`,
-      });
+    // Keep the model in use visible even if the vendor no longer lists it.
+    if (model && !models.some((m) => m.id === model))
+      options.unshift({ value: model, label: `${model}（当前设置）` });
     return options;
   })();
 
@@ -219,21 +210,50 @@ export function AiSettingsCard() {
     setSettingsError("");
   };
 
-  const selectTab = (next: AiProvider) => {
-    if (next === provider) return;
-    set({
-      provider: next,
-      model: next === saved.provider ? saved.model : "",
-    });
+  const storedFor = (vendor: AiProvider) =>
+    status.credentials.find((c) => c.provider === vendor)?.stored ?? false;
+  const switching = keyBusy || saving;
+
+  /** A key typed for one vendor must never be left in another vendor's form. */
+  const resetKeyForm = () => {
     setKeyInput("");
     setKeyError("");
     setKeyMessage("");
-    // A list loaded earlier preselects its newest model right away.
-    const loaded = lists[next];
-    if (next !== saved.provider && loaded.kind === "ready")
-      setDraft((current) =>
-        current ? { ...current, model: loaded.models[0]?.id ?? "" } : current,
-      );
+  };
+
+  const selectTab = (next: AiProvider) => {
+    if (next === provider || switching) return;
+    setTab(next);
+    setSettingsMessage("");
+    setSettingsError("");
+    resetKeyForm();
+    // Opening a vendor's tab is the user's request for its model list.
+    if (storedFor(next) && lists[next].kind === "idle") void loadModels(next);
+  };
+
+  const pickModel = (value: string) => {
+    if (inUse) set({ model: value });
+    else {
+      setPicks((current) => ({ ...current, [provider]: value }));
+      setSettingsMessage("");
+      setSettingsError("");
+    }
+  };
+
+  const canSave = !saving && model.trim() !== "" && (inUse ? dirty : true);
+
+  const moveTab = (event: KeyboardEvent<HTMLDivElement>) => {
+    const index = providers.indexOf(provider);
+    const target = {
+      ArrowRight: providers[(index + 1) % providers.length],
+      ArrowLeft: providers[(index + providers.length - 1) % providers.length],
+      Home: providers[0],
+      End: providers[providers.length - 1],
+    }[event.key];
+    if (!target) return;
+    event.preventDefault();
+    selectTab(target);
+    document.getElementById(`ai-tab-${target}`)?.focus();
   };
 
   /** Refreshes status after a successful write; a refresh failure is reported apart from the write. */
@@ -253,7 +273,9 @@ export function AiSettingsCard() {
     setSettingsMessage("");
     let next: AiSettings;
     try {
-      next = await saveAiSettings(draft);
+      next = await saveAiSettings(
+        inUse ? draft : { enabled: draft.enabled, provider, model },
+      );
     } catch (error) {
       setSettingsError(errorText(error));
       setSaving(false);
@@ -286,11 +308,11 @@ export function AiSettingsCard() {
     }
     setKeyInput("");
     if (!running) setTest({ kind: "idle" });
-    setKeyMessage("API Key 已保存到系统钥匙串，正在获取模型列表。");
-    // A new key may unlock different models; the effect refetches the list.
-    resetModels(provider);
+    setKeyMessage("API Key 已保存到系统钥匙串。");
     await refreshAfterWrite(setKeyError);
     setKeyBusy(false);
+    // A new key may unlock different models.
+    void loadModels(provider);
   };
 
   const clearKey = async () => {
@@ -306,8 +328,8 @@ export function AiSettingsCard() {
     }
     if (!running) setTest({ kind: "idle" });
     setKeyMessage("已从系统钥匙串清除 API Key。");
-    resetModels(provider);
     await refreshAfterWrite(setKeyError);
+    resetModels(provider);
     setKeyBusy(false);
   };
 
@@ -345,7 +367,9 @@ export function AiSettingsCard() {
         </div>
         <CardDescription className="leading-6">
           可选功能，默认关闭。选择一家模型厂商并保存 API Key
-          后，从该厂商的模型列表中选择模型。启用后只在你主动操作时调用；关闭时客户、报价、跟进等本地业务照常使用。
+          后，从该厂商的模型列表中选择模型。只在你保存
+          Key、打开厂商页签或获取列表时读取模型列表（只发送
+          Key）；模型调用须启用后由你主动发起。关闭时客户、报价、跟进等本地业务照常使用。
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
@@ -376,6 +400,7 @@ export function AiSettingsCard() {
             role="tablist"
             aria-label="模型厂商"
             className="flex flex-wrap gap-2"
+            onKeyDown={moveTab}
           >
             {providers.map((value) => (
               <Button
@@ -385,6 +410,8 @@ export function AiSettingsCard() {
                 id={`ai-tab-${value}`}
                 aria-selected={provider === value}
                 aria-controls="ai-provider-panel"
+                tabIndex={provider === value ? 0 : -1}
+                disabled={switching && provider !== value}
                 variant={provider === value ? "default" : "outline"}
                 onClick={() => selectTab(value)}
               >
@@ -409,13 +436,17 @@ export function AiSettingsCard() {
                 <KeyRound className="size-4" aria-hidden="true" />
                 {providerLabels[provider]} API Key
               </div>
-              <p className="text-sm text-muted-foreground" role="status">
-                {credential?.error
-                  ? credential.error
-                  : keyStored
+              {credential?.error ? (
+                <p role="alert" className="text-sm text-destructive">
+                  {credential.error}
+                </p>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  {keyStored
                     ? "已保存在系统钥匙串（内容不显示）。"
                     : "未保存。保存后会向该厂商请求一次模型列表，只发送 API Key，不含任何业务资料。"}
-              </p>
+                </p>
+              )}
               <Field
                 id="ai-key"
                 label={keyStored ? "替换 API Key" : "API Key"}
@@ -470,17 +501,17 @@ export function AiSettingsCard() {
             <form onSubmit={submitSettings} className="space-y-3" noValidate>
               <div className="flex flex-wrap items-end gap-2">
                 <div className="min-w-0 flex-1 space-y-1.5">
-                  <label id="ai-model-label" className="text-sm font-medium">
+                  <p id="ai-model-label" className="text-sm font-medium">
                     模型
-                  </label>
-                  {keyStored || draft.model ? (
+                  </p>
+                  {keyStored || model ? (
                     <SelectField
                       aria-labelledby="ai-model-label"
-                      value={draft.model}
+                      value={model}
                       options={modelOptions}
                       disabled={modelOptions.length === 0}
                       // The underlying select can report "" while its options change.
-                      onValueChange={(value) => value && set({ model: value })}
+                      onValueChange={(value) => value && pickModel(value)}
                     />
                   ) : null}
                 </div>
@@ -499,24 +530,28 @@ export function AiSettingsCard() {
                       }
                       aria-hidden="true"
                     />
-                    刷新列表
+                    {list.kind === "idle" ? "获取模型列表" : "刷新列表"}
                   </Button>
                 )}
               </div>
-              <p
-                className="text-xs leading-5 text-muted-foreground"
-                role={list.kind === "error" ? "alert" : "status"}
-              >
-                {!keyStored
-                  ? `保存 ${providerLabels[provider]} 的 API Key 后，可从它的模型列表中选择。`
-                  : list.kind === "loading"
-                    ? "正在获取模型列表…"
-                    : list.kind === "error"
-                      ? `获取模型列表失败：${list.message}`
+              {list.kind === "error" && keyStored ? (
+                <p role="alert" className="text-xs leading-5 text-destructive">
+                  获取模型列表失败：{list.message}
+                </p>
+              ) : (
+                <p
+                  role="status"
+                  className="text-xs leading-5 text-muted-foreground"
+                >
+                  {!keyStored
+                    ? `保存 ${providerLabels[provider]} 的 API Key 后，可从它的模型列表中选择。`
+                    : list.kind === "loading"
+                      ? "正在获取模型列表…"
                       : list.kind === "ready"
-                        ? `共 ${list.models.length} 个可用模型，按服务商返回的顺序排列。请求地址 ${providerEndpoints[provider]}。`
-                        : ""}
-              </p>
+                        ? `共 ${list.models.length} 个可用模型。请求地址 ${providerEndpoints[provider]}。`
+                        : "点击「获取模型列表」从该厂商读取可用模型，只发送 API Key。"}
+                </p>
+              )}
               {settingsError && (
                 <p role="alert" className="text-sm text-destructive">
                   {settingsError}
@@ -528,10 +563,7 @@ export function AiSettingsCard() {
                 </p>
               )}
               <div className="flex flex-wrap gap-2">
-                <Button
-                  type="submit"
-                  disabled={saving || !dirty || !draft.model.trim()}
-                >
+                <Button type="submit" disabled={!canSave}>
                   {saving && (
                     <LoaderCircle
                       className="animate-spin motion-reduce:animate-none"
@@ -540,16 +572,20 @@ export function AiSettingsCard() {
                   )}
                   {saving
                     ? "正在保存…"
-                    : provider === saved.provider
+                    : inUse
                       ? "保存设置"
                       : `保存并改用 ${providerLabels[provider]}`}
                 </Button>
-                {dirty && (
+                {dirty && inUse && (
                   <Button
                     type="button"
                     variant="ghost"
                     disabled={saving}
-                    onClick={() => setDraft(saved)}
+                    onClick={() => {
+                      setDraft(saved);
+                      setSettingsMessage("");
+                      setSettingsError("");
+                    }}
                   >
                     放弃修改
                   </Button>

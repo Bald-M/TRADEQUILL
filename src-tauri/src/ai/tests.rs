@@ -159,6 +159,10 @@ fn each_vendor_keeps_its_own_credential_out_of_status() {
     let json = serde_json::to_string(&current).unwrap();
     assert!(!json.contains("sk-ant-secret") && !json.contains("sk-deepseek-secret"));
 
+    store.set("openai-compatible", "sk-old-relay").unwrap();
+    clear_credential(&store, Provider::Openai).unwrap();
+    assert_eq!(store.get("openai-compatible").unwrap(), None);
+
     clear_credential(&store, Provider::Anthropic).unwrap();
     let after = status(dir.path(), &store, false);
     assert!(!after.credentials[2].stored);
@@ -284,6 +288,8 @@ fn model_lists_use_vendor_auth_and_keep_only_chat_models() {
             {"id":"text-embedding-3-large","created":300},
             {"id":"gpt-new","created":200},
             {"id":"whisper-1","created":400},
+            {"id":"gpt-3.5-turbo-instruct","created":500},
+            {"id":"o3-pro","created":600},
             {"id":"gpt-new","created":200}
         ]}"#,
     ));

@@ -279,6 +279,12 @@ describe("AiSettingsCard", () => {
       "凭据无效或已过期，请更换 API Key（HTTP 401）。",
     );
     render(<AiSettingsCard />);
+    // Opening the page sends nothing; the list is read only on request.
+    const fetchList = await screen.findByRole("button", {
+      name: "获取模型列表",
+    });
+    expect(listAiModels).not.toHaveBeenCalled();
+    await userEvent.click(fetchList);
     expect(await screen.findByText(/获取模型列表失败：凭据无效/)).toBeVisible();
 
     await userEvent.click(screen.getByRole("tab", { name: /ChatGPT/ }));
@@ -291,8 +297,23 @@ describe("AiSettingsCard", () => {
       screen.getByRole("button", { name: "保存并改用 ChatGPT（OpenAI）" }),
     ).toBeDisabled();
 
-    // Going back restores the saved vendor and model with nothing left to save.
+    // Viewing another vendor changes nothing: no unsaved state, testing stays available.
+    expect(screen.queryByRole("button", { name: "放弃修改" })).toBeNull();
+    expect(screen.getByRole("button", { name: "测试连接" })).toBeEnabled();
+
+    // A key typed for one vendor is never carried into another vendor's form.
+    await userEvent.type(screen.getByLabelText("API Key"), "sk-openai-typed");
     await userEvent.click(screen.getByRole("tab", { name: /Claude/ }));
+    expect(screen.getByLabelText("替换 API Key")).toHaveValue("");
     expect(screen.getByRole("button", { name: "保存设置" })).toBeDisabled();
+
+    // Arrow keys move between vendor tabs.
+    screen.getByRole("tab", { name: /Claude/ }).focus();
+    await userEvent.keyboard("{Home}");
+    expect(screen.getByRole("tab", { name: "DeepSeek" })).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "DeepSeek" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
   });
 });

@@ -286,8 +286,16 @@ pub fn set_credential(
     store.set(provider.account(), key)
 }
 
+/// Keychain account used before the vendor tabs for a custom OpenAI-compatible URL.
+const LEGACY_OPENAI_COMPATIBLE_ACCOUNT: &str = "openai-compatible";
+
 pub fn clear_credential(store: &dyn SecretStore, provider: Provider) -> Result<(), String> {
-    store.delete(provider.account())
+    store.delete(provider.account())?;
+    // Clearing the OpenAI key also removes the key the old custom-URL setting left behind.
+    if provider == Provider::Openai {
+        store.delete(LEGACY_OPENAI_COMPATIBLE_ACCOUNT)?;
+    }
+    Ok(())
 }
 
 /// Everything needed to send a test request, resolved before any network use.
@@ -509,6 +517,11 @@ fn is_chat_model(provider: Provider, id: &str) -> bool {
             "realtime",
             "davinci",
             "babbage",
+            "instruct",
+            "-pro",
+            "computer-use",
+            "sora",
+            "codex",
         ]
         .iter()
         .any(|word| id.contains(word))
@@ -552,7 +565,8 @@ fn parse_models(provider: Provider, body: &str) -> Result<Vec<ModelOption>, Stri
     if provider != Provider::Anthropic {
         models.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
     }
-    models.dedup_by(|a, b| a.1.id == b.1.id);
+    let mut seen = std::collections::HashSet::new();
+    models.retain(|(_, model)| seen.insert(model.id.clone()));
     models.truncate(MAX_MODEL_OPTIONS);
     if models.is_empty() {
         return Err("该账户没有可用的对话模型。".into());
