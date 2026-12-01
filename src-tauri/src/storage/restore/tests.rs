@@ -321,6 +321,10 @@ fn restores_all_business_tables_pdf_versions_history_and_attachment_hashes() {
         .path()
         .join(format!("full-schema{SCHEMA_VERSION}.tqbackup"));
     backup::create_backup(data.path(), &archive).unwrap();
+    assert_eq!(
+        original_answer.draft.generation.as_ref().unwrap().model,
+        "synthetic-backup-model"
+    );
     let original_archive = fs::read(&archive).unwrap();
     let db = configured_connection(&data.path().join(DATABASE)).unwrap();
     db.execute_batch("UPDATE customers SET name='Changed'; DELETE FROM knowledge_content_pages; UPDATE knowledge_contents SET file_bytes=X'00'; DELETE FROM reminder_deliveries; DELETE FROM competitor_reports; INSERT INTO customers(name) VALUES('Target only');").unwrap();
@@ -328,6 +332,7 @@ fn restores_all_business_tables_pdf_versions_history_and_attachment_hashes() {
     crate::catalog::answers::save_answer(
         data.path().into(),
         crate::catalog::answers::SaveInput {
+            generation: original_answer.draft.generation.clone(),
             id: Some(original_answer.id),
             expected_revision: Some(original_answer.revision),
             request_key: "synthetic-backup-answer-0001".into(),

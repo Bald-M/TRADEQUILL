@@ -185,7 +185,7 @@ describe("AiSettingsCard", () => {
     vi.mocked(getAiStatus).mockResolvedValue({ ...ready, testRunning: true });
     vi.mocked(cancelAiTest).mockResolvedValue(true);
     render(<AiSettingsCard />);
-    expect(await screen.findByText(/上次发起的连接测试仍在进行/)).toBeVisible();
+    expect(await screen.findByText(/上次发起的模型请求仍在进行/)).toBeVisible();
     expect(screen.getByRole("button", { name: "正在测试…" })).toBeDisabled();
     vi.mocked(getAiStatus).mockResolvedValue(ready);
     await userEvent.click(screen.getByRole("button", { name: "取消测试" }));

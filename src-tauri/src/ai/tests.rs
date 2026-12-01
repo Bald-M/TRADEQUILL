@@ -8,7 +8,7 @@ use std::{
 };
 
 #[derive(Default)]
-struct MemoryStore(Mutex<HashMap<String, String>>);
+pub(super) struct MemoryStore(Mutex<HashMap<String, String>>);
 
 impl SecretStore for MemoryStore {
     fn get(&self, account: &str) -> Result<Option<String>, String> {
@@ -34,7 +34,7 @@ fn plan(provider: Provider, endpoint: &str) -> TestPlan {
 }
 
 /// Serves one canned HTTP response on loopback and returns the raw request it received.
-fn serve_once(response: String) -> (String, thread::JoinHandle<String>) {
+pub(super) fn serve_once(response: String) -> (String, thread::JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!(
         "http://127.0.0.1:{}/v1",
@@ -72,7 +72,7 @@ fn ready(plan: TestPlan) -> std::future::Ready<Result<TestPlan, String>> {
     std::future::ready(Ok(plan))
 }
 
-fn http(status: &str, body: &str) -> String {
+pub(super) fn http(status: &str, body: &str) -> String {
     format!(
         "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()
@@ -364,7 +364,7 @@ fn only_one_test_runs_and_cancel_stops_it() {
     }
     let second = plan(Provider::Openai, &url);
     let busy = tauri::async_runtime::block_on(run_test(&runtime, ready(second))).unwrap_err();
-    assert!(busy.contains("已有连接测试"));
+    assert!(busy.contains("已有模型请求"));
 
     assert!(runtime.cancel());
     let error = tauri::async_runtime::block_on(task).unwrap().unwrap_err();

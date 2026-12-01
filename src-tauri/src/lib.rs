@@ -478,6 +478,35 @@ async fn find_answer_sources(
 }
 
 #[tauri::command]
+async fn generate_knowledge_answer(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, ai::AiRuntime>,
+    input: catalog::answers::GenerationInput,
+) -> Result<ai::generation::Preview, String> {
+    let checked = input.clone();
+    let handle = app.clone();
+    let preview = ai::generation::run(&runtime, async move {
+        let expected = input.expected_settings.clone();
+        let plan = settings_blocking(&handle, move |dir| {
+            ai::generation::plan(&dir, &ai::KeyringStore, &expected)
+        })
+        .await?;
+        let context = catalog_task(handle, move |path| {
+            catalog::answers::prepare_generation(path, input)
+        })
+        .await?;
+        Ok((plan, context))
+    })
+    .await?;
+    // Do not accept an answer if its sources changed while the model was working.
+    catalog_task(app, move |path| {
+        catalog::answers::prepare_generation(path, checked)
+    })
+    .await?;
+    Ok(preview)
+}
+
+#[tauri::command]
 async fn list_knowledge_answers(
     app: tauri::AppHandle,
 ) -> Result<Vec<catalog::answers::Answer>, String> {
@@ -578,30 +607,37 @@ async fn save_ai_settings(
     input: ai::AiSettings,
 ) -> Result<ai::AiSettings, String> {
     let saved = settings_blocking(&app, move |dir| ai::save_settings(&dir, input)).await?;
-    if !saved.enabled {
-        runtime.cancel();
-    }
+    runtime.cancel();
     Ok(saved)
 }
 
 #[tauri::command]
 async fn set_ai_credential(
     app: tauri::AppHandle,
+    runtime: tauri::State<'_, ai::AiRuntime>,
     provider: ai::Provider,
     key: String,
 ) -> Result<(), String> {
     settings_blocking(&app, move |_| {
         ai::set_credential(&ai::KeyringStore, provider, &key)
     })
-    .await
+    .await?;
+    runtime.cancel();
+    Ok(())
 }
 
 #[tauri::command]
-async fn clear_ai_credential(app: tauri::AppHandle, provider: ai::Provider) -> Result<(), String> {
+async fn clear_ai_credential(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, ai::AiRuntime>,
+    provider: ai::Provider,
+) -> Result<(), String> {
     settings_blocking(&app, move |_| {
         ai::clear_credential(&ai::KeyringStore, provider)
     })
-    .await
+    .await?;
+    runtime.cancel();
+    Ok(())
 }
 
 #[tauri::command]
@@ -904,6 +940,7 @@ pub fn run() {
             search_knowledge,
             check_knowledge_reference,
             find_answer_sources,
+            generate_knowledge_answer,
             list_knowledge_answers,
             save_knowledge_answer,
             locate_answer_source,

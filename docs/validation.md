@@ -4,7 +4,7 @@
 
 本页按阶段保留历史证据。开头的框架结果与待办对应最初框架版本；后续功能以各 Issue 节注明的候选版本和实际平台为准。完整备份恢复的最终候选及安装包结果见下方 #40 节。
 
-增量记录：[Issue #24 本地取材与人工问答草稿](validation/issue24.md)（不代表模型生成已完成）。[Issue #25 竞品对比本地人工阶段](validation/issue25.md)（不代表搜索取证或模型总结已完成）。[Issue #21 线索智搜](validation/issue21.md)（未做真实 Brave 搜索与桌面验收）。[Issue #22 线索评估与转为客户](validation/issue22.md)（未做桌面验收）。[Issue #30 切换页面时保护未保存输入](validation/issue30.md)。
+增量记录：[Issue #24 本地取材与人工问答草稿](validation/issue24.md)；后续 [可选模型预览](validation/issue24-model.md) 单独记录回环、桌面与真实服务边界。[Issue #25 竞品对比本地人工阶段](validation/issue25.md)（不代表搜索取证或模型总结已完成）。[Issue #21 线索智搜](validation/issue21.md)（未做真实 Brave 搜索与桌面验收）。[Issue #22 线索评估与转为客户](validation/issue22.md)（未做桌面验收）。[Issue #30 切换页面时保护未保存输入](validation/issue30.md)。
 
 ## 已通过
 

@@ -1,4 +1,5 @@
-//! Optional AI model service settings, credentials, model lists and connection test.
+//! Optional AI model service settings, credentials, model lists, connection test and
+//! explicitly initiated model requests.
 //!
 //! Non-secret settings live in `ai-settings.json` under the app data directory;
 //! API keys live only in the operating system credential store, one per vendor.
@@ -159,7 +160,9 @@ impl SecretStore for KeyringStore {
     }
 }
 
-/// Holds the cancel handle for the single in-flight connection test.
+pub mod generation;
+
+/// Connection tests and answer generation share one cancellable request slot.
 #[derive(Default)]
 pub struct AiRuntime {
     /// Run id and cancel handle of the in-flight test.
@@ -171,7 +174,7 @@ impl AiRuntime {
     fn begin(&self) -> Result<(u64, oneshot::Receiver<()>), String> {
         let mut slot = self.in_flight.lock().map_err(|_| "AI 状态不可用。")?;
         if slot.is_some() {
-            return Err("已有连接测试在进行，请等待完成或先取消。".into());
+            return Err("已有模型请求在进行，请等待完成或先取消。".into());
         }
         let id = self
             .next_id
@@ -308,6 +311,10 @@ pub struct TestPlan {
 
 pub fn plan_test(data_dir: &Path, store: &dyn SecretStore) -> Result<TestPlan, String> {
     let settings = load_settings(data_dir)?;
+    plan_request(settings, store)
+}
+
+fn plan_request(settings: AiSettings, store: &dyn SecretStore) -> Result<TestPlan, String> {
     if !settings.enabled {
         return Err("AI 服务未启用，未发送任何请求。".into());
     }
@@ -432,7 +439,6 @@ fn parse_success(plan: &TestPlan, body: &str, latency_ms: u64) -> Result<Connect
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(REQUEST_TIMEOUT)
         .connect_timeout(CONNECT_TIMEOUT)
         .build()
         .map_err(|_| "无法初始化网络请求。".to_string())
@@ -486,7 +492,12 @@ async fn fetch(
     Ok((body, latency_ms))
 }
 
-async fn send(plan: &TestPlan) -> Result<ConnectionReport, String> {
+/// Posts a JSON body to the vendor's chat endpoint with the planned key.
+async fn send_body(
+    plan: &TestPlan,
+    body: serde_json::Value,
+    timeout: Duration,
+) -> Result<(String, u64), String> {
     let path = match plan.provider {
         Provider::Anthropic => "/v1/messages",
         Provider::Openai | Provider::Deepseek => "/chat/completions",
@@ -497,8 +508,13 @@ async fn send(plan: &TestPlan) -> Result<ConnectionReport, String> {
         &plan.key,
     )
     .header("content-type", "application/json")
-    .body(request_body(plan).to_string());
-    let (body, latency_ms) = fetch(request, &plan.key, MAX_RESPONSE_BYTES).await?;
+    .timeout(timeout)
+    .body(body.to_string());
+    fetch(request, &plan.key, MAX_RESPONSE_BYTES).await
+}
+
+async fn send(plan: &TestPlan) -> Result<ConnectionReport, String> {
+    let (body, latency_ms) = send_body(plan, request_body(plan), REQUEST_TIMEOUT).await?;
     parse_success(plan, &body, latency_ms)
 }
 
@@ -584,7 +600,7 @@ pub async fn fetch_models(
         Provider::Anthropic => format!("{endpoint}/v1/models?limit=1000"),
         Provider::Openai | Provider::Deepseek => format!("{endpoint}/models"),
     };
-    let request = authorize(client()?.get(url), provider, key);
+    let request = authorize(client()?.get(url).timeout(REQUEST_TIMEOUT), provider, key);
     let (body, _) = fetch(request, key, MAX_MODEL_LIST_BYTES).await?;
     parse_models(provider, &body)
 }
