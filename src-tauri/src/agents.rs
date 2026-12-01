@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod registry;
 pub mod store;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

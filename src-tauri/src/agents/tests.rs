@@ -116,3 +116,167 @@ fn enums_serialize_kebab_case() {
         "\"claude-code\""
     );
 }
+
+// ---- registry ----
+
+use super::registry::{self, NewAgentInput, TokenIndex};
+use crate::ai::SecretStore;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+#[derive(Default)]
+struct MemoryStore(Mutex<HashMap<String, String>>);
+
+impl SecretStore for MemoryStore {
+    fn get(&self, account: &str) -> Result<Option<String>, String> {
+        Ok(self.0.lock().unwrap().get(account).cloned())
+    }
+    fn set(&self, account: &str, secret: &str) -> Result<(), String> {
+        self.0.lock().unwrap().insert(account.into(), secret.into());
+        Ok(())
+    }
+    fn delete(&self, account: &str) -> Result<(), String> {
+        self.0.lock().unwrap().remove(account);
+        Ok(())
+    }
+}
+
+struct FailingStore;
+
+impl SecretStore for FailingStore {
+    fn get(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn set(&self, _: &str, _: &str) -> Result<(), String> {
+        Err("钥匙串不可用".into())
+    }
+    fn delete(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+fn sha256_hex(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn input(name: &str, client: Client) -> NewAgentInput {
+    NewAgentInput {
+        name: name.into(),
+        client,
+        permission: Permission::Read,
+    }
+}
+
+#[test]
+fn create_returns_token_once_and_stores_only_hash() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = store::open(dir.path()).unwrap();
+    let keys = MemoryStore::default();
+    let index = TokenIndex::default();
+    let created = registry::create(
+        &conn,
+        &keys,
+        &index,
+        input("我的 Claude", Client::ClaudeCode),
+    )
+    .unwrap();
+    let token = created.token.clone();
+    assert!(token.starts_with("tq_"));
+    assert_eq!(token.len(), 46);
+    let stored: String = conn
+        .query_row(
+            "SELECT token_hash FROM ops_agents WHERE id = ?1",
+            [&created.agent.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, sha256_hex(&token));
+    drop(conn);
+    let bytes = std::fs::read(dir.path().join("agent-access.sqlite3")).unwrap();
+    assert!(!bytes.windows(token.len()).any(|w| w == token.as_bytes()));
+    assert_eq!(
+        keys.get(&format!("agent-{}", created.agent.id)).unwrap(),
+        Some(token.clone())
+    );
+    assert_eq!(
+        registry::get_token(&keys, &created.agent.id).unwrap(),
+        Some(token.clone())
+    );
+    assert_eq!(index.lookup(&token), Some(created.agent.id));
+    assert_eq!(index.lookup("tq_wrong"), None);
+}
+
+#[test]
+fn create_rolls_back_when_keychain_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = store::open(dir.path()).unwrap();
+    let index = TokenIndex::default();
+    let err =
+        registry::create(&conn, &FailingStore, &index, input("a", Client::Codex)).unwrap_err();
+    assert!(err.contains("钥匙串"), "{err}");
+    assert!(store::list_agents(&conn).unwrap().is_empty());
+}
+
+#[test]
+fn one_active_agent_per_client() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = store::open(dir.path()).unwrap();
+    let keys = MemoryStore::default();
+    let index = TokenIndex::default();
+    let first = registry::create(&conn, &keys, &index, input("a", Client::Codex)).unwrap();
+    let err = registry::create(&conn, &keys, &index, input("b", Client::Codex)).unwrap_err();
+    assert!(err.contains("已有启用中的"), "{err}");
+    registry::set_status(&conn, &index, &first.agent.id, AgentStatus::Disabled).unwrap();
+    registry::create(&conn, &keys, &index, input("b", Client::Codex)).unwrap();
+    let err =
+        registry::set_status(&conn, &index, &first.agent.id, AgentStatus::Active).unwrap_err();
+    assert!(err.contains("已有启用中的"), "{err}");
+}
+
+#[test]
+fn disable_and_reset_invalidate_old_token_immediately() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = store::open(dir.path()).unwrap();
+    let keys = MemoryStore::default();
+    let index = TokenIndex::default();
+    let created = registry::create(&conn, &keys, &index, input("a", Client::Dsh)).unwrap();
+    let id = created.agent.id.clone();
+    assert_eq!(index.lookup(&created.token), Some(id.clone()));
+    registry::set_status(&conn, &index, &id, AgentStatus::Disabled).unwrap();
+    assert_eq!(index.lookup(&created.token), None);
+    registry::set_status(&conn, &index, &id, AgentStatus::Active).unwrap();
+    assert_eq!(index.lookup(&created.token), Some(id.clone()));
+    let reset = registry::reset_token(&conn, &keys, &index, &id).unwrap();
+    assert_ne!(reset.token, created.token);
+    assert_eq!(index.lookup(&created.token), None);
+    assert_eq!(index.lookup(&reset.token), Some(id.clone()));
+    assert_eq!(registry::get_token(&keys, &id).unwrap(), Some(reset.token));
+}
+
+#[test]
+fn reset_keeps_old_token_when_keychain_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = store::open(dir.path()).unwrap();
+    let keys = MemoryStore::default();
+    let index = TokenIndex::default();
+    let created = registry::create(&conn, &keys, &index, input("a", Client::Dsh)).unwrap();
+    registry::reset_token(&conn, &FailingStore, &index, &created.agent.id).unwrap_err();
+    assert_eq!(index.lookup(&created.token), Some(created.agent.id));
+}
+
+#[test]
+fn name_validation() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = store::open(dir.path()).unwrap();
+    let keys = MemoryStore::default();
+    let index = TokenIndex::default();
+    assert!(registry::create(&conn, &keys, &index, input("  ", Client::Codex)).is_err());
+    let long = "长".repeat(41);
+    assert!(registry::create(&conn, &keys, &index, input(&long, Client::Codex)).is_err());
+    let ok = "长".repeat(40);
+    registry::create(&conn, &keys, &index, input(&ok, Client::Codex)).unwrap();
+}
