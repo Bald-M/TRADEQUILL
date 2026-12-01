@@ -21,11 +21,20 @@ pub struct NewAgentInput {
     pub permission: Permission,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreatedAgent {
     pub agent: AgentRecord,
     pub token: String,
+}
+
+impl std::fmt::Debug for CreatedAgent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreatedAgent")
+            .field("agent", &self.agent)
+            .field("token", &"[已隐藏]")
+            .finish()
+    }
 }
 
 /// Result of matching a presented token against registered agents.
@@ -52,6 +61,29 @@ impl TokenIndex {
         let map = disabled.chain(active).collect();
         *self.0.write().map_err(|_| lock_error())? = map;
         Ok(())
+    }
+
+    /// Reloads after a committed change to agent `id`. If the reload fails,
+    /// the stale entry for `id` is revoked in memory so it fails closed:
+    /// marked disabled (`Revoke::Disable`) or dropped (`Revoke::Forget`).
+    pub(super) fn reload_after_change(
+        &self,
+        conn: &Connection,
+        id: &str,
+        revoke: Revoke,
+    ) -> Result<(), String> {
+        let result = self.reload(conn);
+        if result.is_err() {
+            let mut map = self.0.write().unwrap_or_else(|e| e.into_inner());
+            match revoke {
+                Revoke::Disable => map
+                    .values_mut()
+                    .filter(|(entry, _)| entry == id)
+                    .for_each(|(_, status)| *status = AgentStatus::Disabled),
+                Revoke::Forget => map.retain(|_, (entry, _)| entry != id),
+            }
+        }
+        result
     }
 
     /// Agent id for a token of an active agent.
@@ -82,11 +114,18 @@ impl TokenIndex {
     }
 }
 
+/// How to revoke an agent's in-memory entry when a reload fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Revoke {
+    Disable,
+    Forget,
+}
+
 fn lock_error() -> String {
     "令牌索引不可用，请重启应用。".into()
 }
 
-fn hash_token(token: &str) -> String {
+pub(super) fn hash_token(token: &str) -> String {
     Sha256::digest(token.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -183,7 +222,7 @@ pub fn reset_token(
     // If the keychain write fails, the old hash stays valid (tx rolls back).
     keys.set(&account(id), &token)?;
     tx.commit().map_err(db_error)?;
-    index.reload(conn)?;
+    index.reload_after_change(conn, id, Revoke::Forget)?;
     Ok(CreatedAgent {
         agent: find(conn, id)?,
         token,
@@ -201,7 +240,8 @@ pub fn set_status(
         ensure_client_free(conn, agent.client, Some(id))?;
     }
     store::set_status(conn, id, status)?;
-    index.reload(conn)?;
+    // If the reload fails the entry is left disabled in memory (fails closed).
+    index.reload_after_change(conn, id, Revoke::Disable)?;
     find(conn, id)
 }
 

@@ -2,7 +2,7 @@
 
 use super::*;
 use chrono::Utc;
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::path::Path;
 
 const DATABASE: &str = "agent-access.sqlite3";
@@ -166,6 +166,27 @@ fn hashes_with_status(
         .collect::<Result<Vec<_>, _>>()
         .map_err(db_error)?;
     Ok(rows)
+}
+
+/// `(status, token_hash)` of one non-deleted agent, read fresh from disk so
+/// changes made by another TradeQuill instance are seen.
+pub fn agent_auth(conn: &Connection, id: &str) -> Result<Option<(AgentStatus, String)>, String> {
+    let row = conn
+        .query_row(
+            "SELECT status, token_hash FROM ops_agents WHERE id = ?1 AND deleted = 0",
+            [id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(db_error)?;
+    match row {
+        None => Ok(None),
+        Some((status, hash)) => {
+            let status = AgentStatus::parse(&status)
+                .ok_or_else(|| "接入记录包含无法识别的值。".to_string())?;
+            Ok(Some((status, hash)))
+        }
+    }
 }
 
 fn expect_one(changed: usize) -> Result<(), String> {

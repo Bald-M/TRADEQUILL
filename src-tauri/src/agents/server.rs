@@ -1,7 +1,7 @@
 //! Local MCP service: Streamable HTTP on 127.0.0.1 with bearer-token auth,
 //! Host/Origin checks and an audit row per tool call or rejection.
 
-use super::registry::{TokenIndex, TokenMatch};
+use super::registry::{hash_token, TokenIndex, TokenMatch};
 use super::store;
 use super::*;
 use http_body_util::{combinators::BoxBody, BodyExt, Full, Limited};
@@ -21,6 +21,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use subtle::ConstantTimeEq;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -187,7 +188,11 @@ async fn serve(listener: tokio::net::TcpListener, gate: Gate, cancel: Cancellati
             _ = cancel.cancelled() => return,
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => stream,
-                Err(_) => continue,
+                Err(_) => {
+                    // Persistent errors (e.g. out of descriptors) must not spin.
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                }
             },
         };
         let gate = gate.clone();
@@ -247,7 +252,11 @@ impl Gate {
 
     async fn handle(&self, mut req: Request<Incoming>) -> HttpResponse {
         let started = Instant::now();
-        match self.authorize(&req) {
+        let authorized = match self.authorize(&req) {
+            Ok((agent_id, token_hash)) => self.confirm(agent_id, token_hash).await,
+            Err(denied) => Err(denied),
+        };
+        match authorized {
             Ok(agent_id) => {
                 if req.uri().path() != "/mcp" {
                     return text(StatusCode::NOT_FOUND, "未找到。");
@@ -283,17 +292,48 @@ impl Gate {
         }
     }
 
-    /// Host → Origin → Bearer → agent status.
-    fn authorize(&self, req: &Request<Incoming>) -> Result<String, Denied> {
+    /// Re-checks an index hit against the database row: another instance
+    /// (or a failed reload) may have disabled the agent or replaced its
+    /// token. On a mismatch the index is reloaded and the request denied.
+    async fn confirm(&self, agent_id: String, token_hash: String) -> Result<String, Denied> {
+        let dir = self.dir.clone();
+        let index = self.index.clone();
+        tokio::task::spawn_blocking(move || {
+            let conn = store::open(&dir).map_err(|_| unavailable())?;
+            let row = store::agent_auth(&conn, &agent_id).map_err(|_| unavailable())?;
+            let verdict = match row {
+                Some((status, hash))
+                    if bool::from(hash.as_bytes().ct_eq(token_hash.as_bytes())) =>
+                {
+                    match status {
+                        AgentStatus::Active => return Ok(agent_id),
+                        AgentStatus::Disabled => {
+                            denied(StatusCode::FORBIDDEN, "Agent 已停用", Some(agent_id))
+                        }
+                    }
+                }
+                _ => denied(StatusCode::UNAUTHORIZED, "令牌无效", None),
+            };
+            let _ = index.reload(&conn);
+            Err(verdict)
+        })
+        .await
+        .unwrap_or_else(|_| Err(unavailable()))
+    }
+
+    /// Host → Origin → Bearer → agent status in the index. Returns the
+    /// agent id and the presented token's hash.
+    fn authorize(&self, req: &Request<Incoming>) -> Result<(String, String), Denied> {
         let local = [
             format!("127.0.0.1:{}", self.port),
             format!("localhost:{}", self.port),
         ];
-        let host = req
-            .headers()
-            .get(header::HOST)
-            .and_then(|v| v.to_str().ok())
-            .or_else(|| req.uri().authority().map(|a| a.as_str()));
+        // A Host header, when present, is the only source: an unparsable
+        // one is denied rather than replaced by the URI authority.
+        let host = match req.headers().get(header::HOST) {
+            Some(v) => v.to_str().ok(),
+            None => req.uri().authority().map(|a| a.as_str()),
+        };
         let origin_ok = match req.headers().get(header::ORIGIN) {
             None => true,
             Some(v) => v
@@ -310,7 +350,7 @@ impl Gate {
             .and_then(bearer)
             .ok_or_else(|| denied(StatusCode::UNAUTHORIZED, "缺少令牌", None))?;
         match self.index.identify(token) {
-            TokenMatch::Active(id) => Ok(id),
+            TokenMatch::Active(id) => Ok((id, hash_token(token))),
             TokenMatch::Disabled(id) => {
                 Err(denied(StatusCode::FORBIDDEN, "Agent 已停用", Some(id)))
             }
@@ -327,6 +367,10 @@ fn denied(status: StatusCode, reason: &'static str, agent_id: Option<String>) ->
     }
 }
 
+fn unavailable() -> Denied {
+    denied(StatusCode::SERVICE_UNAVAILABLE, "无法核对 Agent 状态", None)
+}
+
 fn bearer(value: &str) -> Option<&str> {
     let (scheme, token) = value.split_once(' ')?;
     let token = token.trim();
@@ -338,6 +382,7 @@ fn denied_text(reason: &str) -> &'static str {
         "缺少令牌" => "未授权：缺少令牌。",
         "令牌无效" => "未授权：令牌无效。",
         "Agent 已停用" => "禁止访问：Agent 已停用。",
+        "无法核对 Agent 状态" => "服务暂不可用：无法核对 Agent 状态，请稍后重试。",
         _ => "禁止访问：来源不允许。",
     }
 }

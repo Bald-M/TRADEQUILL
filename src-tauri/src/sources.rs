@@ -101,7 +101,8 @@ fn http_client() -> Result<reqwest::Client, String> {
 }
 
 async fn list_tools(endpoint: &str, key: &str) -> Result<Vec<String>, String> {
-    let value = HeaderValue::from_str(key).map_err(|_| FAILED.to_string())?;
+    let mut value = HeaderValue::from_str(key).map_err(|_| FAILED.to_string())?;
+    value.set_sensitive(true);
     let headers = HashMap::from([(HeaderName::from_static(HEADER), value)]);
     let config = StreamableHttpClientTransportConfig::with_uri(endpoint).custom_headers(headers);
     let transport = StreamableHttpClientTransport::with_client(http_client()?, config);
@@ -123,7 +124,11 @@ async fn classify(endpoint: &str, key: &str) -> String {
     let Ok(client) = http_client() else {
         return FAILED.into();
     };
-    match client.get(endpoint).header(HEADER, key).send().await {
+    let Ok(mut value) = HeaderValue::from_str(key) else {
+        return FAILED.into();
+    };
+    value.set_sensitive(true);
+    match client.get(endpoint).header(HEADER, value).send().await {
         Ok(resp) => match resp.status().as_u16() {
             401 | 403 => "卖家精灵授权无效或已过期，请更新授权。",
             429 => "卖家精灵额度已用完或请求过于频繁，请稍后重试。",

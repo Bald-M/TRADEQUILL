@@ -265,7 +265,51 @@ fn reset_keeps_old_token_when_keychain_fails() {
     let index = TokenIndex::default();
     let created = registry::create(&conn, &keys, &index, input("a", Client::Dsh)).unwrap();
     registry::reset_token(&conn, &FailingStore, &index, &created.agent.id).unwrap_err();
-    assert_eq!(index.lookup(&created.token), Some(created.agent.id));
+    assert_eq!(index.lookup(&created.token), Some(created.agent.id.clone()));
+    let (_, hash) = store::agent_auth(&conn, &created.agent.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(hash, sha256_hex(&created.token));
+}
+
+#[test]
+fn failed_reload_revokes_changed_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = store::open(dir.path()).unwrap();
+    let keys = MemoryStore::default();
+    let index = TokenIndex::default();
+    let a = registry::create(&conn, &keys, &index, input("a", Client::Dsh)).unwrap();
+    let b = registry::create(&conn, &keys, &index, input("b", Client::Codex)).unwrap();
+    // A connection without the schema makes every reload fail.
+    let broken = Connection::open_in_memory().unwrap();
+    index
+        .reload_after_change(&broken, &a.agent.id, registry::Revoke::Disable)
+        .unwrap_err();
+    assert_eq!(
+        index.identify(&a.token),
+        registry::TokenMatch::Disabled(a.agent.id.clone())
+    );
+    index
+        .reload_after_change(&broken, &b.agent.id, registry::Revoke::Forget)
+        .unwrap_err();
+    assert_eq!(index.identify(&b.token), registry::TokenMatch::Unknown);
+}
+
+#[test]
+fn created_agent_debug_hides_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = store::open(dir.path()).unwrap();
+    let index = TokenIndex::default();
+    let created = registry::create(
+        &conn,
+        &MemoryStore::default(),
+        &index,
+        input("a", Client::Dsh),
+    )
+    .unwrap();
+    let debug = format!("{created:?}");
+    assert!(!debug.contains(&created.token));
+    assert!(debug.contains("[已隐藏]"));
 }
 
 #[test]
@@ -503,6 +547,58 @@ async fn disabled_agent_rejected_on_existing_session() {
     runtime.stop().await;
 }
 
+async fn tools_list_status(port: u16, token: &str) -> u16 {
+    Rpc::new(port, Some(token))
+        .request(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+#[tokio::test]
+async fn disable_from_other_instance_rejects_old_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, port) = running(dir.path()).await;
+    let created = register(dir.path(), &runtime, "a", Client::Dsh);
+    let mut rpc = Rpc::new(port, Some(&created.token));
+    rpc.initialize().await;
+    // Another instance: its own connection, not wired to this runtime's index.
+    let other = store::open(dir.path()).unwrap();
+    store::set_status(&other, &created.agent.id, AgentStatus::Disabled).unwrap();
+    let (status, _) = rpc.whoami().await;
+    assert_eq!(status, 403);
+    let audit = latest_audit(dir.path(), 1);
+    assert_eq!(audit[0].result, AuditResult::Denied);
+    assert_eq!(audit[0].reason.as_deref(), Some("Agent 已停用"));
+    // The mismatch triggered a reload: the index now knows it is disabled.
+    assert_eq!(
+        runtime.index().identify(&created.token),
+        registry::TokenMatch::Disabled(created.agent.id.clone())
+    );
+    assert_eq!(tools_list_status(port, &created.token).await, 403);
+    runtime.stop().await;
+}
+
+#[tokio::test]
+async fn token_change_from_other_instance_rejects_old_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, port) = running(dir.path()).await;
+    let created = register(dir.path(), &runtime, "a", Client::Dsh);
+    let other = store::open(dir.path()).unwrap();
+    store::set_token_hash(&other, &created.agent.id, &sha256_hex("tq_new")).unwrap();
+    assert_eq!(tools_list_status(port, &created.token).await, 401);
+    let audit = latest_audit(dir.path(), 1);
+    assert_eq!(audit[0].result, AuditResult::Denied);
+    assert_eq!(audit[0].reason.as_deref(), Some("令牌无效"));
+    assert_eq!(
+        runtime.index().identify(&created.token),
+        registry::TokenMatch::Unknown
+    );
+    runtime.stop().await;
+}
+
 #[tokio::test]
 async fn rejects_foreign_origin_and_host() {
     let dir = tempfile::tempdir().unwrap();
@@ -524,7 +620,14 @@ async fn rejects_foreign_origin_and_host() {
         .await
         .unwrap();
     assert_eq!(resp.status().as_u16(), 403);
-    let audit = latest_audit(dir.path(), 2);
+    let resp = rpc
+        .request(&body)
+        .header("Origin", "null")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+    let audit = latest_audit(dir.path(), 3);
     assert!(audit
         .iter()
         .all(|a| a.result == AuditResult::Denied && a.reason.as_deref() == Some("来源不允许")));
