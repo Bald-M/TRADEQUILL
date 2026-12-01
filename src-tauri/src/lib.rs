@@ -836,6 +836,156 @@ async fn convert_lead(
     .await
 }
 
+fn agent_keys() -> ai::NamedKeyring {
+    ai::NamedKeyring {
+        service: agents::registry::TOKEN_SERVICE,
+    }
+}
+
+fn source_keys() -> ai::NamedKeyring {
+    ai::NamedKeyring {
+        service: sources::SERVICE,
+    }
+}
+
+#[tauri::command]
+async fn agent_overview(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, agents::server::AgentRuntime>,
+) -> Result<agents::AgentOverview, String> {
+    let service = runtime.state();
+    settings_blocking(&app, move |dir| {
+        let port = agents::server::load_settings(&dir)
+            .map(|s| s.port)
+            .unwrap_or(agents::server::DEFAULT_PORT);
+        let conn = agents::store::open(&dir)?;
+        Ok(agents::AgentOverview {
+            service,
+            port,
+            platform: agents::Platform::current(),
+            agents: agents::store::list_agents(&conn)?,
+            audit: agents::store::recent_audit(&conn, 20)?,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn start_agent_service(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, agents::server::AgentRuntime>,
+) -> Result<agents::server::ServiceState, String> {
+    Ok(runtime.start(app_data_dir(&app)?).await)
+}
+
+#[tauri::command]
+async fn stop_agent_service(
+    runtime: tauri::State<'_, agents::server::AgentRuntime>,
+) -> Result<agents::server::ServiceState, String> {
+    Ok(runtime.stop().await)
+}
+
+#[tauri::command]
+async fn set_agent_port(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, agents::server::AgentRuntime>,
+    port: u16,
+) -> Result<agents::server::ServiceState, String> {
+    let dir = app_data_dir(&app)?;
+    let save_dir = dir.clone();
+    settings_blocking(&app, move |_| {
+        agents::server::save_settings(&save_dir, agents::server::AgentSettings { port })
+    })
+    .await?;
+    if matches!(
+        runtime.state(),
+        agents::server::ServiceState::Running { .. }
+    ) {
+        return Ok(runtime.start(dir).await);
+    }
+    Ok(runtime.state())
+}
+
+#[tauri::command]
+async fn create_agent(
+    app: tauri::AppHandle,
+    input: agents::registry::NewAgentInput,
+) -> Result<agents::registry::CreatedAgent, String> {
+    let handle = app.clone();
+    settings_blocking(&app, move |dir| {
+        let conn = agents::store::open(&dir)?;
+        let runtime = handle.state::<agents::server::AgentRuntime>();
+        agents::registry::create(&conn, &agent_keys(), runtime.index(), input)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_agent_status(
+    app: tauri::AppHandle,
+    id: String,
+    status: agents::AgentStatus,
+) -> Result<agents::AgentRecord, String> {
+    let handle = app.clone();
+    settings_blocking(&app, move |dir| {
+        let conn = agents::store::open(&dir)?;
+        let runtime = handle.state::<agents::server::AgentRuntime>();
+        agents::registry::set_status(&conn, runtime.index(), &id, status)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn reset_agent_token(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<agents::registry::CreatedAgent, String> {
+    let handle = app.clone();
+    settings_blocking(&app, move |dir| {
+        let conn = agents::store::open(&dir)?;
+        let runtime = handle.state::<agents::server::AgentRuntime>();
+        agents::registry::reset_token(&conn, &agent_keys(), runtime.index(), &id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn test_agent_connection(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, agents::server::AgentRuntime>,
+    id: String,
+) -> Result<agents::probe::ProbeReport, String> {
+    let agents::server::ServiceState::Running { port } = runtime.state() else {
+        return Err("MCP 服务未启动。".into());
+    };
+    let token = settings_blocking(&app, move |_| {
+        agents::registry::get_token(&agent_keys(), &id)
+    })
+    .await?
+    .ok_or("未找到该 Agent 的令牌，请重置令牌后重试。")?;
+    agents::probe::run(port, token).await
+}
+
+#[tauri::command]
+async fn source_status(app: tauri::AppHandle) -> Result<sources::SourceStatus, String> {
+    settings_blocking(&app, |_| Ok(sources::status(&source_keys()))).await
+}
+
+#[tauri::command]
+async fn set_source_credential(app: tauri::AppHandle, key: String) -> Result<(), String> {
+    settings_blocking(&app, move |_| sources::set_credential(&source_keys(), &key)).await
+}
+
+#[tauri::command]
+async fn clear_source_credential(app: tauri::AppHandle) -> Result<(), String> {
+    settings_blocking(&app, |_| sources::clear_credential(&source_keys())).await
+}
+
+#[tauri::command]
+async fn test_source_connection() -> Result<sources::ToolsReport, String> {
+    sources::test(&source_keys(), sources::ENDPOINT).await
+}
+
 pub fn run() {
     if catalog::maybe_run_pdf_worker() {
         return;
@@ -847,6 +997,17 @@ pub fn run() {
         .manage(ai::AiRuntime::default())
         .manage(storage::restore::RestoreRuntime::default())
         .manage(search::SearchRuntime::default())
+        .manage(agents::server::AgentRuntime::default())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                if let Ok(dir) = app_data_dir(&handle) {
+                    let runtime = handle.state::<agents::server::AgentRuntime>();
+                    runtime.start(dir).await;
+                }
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             workspace_status,
             backup_commands::create_backup,
@@ -929,6 +1090,18 @@ pub fn run() {
             save_lead_review,
             preview_lead_conversion,
             convert_lead,
+            agent_overview,
+            start_agent_service,
+            stop_agent_service,
+            set_agent_port,
+            create_agent,
+            set_agent_status,
+            reset_agent_token,
+            test_agent_connection,
+            source_status,
+            set_source_credential,
+            clear_source_credential,
+            test_source_connection,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TradeQuill");

@@ -1,7 +1,5 @@
 //! Local agent access: records of external agents and their append-only
 //! audit trail, kept in a separate SQLite file (`agent-access.sqlite3`).
-// Items here are consumed by later agent-access tasks.
-#![allow(dead_code)]
 
 use serde::{Deserialize, Serialize};
 
@@ -134,6 +132,17 @@ pub struct AuditRecord {
     pub result: AuditResult,
     pub reason: Option<String>,
     pub duration_ms: u64,
+}
+
+/// Everything the settings page needs in one call.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentOverview {
+    pub service: server::ServiceState,
+    pub port: u16,
+    pub platform: Platform,
+    pub agents: Vec<AgentRecord>,
+    pub audit: Vec<AuditRecord>,
 }
 
 #[cfg(test)]

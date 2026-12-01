@@ -1,9 +1,6 @@
 //! SellerSprite data source: credential in the OS keychain, connection test
 //! that only lists tools (never calls one).
 
-// Not wired to IPC yet; remove once the commands use it.
-#![allow(dead_code)]
-
 use std::{
     collections::HashMap,
     time::{Duration, Instant},

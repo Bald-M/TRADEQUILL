@@ -55,6 +55,7 @@ impl TokenIndex {
     }
 
     /// Agent id for a token of an active agent.
+    #[cfg(test)]
     pub fn lookup(&self, token: &str) -> Option<String> {
         match self.identify(token) {
             TokenMatch::Active(id) => Some(id),

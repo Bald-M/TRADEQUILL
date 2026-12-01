@@ -128,7 +128,7 @@ impl AgentRuntime {
     }
 
     /// (Re)starts on `port`; `0` lets the OS pick one (tests).
-    pub async fn start_on(&self, dir: PathBuf, port: u16) -> ServiceState {
+    pub(super) async fn start_on(&self, dir: PathBuf, port: u16) -> ServiceState {
         let mut running = self.running.lock().await;
         shutdown(running.take()).await;
         let index = self.index.clone();
