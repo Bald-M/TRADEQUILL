@@ -22,6 +22,8 @@ export type UnsavedForm = {
   save: () => Promise<boolean>;
   /** Clears a draft when navigation keeps its form mounted. */
   discard?: () => void;
+  /** Saved before other drafts, for edits a later stage change would reject. */
+  saveFirst?: boolean;
 };
 
 type Registry = {
@@ -147,7 +149,11 @@ export function UnsavedChangesProvider({ children }: { children: ReactNode }) {
     try {
       // Let the dialog release focus first, so forms can show and focus their errors.
       await new Promise((resolve) => requestAnimationFrame(resolve));
-      for (const [id, ref] of [...forms.current]) {
+      const ordered = [...forms.current].sort(
+        ([, a], [, b]) =>
+          Number(!!b.current.saveFirst) - Number(!!a.current.saveFirst),
+      );
+      for (const [id, ref] of ordered) {
         // A form unmounted by an earlier save has nothing left to save.
         if (!forms.current.has(id)) continue;
         const form = ref.current;

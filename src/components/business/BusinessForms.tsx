@@ -1088,13 +1088,20 @@ export function ShipmentForm({
   useEffect(() => {
     if (savedMessage) savedRef.current?.focus();
   }, [savedMessage]);
+  const shipping = ["sent", "received", "completed"].includes(
+    sample.currentStage,
+  );
   // Unsaved means different from the stored record, so later corrections count too.
+  // A hidden form (e.g. after cancellation) has nothing the user can still save.
   useUnsavedChanges({
     dirty:
+      shipping &&
       !refreshPending &&
       (carrier !== sample.carrier || trackingNumber !== sample.trackingNumber),
     busy: saving,
     save,
+    // Shipment edits must land before a pending cancellation hides this form.
+    saveFirst: true,
     discard: () => {
       setCarrier(sample.carrier);
       setTrackingNumber(sample.trackingNumber);
@@ -1102,8 +1109,7 @@ export function ShipmentForm({
       setServerError("");
     },
   });
-  if (!["sent", "received", "completed"].includes(sample.currentStage))
-    return null;
+  if (!shipping) return null;
 
   async function refreshAfterWrite() {
     try {
