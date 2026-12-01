@@ -319,4 +319,52 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
       screen.getAllByRole("button", { name: /保存到线索池/ }),
     ).toHaveLength(1);
   });
+  it("filters by pending verification and closes the panel when a lead is ignored", async () => {
+    vi.mocked(leads.listLeadCandidates).mockResolvedValue([candidate]);
+    vi.mocked(leads.listLeadReviews).mockResolvedValue([
+      {
+        candidateId: 9,
+        review: null,
+        link: null,
+        evaluation: {
+          profile: result.criteria,
+          evaluatedAt: "2026-11-30T04:00:00Z",
+          stale: false,
+          assessment: {
+            ruleVersion: "lead-rules-v1",
+            matchScore: 50,
+            evidenceScore: 50,
+            grade: "b",
+            conflicts: [],
+            nextSteps: [],
+            findings: [
+              {
+                dimension: "market",
+                label: "目标市场",
+                weight: 25,
+                status: "unknown",
+                explanation: "",
+                citations: [],
+              },
+            ],
+          },
+        },
+      },
+    ]);
+    render(<LeadWorkspace />);
+    expect(await screen.findByText(/规则：B 级/)).toBeVisible();
+    await chooseSelectOption("评估分级", "有待核实项");
+    expect(screen.getByText(/alpha-trading\.de · 1 条来源/)).toBeVisible();
+    await chooseSelectOption("评估分级", "A 级");
+    expect(screen.queryByText(/alpha-trading\.de · 1 条来源/)).toBeNull();
+    await chooseSelectOption("评估分级", "全部");
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "评估与转为客户" }),
+    );
+    expect(await screen.findByLabelText("调整理由")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "忽略" }));
+    await userEvent.click(screen.getByRole("button", { name: /已忽略/ }));
+    expect(screen.queryByLabelText("调整理由")).toBeNull();
+  });
 });

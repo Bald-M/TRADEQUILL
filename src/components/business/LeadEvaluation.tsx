@@ -99,15 +99,27 @@ export function LeadEvaluation({
   };
 
   const openPreview = async () => {
+    const current = ++request.current;
+    setBusy(true);
     setError("");
     try {
       const next = await previewLeadConversion(candidate.id);
+      if (current !== request.current) return;
       setPreview(next);
       setDraft(next.draft);
     } catch (failure) {
-      setError(catalogError(failure));
+      if (current === request.current) setError(catalogError(failure));
+    } finally {
+      if (current === request.current) setBusy(false);
     }
   };
+
+  const profileChanged =
+    profile !== null &&
+    evaluation !== null &&
+    (profile.product.trim() !== evaluation.profile.product ||
+      profile.country !== evaluation.profile.country ||
+      profile.buyerType !== evaluation.profile.buyerType);
 
   return (
     <div className="space-y-4 rounded-md border bg-muted/30 p-3 text-sm">
@@ -225,7 +237,12 @@ export function LeadEvaluation({
         <section aria-label="评估结果" className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <Badge>{gradeLabels[assessment.grade]}</Badge>
-            <span>商业匹配度 {assessment.matchScore}/100</span>
+            <span>
+              商业匹配度{" "}
+              {assessment.grade === "needs-verification"
+                ? "—（证据不足，无法判断）"
+                : `${assessment.matchScore}/100`}
+            </span>
             <span>证据充分度 {assessment.evidenceScore}/100</span>
             <span className="text-xs text-muted-foreground">
               {assessment.ruleVersion} · 评估于{" "}
@@ -235,6 +252,11 @@ export function LeadEvaluation({
           {evaluation.stale && (
             <p role="status" className="text-xs">
               评估已过期：证据或规则在评估后有变化，请重新评估。
+            </p>
+          )}
+          {profileChanged && (
+            <p role="status" className="text-xs">
+              画像已修改，下面仍是按原画像得出的结果，请重新评估。
             </p>
           )}
           <ul className="space-y-2">
@@ -348,6 +370,7 @@ export function LeadEvaluation({
           <Button
             size="sm"
             variant="outline"
+            disabled={busy}
             onClick={() => void openPreview()}
           >
             预览转为客户
@@ -397,6 +420,8 @@ export function LeadEvaluation({
                   ["company", "公司名称"],
                   ["country", "国家或地区"],
                   ["email", "电子邮箱"],
+                  ["phone", "联系电话"],
+                  ["source", "客户来源"],
                 ] as const
               ).map(([key, label]) => (
                 <Field

@@ -224,4 +224,36 @@ describe("LeadEvaluation", { timeout: 15_000 }, () => {
     );
     expect(screen.getByLabelText("公司名称")).toHaveValue("Alpha GmbH");
   });
+  it("flags an edited profile and shows no match score without evidence", async () => {
+    vi.mocked(leads.evaluateLead).mockResolvedValue({
+      ...evaluated,
+      evaluation: {
+        ...evaluated.evaluation!,
+        assessment: {
+          ...evaluated.evaluation!.assessment,
+          grade: "needs-verification",
+          matchScore: 0,
+          evidenceScore: 0,
+        },
+      },
+    });
+    render(<Harness />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "按规则评估" }),
+    );
+    expect(
+      await screen.findByText(/商业匹配度 —（证据不足，无法判断）/),
+    ).toBeVisible();
+    await userEvent.type(screen.getByLabelText("产品或服务"), " lids");
+    expect(screen.getByText(/画像已修改/)).toBeVisible();
+  });
+
+  it("shows every field that will be written, including source and phone", async () => {
+    render(<Harness />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "预览转为客户" }),
+    );
+    expect(await screen.findByLabelText("客户来源")).toHaveValue("线索智搜");
+    expect(screen.getByLabelText("联系电话")).toHaveValue("");
+  });
 });

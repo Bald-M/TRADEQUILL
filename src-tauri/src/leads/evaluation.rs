@@ -249,12 +249,12 @@ pub fn rules() -> RuleSet {
         .collect(),
         thresholds: vec![
             "证据充分度 < 50：待核实（不评级）",
-            "存在矛盾：最高 C",
+            "矛盾不计入匹配度，单独列出待核实",
             "匹配度 ≥ 75：A",
             "匹配度 ≥ 50：B",
             "其余：C",
         ],
-        missing: "画像未设定的维度不计入；查不到证据记为未知，不扣分，只降低证据充分度。",
+        missing: "画像未设定的维度不计入；查不到证据记为未知，不扣分，只降低证据充分度。分数按权重比例四舍五入到整数。",
     }
 }
 
@@ -273,7 +273,8 @@ const BUYER_WORDS: [(BuyerType, &[&str]); 5] = [
     ),
     (
         BuyerType::Retailer,
-        &["retailer", "retail", "shop", "store"],
+        // "shop"/"store" appear on most brand pages ("shop now"), so they are not used.
+        &["retailer", "retail", "retailers"],
     ),
     (
         BuyerType::Manufacturer,
@@ -287,23 +288,48 @@ fn text_of(evidence: &Evidence) -> String {
     format!(" {} {} ", evidence.title, evidence.description).to_lowercase()
 }
 
+/// Singular form for matching: "bottles" and "bottle" compare equal.
+fn stem(word: &str) -> &str {
+    if word.chars().count() > 3 {
+        word.strip_suffix('s').unwrap_or(word)
+    } else {
+        word
+    }
+}
+
 fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.chars().count() >= 3 && !STOP_WORDS.contains(w))
-        .map(str::to_string)
+        .filter(|w| w.chars().count() >= 2 && !STOP_WORDS.contains(w))
+        .map(|w| stem(w).to_string())
         .collect()
 }
 
 fn contains_word(text: &str, word: &str) -> bool {
     text.split(|c: char| !c.is_alphanumeric())
-        .any(|w| w == word || w.strip_suffix('s') == Some(word))
+        .any(|w| stem(w) == stem(word))
+}
+
+/// Whole-word phrase match: "india" does not match "indiana".
+fn contains_phrase(text: &str, phrase: &str) -> bool {
+    let tokens = |t: &str| -> Vec<String> {
+        t.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let (text, phrase) = (tokens(text), tokens(phrase));
+    !phrase.is_empty() && text.windows(phrase.len()).any(|w| w == phrase.as_slice())
 }
 
 fn cite(index: usize, evidence: &Evidence, needle: &str) -> Citation {
     let haystack = format!("{} {}", evidence.title, evidence.description);
     let lower = haystack.to_lowercase();
-    let excerpt = match lower.find(needle) {
+    // Byte offsets only line up when lowercasing kept every character's length.
+    let found = (lower.len() == haystack.len())
+        .then(|| lower.find(needle))
+        .flatten();
+    let excerpt = match found {
         Some(at) => {
             let start = lower[..at]
                 .char_indices()
@@ -404,15 +430,26 @@ pub fn assess(profile: &Criteria, domain: &str, evidence: &[Evidence]) -> Assess
             .iter()
             .find(|(c, _)| *c != profile.country && country_tld(c) == tld)
             .map(|(_, n)| *n);
-        let mention = texts.iter().position(|t| {
-            t.contains(&format!(" {} ", name.to_lowercase())) || t.contains(&name.to_lowercase())
-        });
+        let mention = texts.iter().position(|t| contains_phrase(t, name));
+        // The domain itself is the evidence for domain-based conclusions.
+        let site = |explanation: String, status| {
+            let citations = evidence
+                .first()
+                .map(|e| Citation {
+                    evidence_index: 0,
+                    title: e.title.clone(),
+                    url: e.url.clone(),
+                    retrieved_at: e.retrieved_at.clone(),
+                    excerpt: format!("网站域名：{domain}"),
+                })
+                .into_iter()
+                .collect();
+            finding(Dimension::Market, status, explanation, citations)
+        };
         match (tld == country_tld(&profile.country), mention, other_country) {
-            (true, _, _) => finding(
-                Dimension::Market,
-                FindingStatus::Matched,
+            (true, _, _) => site(
                 format!("网站使用 .{tld} 国家域名。"),
-                vec![],
+                FindingStatus::Matched,
             ),
             (false, Some(i), _) => finding(
                 Dimension::Market,
@@ -420,11 +457,11 @@ pub fn assess(profile: &Criteria, domain: &str, evidence: &[Evidence]) -> Assess
                 format!("搜索摘要提到 {name}。"),
                 vec![cite(i, &evidence[i], &name.to_lowercase())],
             ),
-            (false, None, Some(other)) => finding(
-                Dimension::Market,
+            (false, None, Some(other)) => site(
+                format!(
+                    "网站使用 .{tld}（{other}）域名，摘要未提到目标国家 {name}；可能只是所在国不同，请核实是否经营 {name} 市场。"
+                ),
                 FindingStatus::Conflict,
-                format!("网站使用 .{tld}（{other}）域名，摘要未提到目标国家 {name}。"),
-                vec![],
             ),
             (false, None, None) => finding(
                 Dimension::Market,
@@ -516,8 +553,6 @@ pub fn assess(profile: &Criteria, domain: &str, evidence: &[Evidence]) -> Assess
         .collect();
     let grade = if evidence_score < 50 {
         Grade::NeedsVerification
-    } else if !conflicts.is_empty() {
-        Grade::C
     } else if match_score >= 75 {
         Grade::A
     } else if match_score >= 50 {
@@ -558,6 +593,23 @@ fn all_evidence(conn: &Connection, candidate_id: i64) -> Result<(String, Vec<Evi
         .ok_or("线索不存在，请刷新。")?;
     let evidence = serde_json::from_str(&raw).map_err(|_| "线索的来源记录已损坏。".to_string())?;
     Ok((domain, evidence))
+}
+
+/// Evaluation and conversion apply to saved leads; ignored ones must be restored first.
+fn require_saved(conn: &Connection, candidate_id: i64) -> Result<(), String> {
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM lead_candidates WHERE id=?1",
+            [candidate_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db_error)?
+        .ok_or("线索不存在，请刷新。")?;
+    if status != "saved" {
+        return Err("这条线索已忽略，请先恢复到已保存。".into());
+    }
+    Ok(())
 }
 
 fn evidence_hash(evidence: &[Evidence]) -> String {
@@ -604,6 +656,7 @@ pub fn evaluate(dir: PathBuf, candidate_id: i64, profile: Criteria) -> Result<Le
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error)?;
+    require_saved(&tx, candidate_id)?;
     let (domain, evidence) = all_evidence(&tx, candidate_id)?;
     let assessment = assess(&profile, &domain, &evidence);
     tx.execute(
@@ -645,15 +698,16 @@ fn review_view(conn: &Connection, candidate_id: i64) -> Result<LeadReview, Strin
         )
         .optional()
         .map_err(db_error)?
-        .map(|(profile, hash, version, result, evaluated_at)| {
-            Ok::<_, String>(StoredEvaluation {
-                profile: serde_json::from_str(&profile).map_err(|_| "评估记录已损坏。")?,
-                assessment: serde_json::from_str(&result).map_err(|_| "评估记录已损坏。")?,
+        // An unreadable record (e.g. an older rule format) never blocks the lead pool;
+        // it simply shows as not evaluated and can be evaluated again.
+        .and_then(|(profile, hash, version, result, evaluated_at)| {
+            Some(StoredEvaluation {
+                profile: serde_json::from_str(&profile).ok()?,
+                assessment: serde_json::from_str(&result).ok()?,
                 stale: hash != evidence_hash(&evidence) || version != RULE_VERSION,
                 evaluated_at,
             })
-        })
-        .transpose()?;
+        });
     let review = conn
         .query_row(
             "SELECT priority,reason,note,updated_at FROM lead_reviews WHERE candidate_id=?1",
@@ -804,8 +858,19 @@ pub fn convert(dir: PathBuf, candidate_id: i64, input: ConvertInput) -> Result<L
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error)?;
-    all_evidence(&tx, candidate_id)?;
-    if link_of(&tx, candidate_id)?.is_some() {
+    require_saved(&tx, candidate_id)?;
+    if let Some(existing) = link_of(&tx, candidate_id)? {
+        // A repeated click is fine; a request for a different customer is not silently ignored.
+        let same = match &input {
+            ConvertInput::Create { .. } => existing.mode == LinkMode::Created,
+            ConvertInput::Link { customer_id } => *customer_id == existing.customer_id,
+        };
+        if !same {
+            return Err(format!(
+                "该线索已关联客户「{}」，未做任何修改。",
+                existing.customer_name
+            ));
+        }
         return review_view(&tx, candidate_id);
     }
     let (customer_id, mode) = match input {

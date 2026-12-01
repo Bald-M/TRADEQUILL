@@ -140,7 +140,10 @@ fn partial_evidence_scores_by_weight_and_conflicts_are_listed() {
     assert_eq!(status_of(&a, Dimension::Market), FindingStatus::Conflict);
     assert_eq!(a.conflicts.len(), 1);
     assert!(a.conflicts[0].contains("France"));
-    assert_eq!(a.grade, Grade::C, "a conflict caps the grade");
+    // The domain itself is cited; the conflict earns no match weight but is not a verdict.
+    let market = &a.findings[1];
+    assert_eq!(market.citations[0].excerpt, "网站域名：alpha.fr");
+    assert_eq!((a.match_score, a.evidence_score), (75, 100));
 }
 
 #[test]
@@ -387,4 +390,207 @@ fn schema_eight_upgrades_to_nine_and_keeps_leads() {
     assert_eq!(version, 9);
     assert_eq!(count(dir.path(), "lead_candidates"), 1);
     assert_eq!(count(dir.path(), "lead_evaluations"), 0);
+}
+
+#[test]
+fn matching_uses_whole_words_plurals_and_uk_domains() {
+    let gb = assess(
+        &Criteria {
+            product: "water bottles".into(),
+            country: "GB".into(),
+            buyer_type: BuyerType::Retailer,
+            exclusions: vec![],
+        },
+        "brit-supplies.co.uk",
+        &[evidence(
+            "Brit Supplies",
+            "Water bottle range. Shop now online store",
+        )],
+    );
+    assert_eq!(status_of(&gb, Dimension::Product), FindingStatus::Matched);
+    assert_eq!(status_of(&gb, Dimension::Market), FindingStatus::Matched);
+    // "shop"/"store" alone do not make a site a retailer.
+    assert_eq!(status_of(&gb, Dimension::BuyerType), FindingStatus::Unknown);
+
+    let indiana = assess(
+        &profile("IN", BuyerType::Any),
+        "example.com",
+        &[evidence("Flask Co", "Vacuum flask supplier in Indiana")],
+    );
+    assert_eq!(
+        status_of(&indiana, Dimension::Market),
+        FindingStatus::Unknown
+    );
+
+    // Excerpts stay correct even when lowercasing changes byte lengths.
+    let tricky = assess(
+        &profile("", BuyerType::Any),
+        "example.com",
+        &[evidence("İstanbul ẞtore", "Vacuum flask supplier")],
+    );
+    assert!(tricky.findings[0].citations[0].excerpt.contains("Vacuum"));
+}
+
+#[test]
+fn stale_rule_versions_and_unreadable_records_do_not_break_the_pool() {
+    let dir = setup();
+    let id = saved_lead(
+        dir.path(),
+        vec![(
+            "Alpha",
+            "https://alpha-trading.de/",
+            "Vacuum flask importer",
+        )],
+    );
+    evaluate(
+        dir.path().to_path_buf(),
+        id,
+        profile("DE", BuyerType::Importer),
+    )
+    .unwrap();
+    let conn = storage::open(dir.path().to_path_buf()).unwrap();
+    conn.execute(
+        "UPDATE lead_evaluations SET rule_version='lead-rules-v0'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        list_reviews(dir.path().to_path_buf()).unwrap()[0]
+            .evaluation
+            .as_ref()
+            .unwrap()
+            .stale
+    );
+    conn.execute("UPDATE lead_evaluations SET result='{\"old\":true}'", [])
+        .unwrap();
+    let listed = list_reviews(dir.path().to_path_buf()).unwrap();
+    assert!(
+        listed[0].evaluation.is_none(),
+        "shown as not evaluated, not an error"
+    );
+}
+
+#[test]
+fn ignored_leads_and_conflicting_conversions_are_refused() {
+    let dir = setup();
+    let id = saved_lead(dir.path(), vec![("Alpha", "https://alpha.de/", "Importer")]);
+    let draft = preview_conversion(dir.path().to_path_buf(), id)
+        .unwrap()
+        .draft;
+    let created = convert(
+        dir.path().to_path_buf(),
+        id,
+        ConvertInput::Create { customer: draft },
+    )
+    .unwrap();
+    let customer = created.link.unwrap().customer_id;
+    let other_customer = {
+        let conn = storage::open(dir.path().to_path_buf()).unwrap();
+        conn.execute("INSERT INTO customers(name) VALUES('Other')", [])
+            .unwrap();
+        conn.last_insert_rowid()
+    };
+    let error = convert(
+        dir.path().to_path_buf(),
+        id,
+        ConvertInput::Link {
+            customer_id: other_customer,
+        },
+    )
+    .unwrap_err();
+    assert!(error.contains("已关联客户"), "{error}");
+    assert_eq!(
+        convert(
+            dir.path().to_path_buf(),
+            id,
+            ConvertInput::Link {
+                customer_id: customer
+            }
+        )
+        .unwrap()
+        .link
+        .unwrap()
+        .customer_id,
+        customer
+    );
+
+    let ignored = saved_lead(dir.path(), vec![("Beta", "https://beta.de/", "Importer")]);
+    crate::leads::set_candidate_status(dir.path().to_path_buf(), ignored, CandidateStatus::Ignored)
+        .unwrap();
+    assert!(evaluate(
+        dir.path().to_path_buf(),
+        ignored,
+        profile("DE", BuyerType::Any)
+    )
+    .unwrap_err()
+    .contains("已忽略"));
+    assert!(convert(
+        dir.path().to_path_buf(),
+        ignored,
+        ConvertInput::Link {
+            customer_id: customer
+        }
+    )
+    .unwrap_err()
+    .contains("已忽略"));
+}
+
+#[test]
+fn a_failure_after_creating_the_customer_rolls_everything_back() {
+    let dir = setup();
+    let id = saved_lead(dir.path(), vec![("Alpha", "https://alpha.de/", "Importer")]);
+    storage::open(dir.path().to_path_buf())
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fail_link BEFORE INSERT ON lead_customer_links
+             BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END;",
+        )
+        .unwrap();
+    let draft = preview_conversion(dir.path().to_path_buf(), id)
+        .unwrap()
+        .draft;
+    assert!(convert(
+        dir.path().to_path_buf(),
+        id,
+        ConvertInput::Create { customer: draft }
+    )
+    .is_err());
+    assert_eq!(
+        count(dir.path(), "customers"),
+        0,
+        "the customer insert was rolled back"
+    );
+    assert_eq!(count(dir.path(), "lead_customer_links"), 0);
+}
+
+#[test]
+fn reviews_validate_input_and_profiles_may_be_missing() {
+    let dir = setup();
+    let id = saved_lead(dir.path(), vec![("Alpha", "https://alpha.de/", "Importer")]);
+    assert!(save_review(
+        dir.path().to_path_buf(),
+        id,
+        ReviewInput {
+            priority: Priority::Normal,
+            reason: String::new(),
+            note: "x".repeat(2001),
+        },
+    )
+    .is_err());
+    assert!(save_review(
+        dir.path().to_path_buf(),
+        999,
+        ReviewInput {
+            priority: Priority::Normal,
+            reason: String::new(),
+            note: String::new(),
+        },
+    )
+    .is_err());
+    // Once every search snapshot that found the site is pruned, the user fills the profile.
+    storage::open(dir.path().to_path_buf())
+        .unwrap()
+        .execute("DELETE FROM lead_searches", [])
+        .unwrap();
+    assert_eq!(default_profile(dir.path().to_path_buf(), id).unwrap(), None);
 }

@@ -28,9 +28,6 @@ import {
   type LeadSearch,
   type LeadSearchSummary,
   type ResultGroup,
-} from "@/lib/leads";
-import { cancelSearchTest, getSearchStatus } from "@/lib/search";
-import {
   gradeLabels,
   listLeadReviews,
   priorityLabels,
@@ -38,6 +35,7 @@ import {
   type LeadReview,
   type Priority,
 } from "@/lib/leads";
+import { cancelSearchTest, getSearchStatus } from "@/lib/search";
 import { LeadEvaluation } from "./LeadEvaluation";
 
 type Readiness =
@@ -64,7 +62,9 @@ export function LeadWorkspace() {
   const [poolTab, setPoolTab] = useState<CandidateStatus>("saved");
   const [poolFilter, setPoolFilter] = useState("");
   const [reviews, setReviews] = useState<Map<number, LeadReview>>(new Map());
-  const [gradeFilter, setGradeFilter] = useState<Grade | "none" | "">("");
+  const [gradeFilter, setGradeFilter] = useState<
+    Grade | "none" | "pending" | ""
+  >("");
   const [priorityFilter, setPriorityFilter] = useState<Priority | "">("");
   const [expanded, setExpanded] = useState<number | null>(null);
   const [error, setError] = useState("");
@@ -78,15 +78,21 @@ export function LeadWorkspace() {
   };
   const criteriaKey = JSON.stringify(currentCriteria);
 
+  const listRequest = useRef(0);
   const refreshLists = useCallback(async () => {
+    const request = ++listRequest.current;
     const [nextHistory, nextPool, nextReviews] = await Promise.all([
       listLeadSearches(),
       listLeadCandidates(),
-      listLeadReviews(),
+      // Evaluations are secondary: a failure must not hide the pool itself.
+      listLeadReviews().catch(() => null),
     ]);
+    // A slower, older refresh must not replace newer lists or a just-saved evaluation.
+    if (request !== listRequest.current) return;
     setHistory(nextHistory);
     setPool(nextPool);
-    setReviews(new Map(nextReviews.map((r) => [r.candidateId, r])));
+    if (nextReviews)
+      setReviews(new Map(nextReviews.map((r) => [r.candidateId, r])));
   }, []);
 
   useEffect(() => {
@@ -209,6 +215,7 @@ export function LeadWorkspace() {
     setError("");
     try {
       const next = await setLeadCandidateStatus(candidate.id, status);
+      if (next.status !== "saved" && expanded === next.id) setExpanded(null);
       setPool((current) =>
         (current ?? []).map((c) => (c.id === next.id ? next : c)),
       );
@@ -227,14 +234,26 @@ export function LeadWorkspace() {
   ];
   const visiblePool = (pool ?? []).filter((c) => {
     const review = reviews.get(c.id);
-    const grade = review?.evaluation?.assessment.grade;
+    const assessment = review?.evaluation?.assessment;
+    const grade = assessment?.grade;
+    const pending = Boolean(
+      assessment?.findings.some(
+        (f) => f.status === "unknown" || f.status === "conflict",
+      ),
+    );
+    // The lead being evaluated stays visible even if the result no longer fits the filter.
+    if (c.id === expanded && c.status === poolTab) return true;
     return (
       c.status === poolTab &&
       `${c.name} ${c.domain}`
         .toLowerCase()
         .includes(poolFilter.trim().toLowerCase()) &&
       (gradeFilter === "" ||
-        (gradeFilter === "none" ? !grade : grade === gradeFilter)) &&
+        (gradeFilter === "none"
+          ? !grade
+          : gradeFilter === "pending"
+            ? pending
+            : grade === gradeFilter)) &&
       (priorityFilter === "" ||
         (review?.review?.priority ?? "normal") === priorityFilter)
     );
@@ -497,10 +516,11 @@ export function LeadWorkspace() {
                   value,
                   label: gradeLabels[value],
                 })),
+                { value: "pending", label: "有待核实项" },
                 { value: "none", label: "未评估" },
               ]}
               onValueChange={(value) =>
-                setGradeFilter(value as Grade | "none" | "")
+                setGradeFilter(value as Grade | "none" | "pending" | "")
               }
             />
           </div>
@@ -608,18 +628,19 @@ export function LeadWorkspace() {
                           : "评估与转为客户"}
                       </Button>
                     )}
-                    {expanded === candidate.id && (
-                      <LeadEvaluation
-                        candidate={candidate}
-                        review={reviews.get(candidate.id) ?? null}
-                        countries={countries}
-                        onChanged={(next) =>
-                          setReviews((current) =>
-                            new Map(current).set(next.candidateId, next),
-                          )
-                        }
-                      />
-                    )}
+                    {expanded === candidate.id &&
+                      candidate.status === "saved" && (
+                        <LeadEvaluation
+                          candidate={candidate}
+                          review={reviews.get(candidate.id) ?? null}
+                          countries={countries}
+                          onChanged={(next) =>
+                            setReviews((current) =>
+                              new Map(current).set(next.candidateId, next),
+                            )
+                          }
+                        />
+                      )}
                   </CardContent>
                 </Card>
               </li>
