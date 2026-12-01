@@ -4,6 +4,8 @@
 //! Search results are search-engine summaries only. Result pages are never fetched,
 //! candidates never become customers automatically, and no model is involved.
 
+pub mod evaluation;
+
 use crate::search::{SearchReport, SearchResult, WebQuery};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};

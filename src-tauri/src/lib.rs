@@ -756,6 +756,76 @@ async fn list_lead_candidates(app: tauri::AppHandle) -> Result<Vec<leads::Candid
     catalog_task(app, leads::list_candidates).await
 }
 
+#[tauri::command]
+fn lead_rules() -> leads::evaluation::RuleSet {
+    leads::evaluation::rules()
+}
+
+#[tauri::command]
+async fn lead_default_profile(
+    app: tauri::AppHandle,
+    candidate_id: i64,
+) -> Result<Option<leads::Criteria>, String> {
+    catalog_task(app, move |dir| {
+        leads::evaluation::default_profile(dir, candidate_id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn evaluate_lead(
+    app: tauri::AppHandle,
+    candidate_id: i64,
+    profile: leads::Criteria,
+) -> Result<leads::evaluation::LeadReview, String> {
+    catalog_task(app, move |dir| {
+        leads::evaluation::evaluate(dir, candidate_id, profile)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn list_lead_reviews(
+    app: tauri::AppHandle,
+) -> Result<Vec<leads::evaluation::LeadReview>, String> {
+    catalog_task(app, leads::evaluation::list_reviews).await
+}
+
+#[tauri::command]
+async fn save_lead_review(
+    app: tauri::AppHandle,
+    candidate_id: i64,
+    input: leads::evaluation::ReviewInput,
+) -> Result<leads::evaluation::LeadReview, String> {
+    catalog_task(app, move |dir| {
+        leads::evaluation::save_review(dir, candidate_id, input)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn preview_lead_conversion(
+    app: tauri::AppHandle,
+    candidate_id: i64,
+) -> Result<leads::evaluation::ConversionPreview, String> {
+    catalog_task(app, move |dir| {
+        leads::evaluation::preview_conversion(dir, candidate_id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn convert_lead(
+    app: tauri::AppHandle,
+    candidate_id: i64,
+    input: leads::evaluation::ConvertInput,
+) -> Result<leads::evaluation::LeadReview, String> {
+    catalog_task(app, move |dir| {
+        leads::evaluation::convert(dir, candidate_id, input)
+    })
+    .await
+}
+
 pub fn run() {
     if catalog::maybe_run_pdf_worker() {
         return;
@@ -841,6 +911,13 @@ pub fn run() {
             mark_lead_candidate,
             set_lead_candidate_status,
             list_lead_candidates,
+            lead_rules,
+            lead_default_profile,
+            evaluate_lead,
+            list_lead_reviews,
+            save_lead_review,
+            preview_lead_conversion,
+            convert_lead,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TradeQuill");
