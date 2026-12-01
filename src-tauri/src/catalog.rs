@@ -767,6 +767,19 @@ fn preview_knowledge_import_with_parser(
     })
 }
 
+/// Releases an unconfirmed preview the user abandoned. Releasing an unknown,
+/// expired or already saved token is a no-op, so late or repeated calls are safe.
+pub fn release_knowledge_preview(data_dir: PathBuf, token: String) -> Result<(), String> {
+    let connection = open_catalog(data_dir)?;
+    connection
+        .execute(
+            "DELETE FROM knowledge_import_previews WHERE token=?1",
+            [token],
+        )
+        .map_err(db_error)?;
+    Ok(())
+}
+
 struct VersionContent {
     format: String,
     file_name: String,

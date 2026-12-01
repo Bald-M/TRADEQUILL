@@ -142,6 +142,10 @@ export function previewKnowledgeImport(
   return invoke("preview_knowledge_import", { input: { fileName, bytes } });
 }
 
+export function releaseKnowledgePreview(token: string): Promise<void> {
+  return invoke("release_knowledge_preview", { token });
+}
+
 export function saveKnowledge(input: KnowledgeInput): Promise<void> {
   return invoke("save_knowledge", { input });
 }

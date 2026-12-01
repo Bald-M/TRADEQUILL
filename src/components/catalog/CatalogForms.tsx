@@ -18,6 +18,7 @@ import {
 import {
   catalogError,
   previewKnowledgeImport,
+  releaseKnowledgePreview,
   saveKnowledge,
   saveProduct,
   splitTags,
@@ -469,19 +470,58 @@ export function KnowledgeForm({
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [committed, setCommitted] = useState(false);
+  // A file whose extraction failed or whose preview expired, so the user can
+  // extract it again without re-entering metadata.
+  const [retry, setRetry] = useState<{ file: File; expired: boolean } | null>(
+    null,
+  );
   const changed = useDraftChanged(form);
   useUnsavedChanges({
-    dirty: (changed || preview !== null) && !committed,
+    dirty: (changed || preview !== null || retry !== null) && !committed,
     busy: saving || parsing,
     save,
   });
   const parsingGeneration = useRef(0);
+  const activeToken = useRef<string | null>(null);
+  const previewFile = useRef<File | null>(null);
   useEffect(
     () => () => {
       parsingGeneration.current += 1;
+      if (activeToken.current) releaseQuietly(activeToken.current);
     },
     [],
   );
+  useEffect(() => {
+    // Once a save starts, the outcome comes from the backend, not this timer.
+    if (!preview || saving || committed) return;
+    const timer = window.setTimeout(
+      () => {
+        const file = previewFile.current;
+        dropPreview();
+        if (file) setRetry({ file, expired: true });
+        setError(
+          "提取预览已过期，未保存。请重新提取同一文件并重新核对后保存，已填信息会保留。",
+        );
+      },
+      Math.max(0, Date.parse(preview.expiresAt) - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [preview, saving, committed]);
+
+  // Abandoned previews hold backend quota until released or expired; a failed
+  // release changes no saved data and the preview still expires on its own.
+  function releaseQuietly(token: string) {
+    releaseKnowledgePreview(token).catch(() => undefined);
+  }
+
+  function dropPreview() {
+    const token = activeToken.current;
+    activeToken.current = null;
+    previewFile.current = null;
+    setPreview(null);
+    setPreviewConfirmed(false);
+    if (token) releaseQuietly(token);
+  }
 
   function set<K extends keyof typeof form>(key: K, value: (typeof form)[K]) {
     setForm((current) => ({ ...current, [key]: value }));
@@ -491,8 +531,11 @@ export function KnowledgeForm({
 
   async function importFile(file: File | undefined) {
     const generation = ++parsingGeneration.current;
-    setPreview(null);
-    setPreviewConfirmed(false);
+    // A failed retry of an expired replacement must still block a save that
+    // would silently keep the old file.
+    const expired = retry?.expired === true && retry.file === file;
+    dropPreview();
+    setRetry(null);
     setErrors((current) => ({ ...current, file: "" }));
     setError("");
     if (!file) {
@@ -520,7 +563,12 @@ export function KnowledgeForm({
       const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
       if (generation !== parsingGeneration.current) return;
       const next = await previewKnowledgeImport(file.name, bytes);
-      if (generation !== parsingGeneration.current) return;
+      if (generation !== parsingGeneration.current) {
+        releaseQuietly(next.token);
+        return;
+      }
+      activeToken.current = next.token;
+      previewFile.current = file;
       setPreview(next);
       setForm((current) => ({
         ...current,
@@ -528,10 +576,12 @@ export function KnowledgeForm({
         source: current.source || file.name,
       }));
     } catch (failure) {
-      if (generation === parsingGeneration.current)
+      if (generation === parsingGeneration.current) {
+        setRetry({ file, expired });
         setError(
           `提取失败：${catalogError(failure).replace(/[。.!]+$/, "")}。既有资料不会改变。`,
         );
+      }
     } finally {
       if (generation === parsingGeneration.current) setParsing(false);
     }
@@ -547,6 +597,8 @@ export function KnowledgeForm({
       next.text = "请输入资料正文。";
     if (form.kind === "file" && !preview && !document)
       next.file = "请选择文件并查看提取预览。";
+    if (form.kind === "file" && retry?.expired)
+      next.file = "提取预览已过期，请重新提取并核对后再保存。";
     if (preview && !previewConfirmed)
       next.file = "请核对提取预览后确认；扫描 PDF 请先提供可提取文本。";
     setErrors(next);
@@ -573,7 +625,11 @@ export function KnowledgeForm({
           previewToken: preview?.token ?? null,
         }),
       onSaved,
-      () => setCommitted(true),
+      () => {
+        // Saving consumed the preview token on the backend.
+        activeToken.current = null;
+        setCommitted(true);
+      },
       setError,
     );
     setSaving(false);
@@ -648,8 +704,8 @@ export function KnowledgeForm({
                 set("kind", value as KnowledgeKind);
                 parsingGeneration.current += 1;
                 setParsing(false);
-                setPreview(null);
-                setPreviewConfirmed(false);
+                dropPreview();
+                setRetry(null);
               }}
               options={[
                 { value: "text", label: "文本条目" },
@@ -727,6 +783,24 @@ export function KnowledgeForm({
               <p className="text-sm text-muted-foreground">
                 保留现有文件：{document.fileName}。提取失败不会替换既有版本。
               </p>
+            )}
+            {retry && !preview && !parsing && (
+              <div className="flex flex-wrap items-center gap-3">
+                <p className="min-w-0 break-all text-sm text-muted-foreground">
+                  {retry.expired ? "预览已过期" : "提取未完成"}：
+                  {retry.file.name}
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={saving || committed}
+                  onClick={() => {
+                    void importFile(retry.file);
+                  }}
+                >
+                  重新提取
+                </Button>
+              </div>
             )}
             {parsing && (
               <p role="status" className="text-sm">
