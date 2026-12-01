@@ -1,4 +1,8 @@
 import {
+  useGuardedNavigation,
+  useNavigationSaving,
+} from "@/components/ui/unsaved-changes";
+import {
   useCallback,
   useEffect,
   useId,
@@ -66,6 +70,8 @@ export function KnowledgeWorkspace({
   refresh: () => Promise<void>;
   onEditing: (editing: boolean) => void;
 }) {
+  const guard = useGuardedNavigation();
+  const saving = useNavigationSaving();
   const prefix = useId();
   const [query, setQuery] = useState("");
   const [tags, setTags] = useState("");
@@ -257,6 +263,24 @@ export function KnowledgeWorkspace({
     }
   }
 
+  function navigateDocument(
+    id: number,
+    page: number | null = null,
+    version: number | null = null,
+  ) {
+    if (
+      selectedId === id &&
+      editor === null &&
+      selectedPage === page &&
+      selectedVersion === version
+    )
+      return;
+    guard(() => {
+      setEditor(null);
+      void openDocument(id, page, version);
+    });
+  }
+
   async function saved() {
     // The revision is committed; even if the refresh fails, the open detail is outdated.
     if (editor === "edit") setDetailStale(true);
@@ -328,10 +352,13 @@ export function KnowledgeWorkspace({
               </p>
             </div>
             <Button
-              disabled={editor !== null || busy || committed}
+              disabled={saving || busy || committed}
               onClick={() => {
-                setEditor("create");
-                setActionError("");
+                if (editor !== "create")
+                  guard(() => {
+                    setEditor("create");
+                    setActionError("");
+                  });
               }}
             >
               <Plus aria-hidden="true" />
@@ -545,9 +572,9 @@ export function KnowledgeWorkspace({
                 <button
                   type="button"
                   key={`${snippet.documentId}-${snippet.page}-${index}`}
-                  disabled={editor !== null || busy || committed}
+                  disabled={saving || busy || committed}
                   onClick={() => {
-                    void openDocument(
+                    navigateDocument(
                       snippet.documentId,
                       snippet.page,
                       snippet.version,
@@ -616,9 +643,9 @@ export function KnowledgeWorkspace({
                   key={document.id}
                   type="button"
                   aria-pressed={selectedId === document.id}
-                  disabled={editor !== null || busy || committed}
+                  disabled={saving || busy || committed}
                   onClick={() => {
-                    void openDocument(document.id);
+                    navigateDocument(document.id);
                   }}
                   className={`w-full space-y-2 rounded-md border p-3 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60 ${selectedId === document.id ? "border-ring bg-accent" : ""}`}
                 >

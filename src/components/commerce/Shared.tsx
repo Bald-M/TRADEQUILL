@@ -13,11 +13,12 @@ import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select";
 import { DateTimeField } from "@/components/ui/date-time-field";
+import {
+  useDraftChanged,
+  useUnsavedChanges,
+} from "@/components/ui/unsaved-changes";
 
 const FormDisabled = createContext(false);
-export const CommerceEditing = createContext<
-  ((editing: boolean) => void) | null
->(null);
 export function SelectInput(props: ComponentProps<typeof SelectField>) {
   const formDisabled = useContext(FormDisabled);
   return <SelectField {...props} disabled={formDisabled || props.disabled} />;
@@ -132,6 +133,7 @@ export function messageOf(error: unknown) {
 // never resubmit a successful mutation and accidentally create another record.
 export function SaveForm({
   children,
+  value,
   save,
   refresh,
   onDone,
@@ -139,25 +141,41 @@ export function SaveForm({
   label = "保存",
 }: {
   children: ReactNode;
+  /** The editable draft; leaving with a changed draft asks first. */
+  value: unknown;
   save: () => Promise<unknown>;
   refresh: () => Promise<void>;
   onDone: () => void;
   onCancel: () => void;
   label?: string;
 }) {
-  const onEditing = useContext(CommerceEditing);
-  useEffect(() => {
-    onEditing?.(true);
-    return () => onEditing?.(false);
-  }, [onEditing]);
   const [busy, setBusy] = useState(false);
   const [committed, setCommitted] = useState(false);
+  const [finished, setFinished] = useState(false);
   const [error, setError] = useState("");
   const guard = useRef(false);
   const alertRef = useRef<HTMLDivElement>(null);
-  async function submit(event: FormEvent) {
+  const formRef = useRef<HTMLFormElement>(null);
+  const changed = useDraftChanged(value);
+  useUnsavedChanges({
+    dirty: changed && !committed,
+    // Once written, leaving during the refresh cannot lose or repeat the write.
+    busy: busy && !committed,
+    save: async () => {
+      if (formRef.current && !formRef.current.reportValidity()) return false;
+      return run();
+    },
+  });
+  // Finish after the saved state has rendered, so navigation from onDone sees no draft.
+  useEffect(() => {
+    if (finished) onDone();
+  }, [finished]);
+  function submit(event: FormEvent) {
     event.preventDefault();
-    if (guard.current) return;
+    void run();
+  }
+  async function run() {
+    if (guard.current) return false;
     guard.current = true;
     setBusy(true);
     setError("");
@@ -169,19 +187,21 @@ export function SaveForm({
         setCommitted(true);
       }
       await refresh();
-      onDone();
+      setFinished(true);
+      return true;
     } catch (error) {
       setError(
         `${saved ? "数据已保存，刷新失败；请重试刷新。" : "保存失败，输入已保留。"}${messageOf(error)}`,
       );
       requestAnimationFrame(() => alertRef.current?.focus());
+      return false;
     } finally {
       guard.current = false;
       setBusy(false);
     }
   }
   return (
-    <form onSubmit={submit} className="space-y-4">
+    <form ref={formRef} onSubmit={submit} className="space-y-4">
       <div
         ref={alertRef}
         tabIndex={-1}

@@ -12,6 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { TaskForm } from "@/components/business/BusinessForms";
+import { useGuardedNavigation } from "@/components/ui/unsaved-changes";
 import { useTaskCompletion } from "@/components/business/useTaskCompletion";
 import {
   localDateValue,
@@ -39,6 +40,7 @@ export function FollowUpWorkspace({
   reminderMessage: string;
   openCustomers: () => void;
 }) {
+  const guard = useGuardedNavigation();
   const [today, setToday] = useState(localDateValue);
   const todayRef = useRef(today);
   const [calendarDate, setCalendarDate] = useState(today);
@@ -131,7 +133,9 @@ export function FollowUpWorkspace({
           variant="ghost"
           size="icon"
           aria-label={`编辑 ${task.content}`}
-          onClick={() => setEditingTask(task)}
+          onClick={() => {
+            if (editingTask?.id !== task.id) guard(() => setEditingTask(task));
+          }}
         >
           <Pencil aria-hidden="true" />
         </Button>

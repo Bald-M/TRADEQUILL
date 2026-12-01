@@ -12,6 +12,10 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { FileInput } from "@/components/ui/file-input";
 import { Input, Textarea } from "@/components/ui/input";
 import {
+  useDraftChanged,
+  useUnsavedChanges,
+} from "@/components/ui/unsaved-changes";
+import {
   catalogError,
   previewKnowledgeImport,
   releaseKnowledgePreview,
@@ -145,15 +149,17 @@ async function commitAndRefresh(
     await mutation();
   } catch (error) {
     showError(catalogError(error));
-    return;
+    return false;
   }
   committed();
   try {
     await refresh();
+    return true;
   } catch (error) {
     showError(
       `数据已保存，但界面刷新失败：${catalogError(error)}。请关闭表单并重试刷新，不要重复保存。`,
     );
+    return false;
   }
 }
 
@@ -188,6 +194,8 @@ export function ProductForm({
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [committed, setCommitted] = useState(false);
+  const changed = useDraftChanged(form);
+  useUnsavedChanges({ dirty: changed && !committed, busy: saving, save });
 
   function set<K extends keyof typeof form>(key: K, value: (typeof form)[K]) {
     setForm((current) => ({ ...current, [key]: value }));
@@ -195,9 +203,8 @@ export function ProductForm({
     setError("");
   }
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    if (saving || committed) return;
+  async function save(): Promise<boolean> {
+    if (saving || committed) return false;
     const next: Record<string, string> = {};
     if (!form.sku.trim()) next.sku = "请输入唯一的产品编号。";
     if (!form.name.trim()) next.name = "请输入产品名称。";
@@ -232,11 +239,11 @@ export function ProductForm({
     setErrors(next);
     if (Object.keys(next).length) {
       setError("请检查标记的字段。已填写内容会保留。");
-      return;
+      return false;
     }
     setSaving(true);
     setError("");
-    await commitAndRefresh(
+    const saved = await commitAndRefresh(
       () =>
         saveProduct({
           id: product?.id ?? null,
@@ -258,6 +265,12 @@ export function ProductForm({
       setError,
     );
     setSaving(false);
+    return saved;
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    void save();
   }
 
   const input = (
@@ -462,6 +475,12 @@ export function KnowledgeForm({
   const [retry, setRetry] = useState<{ file: File; expired: boolean } | null>(
     null,
   );
+  const changed = useDraftChanged(form);
+  useUnsavedChanges({
+    dirty: (changed || preview !== null || retry !== null) && !committed,
+    busy: saving || parsing,
+    save,
+  });
   const parsingGeneration = useRef(0);
   const activeToken = useRef<string | null>(null);
   const previewFile = useRef<File | null>(null);
@@ -568,9 +587,8 @@ export function KnowledgeForm({
     }
   }
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    if (saving || committed || parsing) return;
+  async function save(): Promise<boolean> {
+    if (saving || committed || parsing) return false;
     const next: Record<string, string> = {};
     if (!form.title.trim()) next.title = "请输入资料标题。";
     if (!form.source.trim())
@@ -586,11 +604,11 @@ export function KnowledgeForm({
     setErrors(next);
     if (Object.keys(next).length) {
       setError("请检查标记的字段。已填写内容会保留。");
-      return;
+      return false;
     }
     setSaving(true);
     setError("");
-    await commitAndRefresh(
+    const saved = await commitAndRefresh(
       () =>
         saveKnowledge({
           id: document?.id ?? null,
@@ -615,6 +633,12 @@ export function KnowledgeForm({
       setError,
     );
     setSaving(false);
+    return saved;
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    void save();
   }
 
   function plainInput(
