@@ -8,6 +8,10 @@ import {
 import { Dialog } from "radix-ui";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Button } from "@/components/ui/button";
+import {
+  useGuardedNavigation,
+  useUnsavedChanges,
+} from "@/components/ui/unsaved-changes";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -136,10 +140,17 @@ export function AnswerWorkspace({
   const editorTrigger = useRef<HTMLElement | null>(null);
   const editorWasOpen = useRef(false);
   const messageElement = useRef<HTMLParagraphElement>(null);
+  const guard = useGuardedNavigation();
+  const editorInitial = useRef("");
 
   useEffect(() => {
     onEditing(editor !== null);
   }, [editor, onEditing]);
+  useUnsavedChanges({
+    dirty: editor !== null && JSON.stringify(editor) !== editorInitial.current,
+    busy: editor !== null && busy !== null,
+    save: () => persist(),
+  });
   useEffect(() => () => onEditing(false), [onEditing]);
   useEffect(() => {
     if (editor) questionInput.current?.focus();
@@ -217,7 +228,9 @@ export function AnswerWorkspace({
   const startEditor = (answer?: KnowledgeAnswer, trigger?: HTMLElement) => {
     editorTrigger.current = trigger ?? null;
     findGeneration.current += 1;
-    setEditor(makeEditor(answer));
+    const next = makeEditor(answer);
+    editorInitial.current = JSON.stringify(next);
+    setEditor(next);
     setSources(null);
     setError("");
     setMessage("");
@@ -269,16 +282,26 @@ export function AnswerWorkspace({
     setMessage(success);
     try {
       await refresh();
+      return true;
     } catch (failure) {
       setError(
         `${success}列表刷新失败：${catalogError(failure)}。请只重试刷新。`,
       );
+      return false;
     }
   };
 
-  const save = async (event: FormEvent) => {
+  const save = (event: FormEvent) => {
     event.preventDefault();
-    if (!editor || operation.current) return;
+    void persist();
+  };
+
+  const persist = async () => {
+    if (!editor || operation.current) return false;
+    if (!canSave) {
+      setError("请填写问题和答案正文，选择产品并勾选带摘录的引用后再保存。");
+      return false;
+    }
     operation.current = true;
     setBusy("saving");
     setError("");
@@ -304,9 +327,10 @@ export function AnswerWorkspace({
       setEditor(null);
       setSources(null);
       setExpanded(saved.id);
-      await refreshAfterMutation("问答草稿已保存。");
+      return await refreshAfterMutation("问答草稿已保存。");
     } catch (failure) {
       setError(`保存失败，草稿已保留：${catalogError(failure)}`);
+      return false;
     } finally {
       operation.current = false;
       setBusy(null);
@@ -427,8 +451,12 @@ export function AnswerWorkspace({
           </p>
           <div className="flex flex-wrap gap-2">
             <Button
-              disabled={editor !== null || busy !== null || refreshPending}
-              onClick={(event) => startEditor(undefined, event.currentTarget)}
+              disabled={busy !== null || refreshPending}
+              onClick={(event) => {
+                const trigger = event.currentTarget;
+                if (!editor || editor.id !== null)
+                  guard(() => startEditor(undefined, trigger));
+              }}
             >
               新建问答草稿
             </Button>
@@ -847,8 +875,12 @@ export function AnswerWorkspace({
                 <Button
                   variant="ghost"
                   size="sm"
-                  disabled={editor !== null || busy !== null || refreshPending}
-                  onClick={(event) => startEditor(answer, event.currentTarget)}
+                  disabled={busy !== null || refreshPending}
+                  onClick={(event) => {
+                    const trigger = event.currentTarget;
+                    if (editor?.id !== answer.id)
+                      guard(() => startEditor(answer, trigger));
+                  }}
                 >
                   编辑草稿
                 </Button>

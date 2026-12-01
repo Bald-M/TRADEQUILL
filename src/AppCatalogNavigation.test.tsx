@@ -183,88 +183,214 @@ async function openCatalog(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByRole("button", { name: "新建产品" });
 }
 
-describe("App catalog navigation protection", () => {
-  it("keeps product input mounted until explicit cancellation and leaves theme switching available", async () => {
+function leaveDialog() {
+  return screen.getByRole("dialog", { name: "有未保存的内容" });
+}
+
+async function fillProduct(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("button", { name: "新建产品" }));
+  await user.type(screen.getByLabelText("产品编号 *"), "SKU-UNSAVED");
+  await user.type(screen.getByLabelText("产品名称 *"), "尚未保存的型号");
+  await user.type(screen.getByLabelText("计量单位 *"), "件");
+}
+
+describe("App unsaved input protection", () => {
+  it("leaves an untouched form directly and asks only after input", async () => {
+    const user = userEvent.setup();
+    await openCatalog(user);
+    await user.click(screen.getByRole("button", { name: "新建产品" }));
+    await user.click(screen.getByRole("button", { name: "客户管理" }));
+    expect(
+      screen.getByRole("heading", { level: 1, name: "客户管理" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("keeps editing with the draft and focus, then discards on request", async () => {
     const user = userEvent.setup();
     await openCatalog(user);
     await user.click(screen.getByRole("button", { name: "新建产品" }));
     await user.type(screen.getByLabelText("产品名称 *"), "尚未保存的型号");
+    await user.click(screen.getByRole("button", { name: "产品与知识库" }));
+    await user.click(screen.getByRole("button", { name: "产品档案" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     const customers = screen.getByRole("button", { name: "客户管理" });
-    expect(customers).toBeDisabled();
-    expect(
-      screen.getByText(
-        "请先保存或取消当前产品/资料编辑，再切换页面。保存期间请等待完成。",
-      ),
-    ).toBeInTheDocument();
-    await user.click(customers);
-    expect(screen.getByLabelText("产品名称 *")).toHaveValue("尚未保存的型号");
-    const theme = screen.getByRole("button", { name: "切换到深色主题" });
-    expect(theme).toBeEnabled();
-    await user.click(theme);
-    expect(toggleTheme).toHaveBeenCalledOnce();
-    await user.click(screen.getByRole("button", { name: "取消" }));
     expect(customers).toBeEnabled();
     await user.click(customers);
     expect(
+      within(leaveDialog()).getByRole("button", { name: "继续编辑" }),
+    ).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await waitFor(() => expect(customers).toHaveFocus());
+    expect(screen.getByLabelText("产品名称 *")).toHaveValue("尚未保存的型号");
+    const theme = screen.getByRole("button", { name: "切换到深色主题" });
+    await user.click(theme);
+    expect(toggleTheme).toHaveBeenCalledOnce();
+
+    await user.click(customers);
+    await user.click(
+      within(leaveDialog()).getByRole("button", { name: "继续编辑" }),
+    );
+    expect(screen.getByLabelText("产品名称 *")).toHaveValue("尚未保存的型号");
+
+    await user.click(customers);
+    await user.click(
+      within(leaveDialog()).getByRole("button", { name: "放弃并离开" }),
+    );
+    expect(
       screen.getByRole("heading", { level: 1, name: "客户管理" }),
     ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "产品与知识库" }));
+    await user.click(await screen.findByRole("button", { name: "新建产品" }));
+    expect(screen.getByLabelText("产品名称 *")).toHaveValue("");
     expect(saveProduct).not.toHaveBeenCalled();
   });
 
-  it("protects the actual knowledge form and restores navigation after cancellation", async () => {
+  it("guards switching catalog sections from the knowledge form", async () => {
     const user = userEvent.setup();
     await openCatalog(user);
     await user.click(screen.getByRole("button", { name: "知识资料" }));
     await user.click(screen.getByRole("button", { name: "新建资料" }));
     await user.type(screen.getByLabelText("资料标题 *"), "待核对手册");
     await user.type(screen.getByLabelText("资料正文 *"), "尚未确认的参数");
-    const customers = screen.getByRole("button", { name: "客户管理" });
-    expect(customers).toBeDisabled();
-    await user.click(customers);
+    await user.click(screen.getByRole("button", { name: "产品档案" }));
+    // Save and leave runs the form's own validation: source is still missing.
+    await user.click(
+      within(leaveDialog()).getByRole("button", { name: "保存后离开" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "请检查标记的字段",
+    );
     expect(screen.getByLabelText("资料标题 *")).toHaveValue("待核对手册");
     expect(screen.getByLabelText("资料正文 *")).toHaveValue("尚未确认的参数");
-    await user.click(screen.getByRole("button", { name: "取消" }));
-    expect(customers).toBeEnabled();
-    await user.click(customers);
-    expect(
-      screen.getByRole("heading", { level: 1, name: "客户管理" }),
-    ).toBeInTheDocument();
     expect(saveKnowledge).not.toHaveBeenCalled();
   });
 
-  it("blocks navigation while saving and preserves the form after a failed write", async () => {
+  it("saves and then leaves through the form's own save", async () => {
     const user = userEvent.setup();
-    let rejectSave!: (failure: Error) => void;
+    vi.mocked(saveProduct).mockResolvedValue(undefined);
+    await openCatalog(user);
+    await fillProduct(user);
+    await user.click(screen.getByRole("button", { name: "客户管理" }));
+    await user.click(
+      within(leaveDialog()).getByRole("button", { name: "保存后离开" }),
+    );
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "客户管理" }),
+    ).toBeInTheDocument();
+    expect(saveProduct).toHaveBeenCalledOnce();
+    expect(saveProduct).toHaveBeenCalledWith(
+      expect.objectContaining({ sku: "SKU-UNSAVED", name: "尚未保存的型号" }),
+    );
+  });
+
+  it("does not repeat or unmount a save in progress", async () => {
+    const user = userEvent.setup();
+    let resolveSave!: () => void;
     vi.mocked(saveProduct).mockImplementationOnce(
       () =>
-        new Promise((_, reject) => {
-          rejectSave = reject;
+        new Promise((resolve) => {
+          resolveSave = resolve;
         }),
     );
     await openCatalog(user);
-    await user.click(screen.getByRole("button", { name: "新建产品" }));
-    await user.type(screen.getByLabelText("产品编号 *"), "SKU-UNSAVED");
-    await user.type(screen.getByLabelText("产品名称 *"), "保存中型号");
-    await user.type(screen.getByLabelText("计量单位 *"), "件");
-    await user.click(screen.getByRole("button", { name: "创建产品" }));
-    expect(screen.getByRole("button", { name: "保存中…" })).toBeDisabled();
-    const customers = screen.getByRole("button", { name: "客户管理" });
-    expect(customers).toBeDisabled();
-    await user.click(customers);
+    await fillProduct(user);
+    await user.click(screen.getByRole("button", { name: "客户管理" }));
+    await user.click(
+      within(leaveDialog()).getByRole("button", { name: "保存后离开" }),
+    );
+    // Saving starts once the dialog has closed and released focus.
+    expect(
+      await screen.findByRole("button", { name: "保存中…" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByText("正在处理当前输入，完成后可切换页面。"),
+    ).toBeVisible();
+    for (const name of ["工作台", "客户管理", "知识资料"])
+      expect(screen.getByRole("button", { name })).toBeDisabled();
     expect(screen.getByLabelText("产品编号 *")).toHaveValue("SKU-UNSAVED");
-    rejectSave(new Error("保存失败，请重试"));
+    await act(async () => resolveSave());
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "客户管理" }),
+    ).toBeInTheDocument();
+    expect(saveProduct).toHaveBeenCalledOnce();
+  });
+
+  it("stays after a failed write with every input kept", async () => {
+    const user = userEvent.setup();
+    vi.mocked(saveProduct).mockRejectedValueOnce(new Error("保存失败，请重试"));
+    await openCatalog(user);
+    await fillProduct(user);
+    await user.click(screen.getByRole("button", { name: "客户管理" }));
+    await user.click(
+      within(leaveDialog()).getByRole("button", { name: "保存后离开" }),
+    );
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "保存失败，请重试",
     );
-    expect(customers).toBeDisabled();
-    expect(screen.getByLabelText("产品名称 *")).toHaveValue("保存中型号");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("产品编号 *")).toHaveValue("SKU-UNSAVED");
+    expect(screen.getByLabelText("产品名称 *")).toHaveValue("尚未保存的型号");
+    expect(screen.getByLabelText("计量单位 *")).toHaveValue("件");
     expect(screen.getByRole("button", { name: "创建产品" })).toBeEnabled();
-    await user.click(screen.getByRole("button", { name: "取消" }));
-    expect(customers).toBeEnabled();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "产品与知识库" }),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps a written record from being saved twice when refresh fails", async () => {
+    const user = userEvent.setup();
+    vi.mocked(saveProduct).mockResolvedValue(undefined);
+    await openCatalog(user);
+    await fillProduct(user);
+    vi.mocked(getCatalogSnapshot).mockRejectedValueOnce(new Error("读取超时"));
+    await user.click(screen.getByRole("button", { name: "客户管理" }));
+    await user.click(
+      within(leaveDialog()).getByRole("button", { name: "保存后离开" }),
+    );
+    expect(
+      await screen.findByText(/数据已保存，但界面刷新失败：读取超时/),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "产品与知识库" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "已保存" })).toBeDisabled();
+    // The write is done, so leaving no longer asks and never saves again.
+    await user.click(screen.getByRole("button", { name: "客户管理" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { level: 1, name: "客户管理" }),
+    ).toBeInTheDocument();
+    expect(saveProduct).toHaveBeenCalledOnce();
+  });
+
+  it("guards customer forms from the overview entry points", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await waitFor(() => expect(getBusinessSnapshot).toHaveBeenCalledOnce());
+    await user.click(screen.getByRole("button", { name: "客户管理" }));
+    await user.click(await screen.findByRole("button", { name: "新建" }));
+    await user.type(screen.getByLabelText("客户姓名 *"), "未保存客户");
+    await user.click(screen.getByRole("button", { name: "工作台" }));
+    await user.click(
+      within(leaveDialog()).getByRole("button", { name: "继续编辑" }),
+    );
+    expect(screen.getByLabelText("客户姓名 *")).toHaveValue("未保存客户");
+    await user.click(screen.getByRole("button", { name: "工作台" }));
+    await user.click(
+      within(leaveDialog()).getByRole("button", { name: "放弃并离开" }),
+    );
+    expect(
+      screen.getByRole("heading", {
+        level: 1,
+        name: "让每一次业务往来，井然有序。",
+      }),
+    ).toBeInTheDocument();
   });
 });
 
-it("protects all navigation while a commerce save fails, then unlocks on explicit cancellation", async () => {
+it("asks before commerce module and page changes, and keeps input after a failed save", async () => {
   const user = userEvent.setup();
   vi.mocked(saveCommerceProduct).mockRejectedValue(new Error("Duplicate SKU"));
   render(<App />);
@@ -275,21 +401,24 @@ it("protects all navigation while a commerce save fails, then unlocks on explici
   await user.type(screen.getByLabelText("产品编号 *"), "KEPT");
   await user.type(screen.getByLabelText("产品名称 *"), "Unsaved");
   await user.type(screen.getByLabelText("计量单位 *"), "pcs");
-  for (const name of [
-    "工作台",
-    "客户管理",
-    "产品与知识库",
-    "跟进日历",
-    "报价单",
-    "产品档案",
-    "新建产品",
-  ])
-    expect(screen.getByRole("button", { name })).toBeDisabled();
-  await user.click(screen.getByRole("button", { name: "保存" }));
+  expect(screen.getByRole("button", { name: "新建产品" })).toBeEnabled();
+  await user.click(screen.getByRole("button", { name: "报价单" }));
+  await user.click(
+    within(leaveDialog()).getByRole("button", { name: "保存后离开" }),
+  );
   expect(await screen.findByRole("alert")).toHaveTextContent("Duplicate SKU");
   expect(screen.getByLabelText("产品名称 *")).toHaveValue("Unsaved");
-  expect(screen.getByRole("button", { name: "产品与知识库" })).toBeDisabled();
-  await user.click(screen.getByRole("button", { name: "取消并放弃输入" }));
-  expect(screen.getByRole("button", { name: "产品与知识库" })).toBeEnabled();
-  expect(screen.getByRole("button", { name: "报价单" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "产品档案" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await user.click(screen.getByRole("button", { name: "跟进日历" }));
+  await user.click(
+    within(leaveDialog()).getByRole("button", { name: "放弃并离开" }),
+  );
+  expect(screen.getByRole("button", { name: "跟进日历" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  expect(saveCommerceProduct).toHaveBeenCalledOnce();
 });

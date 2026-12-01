@@ -993,3 +993,141 @@ fn rejects_the_working_database_and_its_symlink_without_writing() {
 }
 
 mod commerce;
+
+#[test]
+fn unpadded_dates_are_normalized_and_reminder_does_not_panic() {
+    let root = TempData::new();
+    save_customer(root.0.clone(), customer("Alice")).expect("customer");
+    let customer_id = first_customer_id(&root);
+    for due_at in ["2026-9-27T8:05", "2026-12-31T23:59", "2027-1-1T0:00"] {
+        save_follow_up_task(
+            root.0.clone(),
+            FollowUpTaskInput {
+                id: None,
+                customer_id,
+                inquiry_id: None,
+                due_at: due_at.into(),
+                content: "Follow up".into(),
+            },
+        )
+        .expect("task");
+    }
+    let due_ats: Vec<String> = business_snapshot(root.0.clone())
+        .expect("snapshot")
+        .tasks
+        .into_iter()
+        .map(|task| task.due_at)
+        .collect();
+    assert_eq!(
+        due_ats,
+        ["2026-09-27T08:05", "2026-12-31T23:59", "2027-01-01T00:00"]
+    );
+    assert!(
+        due_reminder(root.0.clone(), "2026-9-27".into(), "2026-9-27T8:59".into())
+            .expect("before reminder")
+            .is_none()
+    );
+    let reminder = due_reminder(root.0.clone(), "2026-9-27".into(), "2026-9-27T9:00".into())
+        .expect("reminder")
+        .expect("summary");
+    assert_eq!(reminder.local_date, "2026-09-27");
+    assert_eq!((reminder.due_today, reminder.overdue), (1, 0));
+    let new_year = due_reminder(root.0.clone(), "2027-1-1".into(), "2027-01-01T9:00".into())
+        .expect("new year")
+        .expect("summary");
+    assert_eq!((new_year.due_today, new_year.overdue), (1, 2));
+    mark_reminder_sent(root.0.clone(), "2026-9-27".into()).expect("mark sent");
+    assert!(due_reminder(
+        root.0.clone(),
+        "2026-09-27".into(),
+        "2026-09-27T10:00".into()
+    )
+    .expect("deduplicated")
+    .is_none());
+}
+
+#[test]
+fn invalid_or_inconsistent_local_dates_are_rejected() {
+    let root = TempData::new();
+    save_customer(root.0.clone(), customer("Alice")).expect("customer");
+    let customer_id = first_customer_id(&root);
+    for due_at in ["2026-02-30T09:00", "2026-09-27T9:60", "2026-09-27"] {
+        assert!(save_follow_up_task(
+            root.0.clone(),
+            FollowUpTaskInput {
+                id: None,
+                customer_id,
+                inquiry_id: None,
+                due_at: due_at.into(),
+                content: "Follow up".into(),
+            },
+        )
+        .is_err());
+    }
+    assert!(business_snapshot(root.0.clone())
+        .expect("snapshot")
+        .tasks
+        .is_empty());
+    for (date, time) in [
+        ("2026-02-30", "2026-02-30T09:00"),
+        ("2026-09-27", "2026-09-27T24:00"),
+        ("2026-09-27", "2026-09-28T09:00"),
+        ("2026-9-27", "2026-09-2T09:00"),
+        ("99999-1-1", "2026-09-27T09:00"),
+        ("2026/09/27", "2026-09-27T09:00"),
+    ] {
+        assert!(
+            due_reminder(root.0.clone(), date.into(), time.into()).is_err(),
+            "{date} {time}"
+        );
+    }
+}
+
+#[test]
+fn unpadded_sample_dates_compare_by_calendar_day() {
+    let root = TempData::new();
+    save_customer(root.0.clone(), customer("Alice")).expect("customer");
+    let customer_id = first_customer_id(&root);
+    save_sample(
+        root.0.clone(),
+        SampleInput {
+            id: None,
+            customer_id,
+            inquiry_id: None,
+            product: "Widget".into(),
+            quantity: 1,
+            requested_on: "2026-9-20".into(),
+            notes: String::new(),
+        },
+    )
+    .expect("sample");
+    let sample_id = business_snapshot(root.0.clone()).expect("snapshot").samples[0].id;
+    let progress = |stage: &str, occurred_on: &str| {
+        append_sample_progress(
+            root.0.clone(),
+            SampleProgressInput {
+                sample_id,
+                stage: stage.into(),
+                occurred_on: occurred_on.into(),
+                notes: String::new(),
+            },
+        )
+    };
+    progress("preparing", "2026-9-22").expect("preparing");
+    let error = progress("sent", "2026-09-3").expect_err("earlier calendar day");
+    assert!(error.contains("不能早于"));
+    progress("sent", "2026-10-1").expect("next month");
+    progress("received", "2027-1-2").expect("next year");
+
+    let sample = &business_snapshot(root.0.clone()).expect("snapshot").samples[0];
+    assert_eq!(sample.requested_on, "2026-09-20");
+    let dates: Vec<&str> = sample
+        .progress
+        .iter()
+        .map(|entry| entry.occurred_on.as_str())
+        .collect();
+    assert_eq!(
+        dates,
+        ["2026-09-20", "2026-09-22", "2026-10-01", "2027-01-02"]
+    );
+}

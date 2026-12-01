@@ -168,7 +168,7 @@ export function SearchSettingsCard() {
         </div>
         <CardDescription className="leading-6">
           Brave Search
-          API，独立于模型服务，默认关闭。本机模型也需要联网才能公开搜索。目前提供连接测试，线索智搜和网页正文读取尚未实现。
+          API，独立于模型服务，默认关闭。目前提供连接测试，线索智搜和网页正文读取尚未实现。
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">

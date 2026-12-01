@@ -6,7 +6,7 @@
 //! web pages or calls a model.
 
 use super::{answers::product_fields, db_error, open_catalog, read_product};
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -308,11 +308,14 @@ fn normalize(mut report: Report) -> Result<Report, String> {
             .ok_or(format!("{place}已知内容必须填写来源、摘录和日期。"))?;
         evidence.source = text(&evidence.source, &format!("{place}来源"), 300, true)?;
         evidence.excerpt = text(&evidence.excerpt, &format!("{place}来源摘录"), 1000, true)?;
-        let date = NaiveDate::parse_from_str(&evidence.observed_on, "%Y-%m-%d")
-            .map_err(|_| format!("{place}来源日期格式应为 YYYY-MM-DD。"))?;
+        let date = NaiveDate::parse_from_str(evidence.observed_on.trim(), "%Y-%m-%d")
+            .ok()
+            .filter(|date| date.year() >= 1)
+            .ok_or_else(|| format!("{place}来源日期格式应为 YYYY-MM-DD。"))?;
         if date > max_day {
             return Err(format!("{place}来源日期不能晚于今天。"));
         }
+        evidence.observed_on = date.format("%Y-%m-%d").to_string();
         if evidence.kind == EvidenceKind::ProductArchive {
             if subject.role != Role::Own || subject.product_id.is_none() {
                 return Err(format!(

@@ -9,6 +9,10 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import {
+  useGuardedNavigation,
+  useNavigationSaving,
+} from "@/components/ui/unsaved-changes";
+import {
   catalogError,
   getCatalogSnapshot,
   type CatalogSnapshot,
@@ -19,11 +23,9 @@ import { KnowledgeWorkspace } from "./KnowledgeWorkspace";
 import { AnswerWorkspace } from "./AnswerWorkspace";
 import { CompetitorWorkspace } from "./CompetitorWorkspace";
 
-export function CatalogWorkspace({
-  onEditing,
-}: {
-  onEditing?: (editing: boolean) => void;
-} = {}) {
+export function CatalogWorkspace() {
+  const guard = useGuardedNavigation();
+  const saving = useNavigationSaving();
   const [section, setSection] = useState<
     "products" | "knowledge" | "answers" | "competitors"
   >("products");
@@ -32,11 +34,9 @@ export function CatalogWorkspace({
   const [error, setError] = useState("");
   const [editing, setEditing] = useState(false);
   const generation = useRef(0);
-
-  useEffect(() => {
-    onEditing?.(editing);
-  }, [editing, onEditing]);
-  useEffect(() => () => onEditing?.(false), [onEditing]);
+  const navigate = (next: typeof section) => {
+    if (next !== section) guard(() => setSection(next));
+  };
 
   const refresh = useCallback(async () => {
     const request = ++generation.current;
@@ -89,8 +89,8 @@ export function CatalogWorkspace({
         <Button
           variant={section === "products" ? "default" : "outline"}
           aria-pressed={section === "products"}
-          disabled={editing}
-          onClick={() => setSection("products")}
+          disabled={saving}
+          onClick={() => navigate("products")}
         >
           <Package aria-hidden="true" />
           产品档案
@@ -98,8 +98,8 @@ export function CatalogWorkspace({
         <Button
           variant={section === "knowledge" ? "default" : "outline"}
           aria-pressed={section === "knowledge"}
-          disabled={editing}
-          onClick={() => setSection("knowledge")}
+          disabled={saving}
+          onClick={() => navigate("knowledge")}
         >
           <BookOpen aria-hidden="true" />
           知识资料
@@ -107,8 +107,8 @@ export function CatalogWorkspace({
         <Button
           variant={section === "answers" ? "default" : "outline"}
           aria-pressed={section === "answers"}
-          disabled={editing}
-          onClick={() => setSection("answers")}
+          disabled={saving}
+          onClick={() => navigate("answers")}
         >
           <FileQuestionMark aria-hidden="true" />
           问答草稿
@@ -116,18 +116,13 @@ export function CatalogWorkspace({
         <Button
           variant={section === "competitors" ? "default" : "outline"}
           aria-pressed={section === "competitors"}
-          disabled={editing}
-          onClick={() => setSection("competitors")}
+          disabled={saving}
+          onClick={() => navigate("competitors")}
         >
           <Columns3 aria-hidden="true" />
           竞品对比
         </Button>
       </div>
-      {editing && (
-        <p className="text-xs text-muted-foreground">
-          请先保存或取消当前编辑，再切换页面。
-        </p>
-      )}
       {loading && !snapshot ? (
         <Card className="shadow-none">
           <CardContent className="p-6">
