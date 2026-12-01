@@ -18,6 +18,7 @@ vi.mock("@/lib/leads", async (original) => ({
   markLeadCandidate: vi.fn(),
   setLeadCandidateStatus: vi.fn(),
   listLeadCandidates: vi.fn(),
+  listLeadReviews: vi.fn(),
 }));
 vi.mock("@/lib/search", async (original) => ({
   ...(await original<typeof import("@/lib/search")>()),
@@ -95,6 +96,7 @@ beforeEach(() => {
   vi.mocked(leads.searchLeads).mockResolvedValue(result);
   vi.mocked(leads.listLeadSearches).mockResolvedValue([]);
   vi.mocked(leads.listLeadCandidates).mockResolvedValue([]);
+  vi.mocked(leads.listLeadReviews).mockResolvedValue([]);
   vi.mocked(leads.markLeadCandidate).mockResolvedValue(candidate);
   vi.mocked(leads.setLeadCandidateStatus).mockResolvedValue({
     ...candidate,

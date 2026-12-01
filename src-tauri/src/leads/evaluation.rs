@@ -1,0 +1,852 @@
+//! Lead evaluation (#22): explainable, rule-based fit grading, human review and
+//! explicit conversion to a customer.
+//!
+//! Scores are recomputable from the stored rules and evidence. Missing evidence is shown
+//! as unknown, never as a mismatch, and nothing here is a credit or deal-probability score.
+
+use super::{
+    customers, db_error, matches, open, read_candidate, registrable, BuyerType, Candidate,
+    Criteria, CustomerMatch, Evidence, COUNTRIES, DIRECTORIES,
+};
+use crate::storage::CustomerInput;
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
+
+pub const RULE_VERSION: &str = "lead-rules-v1";
+/// Placeholder for the required customer name when no real contact is known.
+pub const UNKNOWN_CONTACT: &str = "联系人未知";
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Dimension {
+    Product,
+    Market,
+    BuyerType,
+    Verifiable,
+}
+
+impl Dimension {
+    fn weight(self) -> u32 {
+        match self {
+            Self::Product => 40,
+            Self::Market => 25,
+            Self::BuyerType => 25,
+            Self::Verifiable => 10,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Product => "产品/用途匹配",
+            Self::Market => "目标市场",
+            Self::BuyerType => "买家类型",
+            Self::Verifiable => "可核验业务线索",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum FindingStatus {
+    Matched,
+    Unknown,
+    Conflict,
+    /// The profile sets no condition for this dimension.
+    NotApplicable,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Citation {
+    pub evidence_index: usize,
+    pub title: String,
+    pub url: String,
+    pub retrieved_at: String,
+    pub excerpt: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Finding {
+    pub dimension: Dimension,
+    pub label: String,
+    pub weight: u32,
+    pub status: FindingStatus,
+    pub explanation: String,
+    pub citations: Vec<Citation>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Grade {
+    A,
+    B,
+    C,
+    /// Too little evidence to grade; this is not a negative judgement.
+    NeedsVerification,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Assessment {
+    pub rule_version: String,
+    pub findings: Vec<Finding>,
+    /// Weight of matched dimensions over applicable weight, 0–100.
+    pub match_score: u32,
+    /// Weight of dimensions with any evidence (matched or conflicting), 0–100.
+    pub evidence_score: u32,
+    pub grade: Grade,
+    pub conflicts: Vec<String>,
+    pub next_steps: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleSet {
+    pub version: &'static str,
+    pub weights: Vec<(Dimension, &'static str, u32)>,
+    pub thresholds: Vec<&'static str>,
+    pub missing: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Priority {
+    High,
+    Normal,
+    Low,
+}
+
+impl Priority {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::High => "high",
+            Self::Normal => "normal",
+            Self::Low => "low",
+        }
+    }
+
+    fn parse(value: &str) -> Self {
+        match value {
+            "high" => Self::High,
+            "low" => Self::Low,
+            _ => Self::Normal,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Review {
+    pub priority: Priority,
+    pub reason: String,
+    pub note: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewInput {
+    pub priority: Priority,
+    pub reason: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum LinkMode {
+    Created,
+    Linked,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomerLink {
+    pub customer_id: i64,
+    pub customer_name: String,
+    pub mode: LinkMode,
+    pub linked_at: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredEvaluation {
+    pub profile: Criteria,
+    pub assessment: Assessment,
+    pub evaluated_at: String,
+    /// Evidence or rules changed since this evaluation.
+    pub stale: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeadReview {
+    pub candidate_id: i64,
+    pub evaluation: Option<StoredEvaluation>,
+    pub review: Option<Review>,
+    pub link: Option<CustomerLink>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversionPreview {
+    pub candidate: Candidate,
+    pub draft: CustomerInput,
+    pub duplicates: Vec<CustomerMatch>,
+    pub link: Option<CustomerLink>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(
+    tag = "mode",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ConvertInput {
+    Create { customer: CustomerInput },
+    Link { customer_id: i64 },
+}
+
+pub(crate) fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE lead_evaluations (
+            candidate_id INTEGER PRIMARY KEY REFERENCES lead_candidates(id) ON DELETE CASCADE,
+            profile TEXT NOT NULL,
+            evidence_hash TEXT NOT NULL,
+            rule_version TEXT NOT NULL,
+            result TEXT NOT NULL,
+            evaluated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+         );
+         CREATE TABLE lead_reviews (
+            candidate_id INTEGER PRIMARY KEY REFERENCES lead_candidates(id) ON DELETE CASCADE,
+            priority TEXT NOT NULL CHECK (priority IN ('high','normal','low')),
+            reason TEXT NOT NULL,
+            note TEXT NOT NULL,
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+         );
+         CREATE TABLE lead_customer_links (
+            candidate_id INTEGER PRIMARY KEY REFERENCES lead_candidates(id) ON DELETE RESTRICT,
+            customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
+            mode TEXT NOT NULL CHECK (mode IN ('created','linked')),
+            linked_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+         );",
+    )
+}
+
+pub fn rules() -> RuleSet {
+    RuleSet {
+        version: RULE_VERSION,
+        weights: [
+            Dimension::Product,
+            Dimension::Market,
+            Dimension::BuyerType,
+            Dimension::Verifiable,
+        ]
+        .into_iter()
+        .map(|d| (d, d.label(), d.weight()))
+        .collect(),
+        thresholds: vec![
+            "证据充分度 < 50：待核实（不评级）",
+            "存在矛盾：最高 C",
+            "匹配度 ≥ 75：A",
+            "匹配度 ≥ 50：B",
+            "其余：C",
+        ],
+        missing: "画像未设定的维度不计入；查不到证据记为未知，不扣分，只降低证据充分度。",
+    }
+}
+
+const BUYER_WORDS: [(BuyerType, &[&str]); 5] = [
+    (
+        BuyerType::Importer,
+        &["importer", "import", "importing", "importeur"],
+    ),
+    (
+        BuyerType::Distributor,
+        &["distributor", "distribution", "distributing", "vertrieb"],
+    ),
+    (
+        BuyerType::Wholesaler,
+        &["wholesaler", "wholesale", "großhandel", "grosshandel"],
+    ),
+    (
+        BuyerType::Retailer,
+        &["retailer", "retail", "shop", "store"],
+    ),
+    (
+        BuyerType::Manufacturer,
+        &["manufacturer", "manufacturing", "factory", "hersteller"],
+    ),
+];
+
+const STOP_WORDS: [&str; 8] = ["and", "for", "the", "with", "of", "pro", "new", "set"];
+
+fn text_of(evidence: &Evidence) -> String {
+    format!(" {} {} ", evidence.title, evidence.description).to_lowercase()
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.chars().count() >= 3 && !STOP_WORDS.contains(w))
+        .map(str::to_string)
+        .collect()
+}
+
+fn contains_word(text: &str, word: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric())
+        .any(|w| w == word || w.strip_suffix('s') == Some(word))
+}
+
+fn cite(index: usize, evidence: &Evidence, needle: &str) -> Citation {
+    let haystack = format!("{} {}", evidence.title, evidence.description);
+    let lower = haystack.to_lowercase();
+    let excerpt = match lower.find(needle) {
+        Some(at) => {
+            let start = lower[..at]
+                .char_indices()
+                .rev()
+                .nth(40)
+                .map_or(0, |(i, _)| i);
+            haystack
+                .get(start..)
+                .unwrap_or(&haystack)
+                .chars()
+                .take(160)
+                .collect()
+        }
+        None => haystack.chars().take(160).collect(),
+    };
+    Citation {
+        evidence_index: index,
+        title: evidence.title.clone(),
+        url: evidence.url.clone(),
+        retrieved_at: evidence.retrieved_at.clone(),
+        excerpt,
+    }
+}
+
+/// ccTLD for a country code; GB sites use `.uk`.
+fn country_tld(code: &str) -> String {
+    if code == "GB" {
+        "uk".into()
+    } else {
+        code.to_lowercase()
+    }
+}
+
+fn finding(
+    dimension: Dimension,
+    status: FindingStatus,
+    explanation: String,
+    citations: Vec<Citation>,
+) -> Finding {
+    Finding {
+        dimension,
+        label: dimension.label().into(),
+        weight: dimension.weight(),
+        status,
+        explanation,
+        citations,
+    }
+}
+
+/// Pure, recomputable rule evaluation of one candidate's evidence against a profile.
+pub fn assess(profile: &Criteria, domain: &str, evidence: &[Evidence]) -> Assessment {
+    let texts: Vec<String> = evidence.iter().map(text_of).collect();
+    let mut findings = Vec::new();
+
+    // Product: most profile terms appear in one evidence item.
+    let terms = words(&profile.product);
+    let needed = terms.len().clamp(1, 2);
+    let product_hit = texts.iter().enumerate().find_map(|(i, text)| {
+        let hits: Vec<&String> = terms.iter().filter(|t| contains_word(text, t)).collect();
+        (hits.len() >= needed).then(|| (i, hits.into_iter().cloned().collect::<Vec<_>>()))
+    });
+    findings.push(match (terms.is_empty(), product_hit) {
+        (true, _) => finding(
+            Dimension::Product,
+            FindingStatus::Unknown,
+            "画像中的产品没有可比对的词。".into(),
+            vec![],
+        ),
+        (false, Some((i, hits))) => finding(
+            Dimension::Product,
+            FindingStatus::Matched,
+            format!("搜索摘要提到 {}。", hits.join("、")),
+            vec![cite(i, &evidence[i], &hits[0])],
+        ),
+        (false, None) => finding(
+            Dimension::Product,
+            FindingStatus::Unknown,
+            format!("现有摘要未提到 {}。", terms.join("、")),
+            vec![],
+        ),
+    });
+
+    // Market: the site's country domain or a mention of the country.
+    findings.push(if profile.country.is_empty() {
+        finding(
+            Dimension::Market,
+            FindingStatus::NotApplicable,
+            "画像未限定国家。".into(),
+            vec![],
+        )
+    } else {
+        let name = COUNTRIES
+            .iter()
+            .find(|(c, _)| *c == profile.country)
+            .map_or(profile.country.as_str(), |(_, n)| *n);
+        let tld = domain.rsplit('.').next().unwrap_or("");
+        let other_country = COUNTRIES
+            .iter()
+            .find(|(c, _)| *c != profile.country && country_tld(c) == tld)
+            .map(|(_, n)| *n);
+        let mention = texts.iter().position(|t| {
+            t.contains(&format!(" {} ", name.to_lowercase())) || t.contains(&name.to_lowercase())
+        });
+        match (tld == country_tld(&profile.country), mention, other_country) {
+            (true, _, _) => finding(
+                Dimension::Market,
+                FindingStatus::Matched,
+                format!("网站使用 .{tld} 国家域名。"),
+                vec![],
+            ),
+            (false, Some(i), _) => finding(
+                Dimension::Market,
+                FindingStatus::Matched,
+                format!("搜索摘要提到 {name}。"),
+                vec![cite(i, &evidence[i], &name.to_lowercase())],
+            ),
+            (false, None, Some(other)) => finding(
+                Dimension::Market,
+                FindingStatus::Conflict,
+                format!("网站使用 .{tld}（{other}）域名，摘要未提到目标国家 {name}。"),
+                vec![],
+            ),
+            (false, None, None) => finding(
+                Dimension::Market,
+                FindingStatus::Unknown,
+                format!("现有摘要无法确认是否在 {name} 经营。"),
+                vec![],
+            ),
+        }
+    });
+
+    // Buyer type: role words in the summaries.
+    findings.push(
+        match BUYER_WORDS.iter().find(|(t, _)| *t == profile.buyer_type) {
+            None => finding(
+                Dimension::BuyerType,
+                FindingStatus::NotApplicable,
+                "画像未限定买家类型。".into(),
+                vec![],
+            ),
+            Some((_, synonyms)) => {
+                let hit = texts.iter().enumerate().find_map(|(i, text)| {
+                    synonyms
+                        .iter()
+                        .find(|w| contains_word(text, w))
+                        .map(|w| (i, *w))
+                });
+                match hit {
+                    Some((i, word)) => finding(
+                        Dimension::BuyerType,
+                        FindingStatus::Matched,
+                        format!("搜索摘要出现「{word}」。"),
+                        vec![cite(i, &evidence[i], word)],
+                    ),
+                    None => finding(
+                        Dimension::BuyerType,
+                        FindingStatus::Unknown,
+                        "现有摘要无法确认买家类型。".into(),
+                        vec![],
+                    ),
+                }
+            }
+        },
+    );
+
+    // Verifiable: an own company site with a described page.
+    let described = evidence
+        .iter()
+        .position(|e| !e.description.trim().is_empty());
+    findings.push(match (DIRECTORIES.contains(&domain), described) {
+        (false, Some(i)) => finding(
+            Dimension::Verifiable,
+            FindingStatus::Matched,
+            format!("有企业网站 {domain}，共 {} 条搜索来源。", evidence.len()),
+            vec![cite(i, &evidence[i], "")],
+        ),
+        _ => finding(
+            Dimension::Verifiable,
+            FindingStatus::Unknown,
+            "缺少可核验的企业网站描述。".into(),
+            vec![],
+        ),
+    });
+
+    let applicable: u32 = findings
+        .iter()
+        .filter(|f| f.status != FindingStatus::NotApplicable)
+        .map(|f| f.weight)
+        .sum();
+    let sum = |pred: &dyn Fn(FindingStatus) -> bool| -> u32 {
+        findings
+            .iter()
+            .filter(|f| pred(f.status))
+            .map(|f| f.weight)
+            .sum()
+    };
+    let percent = |part: u32| {
+        (part * 100 + applicable / 2)
+            .checked_div(applicable)
+            .unwrap_or(0)
+    };
+    let match_score = percent(sum(&|s| s == FindingStatus::Matched));
+    let evidence_score = percent(sum(&|s| {
+        matches!(s, FindingStatus::Matched | FindingStatus::Conflict)
+    }));
+    let conflicts: Vec<String> = findings
+        .iter()
+        .filter(|f| f.status == FindingStatus::Conflict)
+        .map(|f| format!("{}：{}", f.label, f.explanation))
+        .collect();
+    let grade = if evidence_score < 50 {
+        Grade::NeedsVerification
+    } else if !conflicts.is_empty() {
+        Grade::C
+    } else if match_score >= 75 {
+        Grade::A
+    } else if match_score >= 50 {
+        Grade::B
+    } else {
+        Grade::C
+    };
+    let next_steps = findings
+        .iter()
+        .filter(|f| matches!(f.status, FindingStatus::Unknown | FindingStatus::Conflict))
+        .map(|f| match f.dimension {
+            Dimension::Product => format!("查看官网产品页，核实是否经营「{}」。", profile.product),
+            Dimension::Market => "核实企业所在国家和主要销售市场。".into(),
+            Dimension::BuyerType => "核实企业是进口、分销、批发、零售还是生产。".into(),
+            Dimension::Verifiable => "寻找企业自己的官网或公开注册信息。".into(),
+        })
+        .collect();
+    Assessment {
+        rule_version: RULE_VERSION.into(),
+        findings,
+        match_score,
+        evidence_score,
+        grade,
+        conflicts,
+        next_steps,
+    }
+}
+
+fn all_evidence(conn: &Connection, candidate_id: i64) -> Result<(String, Vec<Evidence>), String> {
+    let (domain, raw): (String, String) = conn
+        .query_row(
+            "SELECT domain,evidence FROM lead_candidates WHERE id=?1",
+            [candidate_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(db_error)?
+        .ok_or("线索不存在，请刷新。")?;
+    let evidence = serde_json::from_str(&raw).map_err(|_| "线索的来源记录已损坏。".to_string())?;
+    Ok((domain, evidence))
+}
+
+fn evidence_hash(evidence: &[Evidence]) -> String {
+    let json = serde_json::to_string(evidence).unwrap_or_default();
+    format!("{:x}", Sha256::digest(json.as_bytes()))
+}
+
+/// The conditions of the newest stored search that found this site, if still kept.
+pub fn default_profile(dir: PathBuf, candidate_id: i64) -> Result<Option<Criteria>, String> {
+    let conn = open(dir)?;
+    let (domain, _) = all_evidence(&conn, candidate_id)?;
+    let mut statement = conn
+        .prepare("SELECT criteria,results FROM lead_searches ORDER BY id DESC")
+        .map_err(db_error)?;
+    let rows = statement
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(db_error)?;
+    for row in rows {
+        let (criteria, results) = row.map_err(db_error)?;
+        let urls: Vec<String> = serde_json::from_str::<serde_json::Value>(&results)
+            .ok()
+            .and_then(|v| v.get("results").cloned())
+            .and_then(|v| serde_json::from_value::<Vec<serde_json::Value>>(v).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|r| r.get("url").and_then(|u| u.as_str()).map(str::to_string))
+            .collect();
+        let found = urls.iter().any(|u| {
+            url::Url::parse(u)
+                .ok()
+                .and_then(|u| u.host_str().map(registrable))
+                .is_some_and(|d| d == domain)
+        });
+        if found {
+            return Ok(serde_json::from_str(&criteria).ok());
+        }
+    }
+    Ok(None)
+}
+
+pub fn evaluate(dir: PathBuf, candidate_id: i64, profile: Criteria) -> Result<LeadReview, String> {
+    let profile = super::normalize_criteria(profile)?;
+    let mut conn = open(dir)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_error)?;
+    let (domain, evidence) = all_evidence(&tx, candidate_id)?;
+    let assessment = assess(&profile, &domain, &evidence);
+    tx.execute(
+        "INSERT INTO lead_evaluations(candidate_id,profile,evidence_hash,rule_version,result)
+         VALUES(?1,?2,?3,?4,?5)
+         ON CONFLICT(candidate_id) DO UPDATE SET profile=excluded.profile,
+           evidence_hash=excluded.evidence_hash, rule_version=excluded.rule_version,
+           result=excluded.result, evaluated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+        params![
+            candidate_id,
+            serde_json::to_string(&profile).map_err(|_| "无法保存评估。")?,
+            evidence_hash(&evidence),
+            RULE_VERSION,
+            serde_json::to_string(&assessment).map_err(|_| "无法保存评估。")?,
+        ],
+    )
+    .map_err(db_error)?;
+    let view = review_view(&tx, candidate_id)?;
+    tx.commit().map_err(db_error)?;
+    Ok(view)
+}
+
+fn review_view(conn: &Connection, candidate_id: i64) -> Result<LeadReview, String> {
+    let (_, evidence) = all_evidence(conn, candidate_id)?;
+    let evaluation = conn
+        .query_row(
+            "SELECT profile,evidence_hash,rule_version,result,evaluated_at FROM lead_evaluations
+             WHERE candidate_id=?1",
+            [candidate_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(db_error)?
+        .map(|(profile, hash, version, result, evaluated_at)| {
+            Ok::<_, String>(StoredEvaluation {
+                profile: serde_json::from_str(&profile).map_err(|_| "评估记录已损坏。")?,
+                assessment: serde_json::from_str(&result).map_err(|_| "评估记录已损坏。")?,
+                stale: hash != evidence_hash(&evidence) || version != RULE_VERSION,
+                evaluated_at,
+            })
+        })
+        .transpose()?;
+    let review = conn
+        .query_row(
+            "SELECT priority,reason,note,updated_at FROM lead_reviews WHERE candidate_id=?1",
+            [candidate_id],
+            |r| {
+                Ok(Review {
+                    priority: Priority::parse(&r.get::<_, String>(0)?),
+                    reason: r.get(1)?,
+                    note: r.get(2)?,
+                    updated_at: r.get(3)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(db_error)?;
+    Ok(LeadReview {
+        candidate_id,
+        evaluation,
+        review,
+        link: link_of(conn, candidate_id)?,
+    })
+}
+
+fn link_of(conn: &Connection, candidate_id: i64) -> Result<Option<CustomerLink>, String> {
+    conn.query_row(
+        "SELECT l.customer_id,c.name,c.company,l.mode,l.linked_at FROM lead_customer_links l
+         JOIN customers c ON c.id=l.customer_id WHERE l.candidate_id=?1",
+        [candidate_id],
+        |r| {
+            let name: String = r.get(1)?;
+            let company: String = r.get(2)?;
+            Ok(CustomerLink {
+                customer_id: r.get(0)?,
+                customer_name: if company.is_empty() {
+                    name
+                } else {
+                    format!("{company}（{name}）")
+                },
+                mode: if r.get::<_, String>(3)? == "created" {
+                    LinkMode::Created
+                } else {
+                    LinkMode::Linked
+                },
+                linked_at: r.get(4)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(db_error)
+}
+
+pub fn list_reviews(dir: PathBuf) -> Result<Vec<LeadReview>, String> {
+    let conn = open(dir)?;
+    let ids = conn
+        .prepare(
+            "SELECT id FROM lead_candidates WHERE id IN
+               (SELECT candidate_id FROM lead_evaluations UNION SELECT candidate_id FROM lead_reviews
+                UNION SELECT candidate_id FROM lead_customer_links)",
+        )
+        .map_err(db_error)?
+        .query_map([], |r| r.get::<_, i64>(0))
+        .map_err(db_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(db_error)?;
+    ids.into_iter().map(|id| review_view(&conn, id)).collect()
+}
+
+/// Human priority and reason, kept apart from the rule grade and never overwritten by it.
+pub fn save_review(
+    dir: PathBuf,
+    candidate_id: i64,
+    input: ReviewInput,
+) -> Result<LeadReview, String> {
+    let reason = super::clean(
+        &input.reason,
+        "调整理由",
+        300,
+        input.priority != Priority::Normal,
+    )?;
+    let note = input.note.trim().to_string();
+    if note.chars().count() > 2000 {
+        return Err("人工备注不能超过 2000 字符。".into());
+    }
+    let conn = open(dir)?;
+    all_evidence(&conn, candidate_id)?;
+    conn.execute(
+        "INSERT INTO lead_reviews(candidate_id,priority,reason,note) VALUES(?1,?2,?3,?4)
+         ON CONFLICT(candidate_id) DO UPDATE SET priority=excluded.priority,
+           reason=excluded.reason, note=excluded.note,
+           updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+        params![candidate_id, input.priority.as_str(), reason, note],
+    )
+    .map_err(db_error)?;
+    review_view(&conn, candidate_id)
+}
+
+/// The proposed customer fields and possible duplicates; writes nothing.
+pub fn preview_conversion(dir: PathBuf, candidate_id: i64) -> Result<ConversionPreview, String> {
+    let conn = open(dir)?;
+    let candidate = read_candidate(&conn, candidate_id)?;
+    let country = conn
+        .query_row(
+            "SELECT profile FROM lead_evaluations WHERE candidate_id=?1",
+            [candidate_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(db_error)?
+        .and_then(|p| serde_json::from_str::<Criteria>(&p).ok())
+        .and_then(|p| {
+            COUNTRIES
+                .iter()
+                .find(|(c, _)| *c == p.country)
+                .map(|(_, n)| (*n).to_string())
+        })
+        .unwrap_or_default();
+    let draft = CustomerInput {
+        id: None,
+        name: UNKNOWN_CONTACT.into(),
+        company: candidate.name.chars().take(160).collect(),
+        email: String::new(),
+        phone: String::new(),
+        country,
+        source: "线索智搜".into(),
+        notes: format!(
+            "网站：{}（来自线索智搜，共 {} 条搜索来源；联系人未知，未读取网站）",
+            candidate.domain, candidate.evidence_count
+        ),
+    };
+    let people = customers(&conn)?;
+    let titles: Vec<&str> = candidate
+        .evidence
+        .iter()
+        .map(|e| e.title.as_str())
+        .collect();
+    Ok(ConversionPreview {
+        duplicates: matches(&people, &candidate.domain, &titles),
+        link: link_of(&conn, candidate_id)?,
+        candidate,
+        draft,
+    })
+}
+
+/// Creates or links exactly one customer for a lead, all-or-nothing. Repeating a
+/// conversion returns the existing link and never creates a second customer.
+pub fn convert(dir: PathBuf, candidate_id: i64, input: ConvertInput) -> Result<LeadReview, String> {
+    let mut conn = open(dir)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_error)?;
+    all_evidence(&tx, candidate_id)?;
+    if link_of(&tx, candidate_id)?.is_some() {
+        return review_view(&tx, candidate_id);
+    }
+    let (customer_id, mode) = match input {
+        ConvertInput::Create { mut customer } => {
+            customer.id = None;
+            (
+                crate::storage::insert_customer(&tx, customer)?,
+                LinkMode::Created,
+            )
+        }
+        ConvertInput::Link { customer_id } => {
+            let exists: bool = tx
+                .query_row("SELECT 1 FROM customers WHERE id=?1", [customer_id], |_| {
+                    Ok(true)
+                })
+                .optional()
+                .map_err(db_error)?
+                .unwrap_or(false);
+            if !exists {
+                return Err("要关联的客户不存在，请刷新。".into());
+            }
+            (customer_id, LinkMode::Linked)
+        }
+    };
+    tx.execute(
+        "INSERT INTO lead_customer_links(candidate_id,customer_id,mode) VALUES(?1,?2,?3)",
+        params![
+            candidate_id,
+            customer_id,
+            if mode == LinkMode::Created {
+                "created"
+            } else {
+                "linked"
+            }
+        ],
+    )
+    .map_err(db_error)?;
+    let view = review_view(&tx, candidate_id)?;
+    tx.commit().map_err(db_error)?;
+    Ok(view)
+}
+
+#[cfg(test)]
+mod tests;

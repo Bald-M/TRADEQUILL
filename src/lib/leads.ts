@@ -150,3 +150,153 @@ export async function setLeadCandidateStatus(
 export async function listLeadCandidates(): Promise<LeadCandidate[]> {
   return invoke<LeadCandidate[]>("list_lead_candidates");
 }
+
+// ---- Lead evaluation (#22) ----
+
+export type Dimension = "product" | "market" | "buyer-type" | "verifiable";
+export type FindingStatus =
+  "matched" | "unknown" | "conflict" | "not-applicable";
+export type Grade = "a" | "b" | "c" | "needs-verification";
+export type Priority = "high" | "normal" | "low";
+export type LinkMode = "created" | "linked";
+
+export interface Citation {
+  evidenceIndex: number;
+  title: string;
+  url: string;
+  retrievedAt: string;
+  excerpt: string;
+}
+
+export interface Finding {
+  dimension: Dimension;
+  label: string;
+  weight: number;
+  status: FindingStatus;
+  explanation: string;
+  citations: Citation[];
+}
+
+export interface Assessment {
+  ruleVersion: string;
+  findings: Finding[];
+  matchScore: number;
+  evidenceScore: number;
+  grade: Grade;
+  conflicts: string[];
+  nextSteps: string[];
+}
+
+export interface RuleSet {
+  version: string;
+  weights: [Dimension, string, number][];
+  thresholds: string[];
+  missing: string;
+}
+
+export interface Review {
+  priority: Priority;
+  reason: string;
+  note: string;
+  updatedAt: string;
+}
+
+export interface CustomerLink {
+  customerId: number;
+  customerName: string;
+  mode: LinkMode;
+  linkedAt: string;
+}
+
+export interface LeadReview {
+  candidateId: number;
+  evaluation: {
+    profile: LeadCriteria;
+    assessment: Assessment;
+    evaluatedAt: string;
+    stale: boolean;
+  } | null;
+  review: Review | null;
+  link: CustomerLink | null;
+}
+
+export interface CustomerDraft {
+  id: null;
+  name: string;
+  company: string;
+  email: string;
+  phone: string;
+  country: string;
+  source: string;
+  notes: string;
+}
+
+export interface ConversionPreview {
+  candidate: LeadCandidate;
+  draft: CustomerDraft;
+  duplicates: CustomerMatch[];
+  link: CustomerLink | null;
+}
+
+export const gradeLabels: Record<Grade, string> = {
+  a: "A 级",
+  b: "B 级",
+  c: "C 级",
+  "needs-verification": "待核实",
+};
+
+export const statusLabels: Record<FindingStatus, string> = {
+  matched: "符合",
+  unknown: "未知/待核实",
+  conflict: "矛盾",
+  "not-applicable": "画像未设定",
+};
+
+export const priorityLabels: Record<Priority, string> = {
+  high: "优先跟进",
+  normal: "正常",
+  low: "暂缓",
+};
+
+export async function getLeadRules(): Promise<RuleSet> {
+  return invoke<RuleSet>("lead_rules");
+}
+
+export async function getLeadDefaultProfile(
+  candidateId: number,
+): Promise<LeadCriteria | null> {
+  return invoke<LeadCriteria | null>("lead_default_profile", { candidateId });
+}
+
+export async function evaluateLead(
+  candidateId: number,
+  profile: LeadCriteria,
+): Promise<LeadReview> {
+  return invoke<LeadReview>("evaluate_lead", { candidateId, profile });
+}
+
+export async function listLeadReviews(): Promise<LeadReview[]> {
+  return invoke<LeadReview[]>("list_lead_reviews");
+}
+
+export async function saveLeadReview(
+  candidateId: number,
+  input: { priority: Priority; reason: string; note: string },
+): Promise<LeadReview> {
+  return invoke<LeadReview>("save_lead_review", { candidateId, input });
+}
+
+export async function previewLeadConversion(
+  candidateId: number,
+): Promise<ConversionPreview> {
+  return invoke<ConversionPreview>("preview_lead_conversion", { candidateId });
+}
+
+export async function convertLead(
+  candidateId: number,
+  input:
+    | { mode: "create"; customer: CustomerDraft }
+    | { mode: "link"; customerId: number },
+): Promise<LeadReview> {
+  return invoke<LeadReview>("convert_lead", { candidateId, input });
+}

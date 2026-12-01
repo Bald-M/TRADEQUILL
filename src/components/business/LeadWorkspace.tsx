@@ -30,6 +30,15 @@ import {
   type ResultGroup,
 } from "@/lib/leads";
 import { cancelSearchTest, getSearchStatus } from "@/lib/search";
+import {
+  gradeLabels,
+  listLeadReviews,
+  priorityLabels,
+  type Grade,
+  type LeadReview,
+  type Priority,
+} from "@/lib/leads";
+import { LeadEvaluation } from "./LeadEvaluation";
 
 type Readiness =
   | { kind: "loading" }
@@ -54,6 +63,10 @@ export function LeadWorkspace() {
   const [pool, setPool] = useState<LeadCandidate[] | null>(null);
   const [poolTab, setPoolTab] = useState<CandidateStatus>("saved");
   const [poolFilter, setPoolFilter] = useState("");
+  const [reviews, setReviews] = useState<Map<number, LeadReview>>(new Map());
+  const [gradeFilter, setGradeFilter] = useState<Grade | "none" | "">("");
+  const [priorityFilter, setPriorityFilter] = useState<Priority | "">("");
+  const [expanded, setExpanded] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const searchRequest = useRef(0);
@@ -66,12 +79,14 @@ export function LeadWorkspace() {
   const criteriaKey = JSON.stringify(currentCriteria);
 
   const refreshLists = useCallback(async () => {
-    const [nextHistory, nextPool] = await Promise.all([
+    const [nextHistory, nextPool, nextReviews] = await Promise.all([
       listLeadSearches(),
       listLeadCandidates(),
+      listLeadReviews(),
     ]);
     setHistory(nextHistory);
     setPool(nextPool);
+    setReviews(new Map(nextReviews.map((r) => [r.candidateId, r])));
   }, []);
 
   useEffect(() => {
@@ -210,13 +225,21 @@ export function LeadWorkspace() {
       label: `${name}（${code}）`,
     })),
   ];
-  const visiblePool = (pool ?? []).filter(
-    (c) =>
+  const visiblePool = (pool ?? []).filter((c) => {
+    const review = reviews.get(c.id);
+    const grade = review?.evaluation?.assessment.grade;
+    return (
       c.status === poolTab &&
       `${c.name} ${c.domain}`
         .toLowerCase()
-        .includes(poolFilter.trim().toLowerCase()),
-  );
+        .includes(poolFilter.trim().toLowerCase()) &&
+      (gradeFilter === "" ||
+        (gradeFilter === "none" ? !grade : grade === gradeFilter)) &&
+      (priorityFilter === "" ||
+        (review?.review?.priority ?? "normal") === priorityFilter)
+    );
+  });
+  const filtering = Boolean(poolFilter.trim() || gradeFilter || priorityFilter);
 
   return (
     <div className="space-y-6">
@@ -461,6 +484,45 @@ export function LeadWorkspace() {
               {(pool ?? []).filter((c) => c.status === tab).length}）
             </Button>
           ))}
+          <div className="min-w-36 space-y-1.5">
+            <label id="lead-grade-filter" className="text-sm font-medium">
+              评估分级
+            </label>
+            <SelectField
+              aria-labelledby="lead-grade-filter"
+              value={gradeFilter}
+              options={[
+                { value: "", label: "全部" },
+                ...(Object.keys(gradeLabels) as Grade[]).map((value) => ({
+                  value,
+                  label: gradeLabels[value],
+                })),
+                { value: "none", label: "未评估" },
+              ]}
+              onValueChange={(value) =>
+                setGradeFilter(value as Grade | "none" | "")
+              }
+            />
+          </div>
+          <div className="min-w-36 space-y-1.5">
+            <label id="lead-priority-filter" className="text-sm font-medium">
+              人工优先级
+            </label>
+            <SelectField
+              aria-labelledby="lead-priority-filter"
+              value={priorityFilter}
+              options={[
+                { value: "", label: "全部" },
+                ...(Object.keys(priorityLabels) as Priority[]).map((value) => ({
+                  value,
+                  label: priorityLabels[value],
+                })),
+              ]}
+              onValueChange={(value) =>
+                setPriorityFilter(value as Priority | "")
+              }
+            />
+          </div>
           <div className="min-w-48 flex-1">
             <Field id="lead-pool-filter" label="检索线索池">
               <Input
@@ -479,7 +541,7 @@ export function LeadWorkspace() {
           )
         ) : visiblePool.length === 0 ? (
           <p className="rounded-md border border-dashed p-6 text-sm text-muted-foreground">
-            {poolFilter.trim()
+            {filtering
               ? "没有符合检索条件的线索。"
               : poolTab === "saved"
                 ? "还没有保存的线索。在搜索结果中选择「保存到线索池」。"
@@ -514,6 +576,7 @@ export function LeadWorkspace() {
                         {candidate.status === "saved" ? "忽略" : "恢复到已保存"}
                       </Button>
                     </div>
+                    <ReviewSummary review={reviews.get(candidate.id)} />
                     <Matches matches={candidate.customerMatches} />
                     {candidate.evidence.map((e, index) => (
                       <div key={index} className="border-l-2 pl-3">
@@ -529,6 +592,34 @@ export function LeadWorkspace() {
                         </p>
                       </div>
                     ))}
+                    {candidate.status === "saved" && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-expanded={expanded === candidate.id}
+                        onClick={() =>
+                          setExpanded(
+                            expanded === candidate.id ? null : candidate.id,
+                          )
+                        }
+                      >
+                        {expanded === candidate.id
+                          ? "收起评估"
+                          : "评估与转为客户"}
+                      </Button>
+                    )}
+                    {expanded === candidate.id && (
+                      <LeadEvaluation
+                        candidate={candidate}
+                        review={reviews.get(candidate.id) ?? null}
+                        countries={countries}
+                        onChanged={(next) =>
+                          setReviews((current) =>
+                            new Map(current).set(next.candidateId, next),
+                          )
+                        }
+                      />
+                    )}
                   </CardContent>
                 </Card>
               </li>
@@ -620,5 +711,28 @@ function ResultCard({
         </div>
       </CardContent>
     </Card>
+  );
+}
+
+/** Rule grade and the human decision, shown side by side and never merged. */
+function ReviewSummary({ review }: { review: LeadReview | undefined }) {
+  if (!review) return null;
+  const assessment = review.evaluation?.assessment;
+  return (
+    <p className="flex flex-wrap gap-2 text-xs">
+      {assessment && (
+        <Badge variant="outline">
+          规则：{gradeLabels[assessment.grade]} · 匹配 {assessment.matchScore} ·
+          证据 {assessment.evidenceScore}
+          {review.evaluation?.stale ? " · 已过期" : ""}
+        </Badge>
+      )}
+      {review.review && review.review.priority !== "normal" && (
+        <Badge variant="outline">
+          人工：{priorityLabels[review.review.priority]}
+        </Badge>
+      )}
+      {review.link && <Badge variant="secondary">已转为客户</Badge>}
+    </p>
   );
 }
