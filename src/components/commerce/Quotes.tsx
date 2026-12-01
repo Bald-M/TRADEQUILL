@@ -120,6 +120,7 @@ function SellerForm({
   const [value, setValue] = useState(seller);
   return (
     <SaveForm
+      value={value}
       save={() => saveSeller(value)}
       refresh={refresh}
       onDone={done}
@@ -182,6 +183,7 @@ function QuoteForm({
     setForm((current) => ({ ...current, [key]: value }));
   return (
     <SaveForm
+      value={form}
       label="保存并预览报价"
       save={async () => {
         savedId.current = await saveStructuredQuote({

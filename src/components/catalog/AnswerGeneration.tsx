@@ -4,6 +4,7 @@ import {
   cancelAiTest,
   errorText,
   getAiStatus,
+  providerEndpoints,
   providerLabels,
   type AiStatus,
 } from "@/lib/ai";
@@ -164,16 +165,16 @@ export function AnswerGeneration({
     }
   };
 
+  const credential = status?.credentials.find(
+    (c) => c.provider === status.settings.provider,
+  );
   const ready =
     status &&
     status.settings.enabled &&
-    status.endpoint &&
     !status.settingsError &&
-    !status.credentialError &&
+    !credential?.error &&
     !status.testRunning &&
-    (status.credentialStored ||
-      (status.settings.provider === "openai-compatible" &&
-        status.processing === "local"));
+    credential?.stored;
   return (
     <section
       aria-label="可选模型生成"
@@ -200,15 +201,10 @@ export function AnswerGeneration({
         <div className="space-y-2 break-words text-sm">
           <p>
             {providerLabels[status.settings.provider]} · {status.settings.model}{" "}
-            ·{" "}
-            {status.processing === "local"
-              ? "本机处理"
-              : status.processing === "remote"
-                ? "远端处理"
-                : "接口未配置"}
+            · 远端处理（发送到服务商）
           </p>
           <p className="break-all text-xs text-muted-foreground">
-            {status.endpoint ?? "接口未配置"}
+            {providerEndpoints[status.settings.provider]}
           </p>
           <p className="whitespace-pre-wrap break-words">
             将发送问题：{context.question}
@@ -227,7 +223,7 @@ export function AnswerGeneration({
             </p>
           )}
           {status.settingsError && <p>{status.settingsError}</p>}
-          {status.credentialError && <p>{status.credentialError}</p>}
+          {credential?.error && <p>{credential.error}</p>}
           <Button
             type="button"
             disabled={!ready || disabled || active.current}

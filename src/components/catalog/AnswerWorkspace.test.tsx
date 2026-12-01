@@ -528,24 +528,24 @@ it("refuses an append that would exceed the body limit without changing typed te
 const modelStatus: AiStatus = {
   settings: {
     enabled: true,
-    provider: "openai-compatible",
-    model: "synthetic-local-model",
-    baseUrl: "http://localhost:1234/v1",
+    provider: "deepseek",
+    model: "synthetic-model",
   },
-  endpoint: "http://localhost:1234/v1",
-  processing: "local",
-  credentialStored: false,
+  credentials: [
+    { provider: "deepseek", stored: true, error: null },
+    { provider: "openai", stored: false, error: null },
+    { provider: "anthropic", stored: false, error: null },
+  ],
   settingsError: null,
-  credentialError: null,
   testRunning: false,
 };
 const modelPreview: api.GeneratedAnswerPreview = {
   body: "模型辅助草稿\nMOQ：50 件 [1]",
   generation: {
-    provider: "openai-compatible",
-    model: "synthetic-local-model",
+    provider: "deepseek",
+    model: "synthetic-model",
     reportedModel: null,
-    endpoint: "http://localhost:1234/v1",
+    endpoint: "https://api.deepseek.com",
     generatedAt: "2026-12-01T00:00:00Z",
     inputTokens: 30,
     outputTokens: 20,
@@ -572,7 +572,10 @@ it("reviews the selected payload and explicitly adopts a model preview before sa
   expect(getAiStatus).not.toHaveBeenCalled();
   expect(api.generateKnowledgeAnswer).not.toHaveBeenCalled();
   await reviewModel();
-  expect(screen.getByText(/本机处理/)).toBeVisible();
+  expect(
+    screen.getByText(/DeepSeek · synthetic-model · 远端处理/),
+  ).toBeVisible();
+  expect(screen.getByText("https://api.deepseek.com")).toBeVisible();
   expect(api.generateKnowledgeAnswer).not.toHaveBeenCalled();
   await sendToModel();
   await screen.findByRole("heading", { name: "生成预览（尚未写入草稿）" });
@@ -602,6 +605,21 @@ it("reviews the selected payload and explicitly adopts a model preview before sa
       generation: modelPreview.generation,
     }),
   );
+});
+
+it("does not send when the vendor in use has no saved key", async () => {
+  vi.mocked(getAiStatus).mockResolvedValue({
+    ...modelStatus,
+    credentials: modelStatus.credentials.map((c) => ({ ...c, stored: false })),
+  });
+  view();
+  await openEditor();
+  await selectSource();
+  await reviewModel();
+  expect(
+    screen.getByRole("button", { name: "发送所选片段并生成预览" }),
+  ).toBeDisabled();
+  expect(api.generateKnowledgeAnswer).not.toHaveBeenCalled();
 });
 
 it("keeps local work available when AI is disabled and does not send anything", async () => {
@@ -739,9 +757,7 @@ it("labels model-assisted history and preserves generation metadata when edited 
     await screen.findByRole("button", { name: "复制答案和引用" }),
   );
   await waitFor(() => expect(writeText).toHaveBeenCalled());
-  expect(vi.mocked(writeText).mock.calls[0][0]).toContain(
-    "synthetic-local-model",
-  );
+  expect(vi.mocked(writeText).mock.calls[0][0]).toContain("synthetic-model");
   expect(vi.mocked(writeText).mock.calls[0][0]).not.toContain("未使用模型");
   await userEvent.click(screen.getByRole("button", { name: "编辑草稿" }));
   await userEvent.click(screen.getByRole("button", { name: "保存问答草稿" }));

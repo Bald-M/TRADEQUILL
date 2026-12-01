@@ -310,7 +310,7 @@ fn restores_all_business_tables_pdf_versions_history_and_attachment_hashes() {
     let expected = business_tables(data.path());
     assert_eq!(
         expected.len(),
-        25,
+        30,
         "all tables except transient previews, including SQLite sequence and residue fixture"
     );
     assert_eq!(expected["competitor_reports"].len(), 1);
@@ -1125,10 +1125,15 @@ fn a_genuine_schema_five_archive_adds_answers_without_changing_saved_records() {
     assert_eq!(expected["knowledge_versions"].len(), 3);
     assert_eq!(expected["knowledge_contents"].len(), 2);
     assert_eq!(expected["knowledge_content_pages"].len(), 3);
-    // Schemas 6 and 7 only append empty answer and competitor report tables; all schema 5 rows
-    // must be identical.
+    // Schemas 6–9 only append empty answer, competitor report and lead tables; all schema 5
+    // rows must be identical.
     expected.insert("knowledge_answers".into(), vec![]);
     expected.insert("competitor_reports".into(), vec![]);
+    expected.insert("lead_searches".into(), vec![]);
+    expected.insert("lead_candidates".into(), vec![]);
+    expected.insert("lead_evaluations".into(), vec![]);
+    expected.insert("lead_reviews".into(), vec![]);
+    expected.insert("lead_customer_links".into(), vec![]);
     let original_database = fs::read(source.path().join(DATABASE)).unwrap();
     let snapshot = tempfile::tempdir().unwrap();
     fs::write(snapshot.path().join(DATABASE), &original_database).unwrap();

@@ -191,6 +191,12 @@ fn unknown_stays_unknown_and_known_needs_evidence() {
         .contains("不能晚于今天"));
 
     let mut r = report();
+    r.cells[0].evidence.as_mut().unwrap().observed_on = "-0001-01-01".into();
+    assert!(save(dir.path(), "report-key-0000006", r)
+        .unwrap_err()
+        .contains("来源日期格式"));
+
+    let mut r = report();
     r.cells[1].price = None;
     assert!(save(dir.path(), "report-key-0000005", r)
         .unwrap_err()
@@ -372,8 +378,12 @@ fn archive_facts_are_checked_on_save_and_flagged_after_product_changes() {
 fn old_evidence_is_flagged_as_stale() {
     let dir = tempfile::tempdir().unwrap();
     let mut r = report();
-    r.cells[0].evidence.as_mut().unwrap().observed_on = "2020-01-01".into();
+    r.cells[0].evidence.as_mut().unwrap().observed_on = "2020-1-1".into();
     let saved = save(dir.path(), "report-key-0000030", r).unwrap();
+    assert_eq!(
+        saved.report.cells[0].evidence.as_ref().unwrap().observed_on,
+        "2020-01-01"
+    );
     assert_eq!(saved.cell_flags[0], CellFlag::Stale);
     assert_eq!(saved.cell_flags[1], CellFlag::Ok);
 }
@@ -397,7 +407,7 @@ fn schema_six_upgrades_to_seven_and_keeps_answers() {
     {
         let conn = rusqlite::Connection::open(&db).unwrap();
         conn.execute_batch(
-            "DROP TABLE competitor_reports;
+            "DROP TABLE lead_customer_links; DROP TABLE lead_reviews; DROP TABLE lead_evaluations; DROP TABLE lead_searches; DROP TABLE lead_candidates; DROP TABLE competitor_reports;
              INSERT INTO knowledge_answers(request_key,payload_hash,data)
                 VALUES('legacy-answer-key-01','h','{}');
              PRAGMA user_version = 6;",
@@ -409,10 +419,10 @@ fn schema_six_upgrades_to_seven_and_keeps_answers() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 7);
+    assert_eq!(version, 9);
     assert!(serde_json::to_string(&status)
         .unwrap()
-        .contains("\"schemaVersion\":7"));
+        .contains("\"schemaVersion\":9"));
     let answers: i64 = conn
         .query_row("SELECT count(*) FROM knowledge_answers", [], |r| r.get(0))
         .unwrap();

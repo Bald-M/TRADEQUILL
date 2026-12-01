@@ -41,12 +41,23 @@ impl Metadata {
                 .as_ref()
                 .is_some_and(|s| s.chars().count() > 200 || s.chars().any(char::is_control))
             || chrono::DateTime::parse_from_rfc3339(&self.generated_at).is_err()
-            || parse_endpoint(&self.endpoint).is_err()
+            || !valid_endpoint(&self.endpoint)
         {
             return Err("模型生成记录无效，请保留正文并重新生成或使用人工草稿。".into());
         }
         Ok(())
     }
+}
+
+/// Records may predate the vendor tabs and name a custom endpoint, so only the
+/// shape is checked: an http(s) URL without embedded credentials.
+fn valid_endpoint(endpoint: &str) -> bool {
+    endpoint.len() <= 300
+        && url::Url::parse(endpoint).is_ok_and(|url| {
+            matches!(url.scheme(), "https" | "http")
+                && url.username().is_empty()
+                && url.password().is_none()
+        })
 }
 
 #[derive(Debug, Serialize)]
@@ -86,22 +97,33 @@ pub fn plan(
 
 fn request(plan: &TestPlan, context: &GenerationContext) -> serde_json::Value {
     let payload = serde_json::to_string(context).expect("serializable answer context");
-    let mut body = serde_json::json!({
-        "model": plan.model,
-        "max_tokens": MAX_OUTPUT_TOKENS,
-        "stream": false,
-        "messages": [{"role":"user", "content":payload}]
-    });
     match plan.provider {
-        Provider::Anthropic => body["system"] = SYSTEM.into(),
-        Provider::OpenaiCompatible => {
-            body["messages"] = serde_json::json!([
-                {"role":"system", "content":SYSTEM},
-                {"role":"user", "content":payload}
-            ]);
+        Provider::Anthropic => serde_json::json!({
+            "model": plan.model,
+            "max_tokens": MAX_OUTPUT_TOKENS,
+            "stream": false,
+            "system": SYSTEM,
+            "messages": [{"role":"user", "content":payload}]
+        }),
+        Provider::Openai | Provider::Deepseek => {
+            let mut body = serde_json::json!({
+                "model": plan.model,
+                "stream": false,
+                "messages": [
+                    {"role":"system", "content":SYSTEM},
+                    {"role":"user", "content":payload}
+                ]
+            });
+            // Newer OpenAI models reject `max_tokens` and take `max_completion_tokens`.
+            let limit = if plan.provider == Provider::Openai {
+                "max_completion_tokens"
+            } else {
+                "max_tokens"
+            };
+            body[limit] = MAX_OUTPUT_TOKENS.into();
+            body
         }
     }
-    body
 }
 
 fn parse(plan: &TestPlan, context: &GenerationContext, raw: &str) -> Result<Preview, String> {
@@ -118,7 +140,7 @@ fn parse(plan: &TestPlan, context: &GenerationContext, raw: &str) -> Result<Prev
             }
             blocks[0]["text"].as_str().ok_or(error)?
         }
-        Provider::OpenaiCompatible => {
+        Provider::Openai | Provider::Deepseek => {
             let choice = &value["choices"][0];
             if choice["finish_reason"] != "stop"
                 || choice["message"]
@@ -133,9 +155,12 @@ fn parse(plan: &TestPlan, context: &GenerationContext, raw: &str) -> Result<Prev
             choice["message"]["content"].as_str().ok_or(error)?
         }
     };
-    let safe = |text: &str| match plan.key.as_deref().filter(|s| !s.is_empty()) {
-        Some(key) => text.replace(key, "[已隐藏]"),
-        None => text.to_string(),
+    let safe = |text: &str| {
+        if plan.key.is_empty() {
+            text.to_string()
+        } else {
+            text.replace(&plan.key, "[已隐藏]")
+        }
     };
     let output: Output = serde_json::from_str(&safe(text)).map_err(|_| error)?;
     if output.facts.len() > 12

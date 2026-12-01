@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
+import {
+  UnsavedChangesProvider,
+  useGuardedNavigation,
+} from "@/components/ui/unsaved-changes";
+import type { CommerceRoute } from "@/lib/commerce";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -117,7 +123,13 @@ describe("commerce persistence and recovery", () => {
       done = vi.fn();
     const user = userEvent.setup();
     render(
-      <SaveForm save={save} refresh={refresh} onDone={done} onCancel={vi.fn()}>
+      <SaveForm
+        value=""
+        save={save}
+        refresh={refresh}
+        onDone={done}
+        onCancel={vi.fn()}
+      >
         <label>
           Record
           <input defaultValue="kept" />
@@ -401,8 +413,7 @@ describe("review regressions", () => {
       const second = screen.getByRole("button", {
         name: kind === "products" ? /P-02 · Second/ : /Supplier B/,
       });
-      expect(second).toBeDisabled();
-      await user.click(second);
+      expect(second).toBeEnabled();
       expect(
         screen.getByLabelText(kind === "products" ? "产品 *" : "供应商 *"),
       ).toHaveTextContent(kind === "products" ? "P-01·Widget" : "Supplier A");
@@ -500,7 +511,13 @@ it("keeps shared select and calendar controls disabled after a committed save un
   const change = vi.fn();
   const user = userEvent.setup();
   render(
-    <SaveForm save={save} refresh={refresh} onDone={vi.fn()} onCancel={vi.fn()}>
+    <SaveForm
+      value=""
+      save={save}
+      refresh={refresh}
+      onDone={vi.fn()}
+      onCancel={vi.fn()}
+    >
       <label htmlFor="currency">币种</label>
       <SelectInput
         id="currency"
@@ -534,4 +551,82 @@ it("keeps shared select and calendar controls disabled after a committed save un
   expect(screen.getByLabelText("费用日期")).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "重试刷新" }));
   expect(save).toHaveBeenCalledOnce();
+});
+
+function NavigableCommerce({ initial }: { initial: CommerceRoute }) {
+  const [route, setRoute] = useState(initial);
+  const guard = useGuardedNavigation();
+  return (
+    <CommerceWorkspace
+      snapshot={{
+        ...related,
+        orders: [order, { ...order, id: 42, number: "SO-000042" }],
+      }}
+      business={business}
+      refresh={vi.fn()}
+      route={route}
+      navigate={(next) => guard(() => setRoute(next))}
+    />
+  );
+}
+
+it.each(["products", "suppliers"] as const)(
+  "protects %s association drafts when changing records",
+  async (kind) => {
+    const user = userEvent.setup();
+    render(
+      <UnsavedChangesProvider>
+        <NavigableCommerce
+          initial={{ kind, id: kind === "products" ? 1 : 21 }}
+        />
+      </UnsavedChangesProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "编辑供货条件" }));
+    await user.type(screen.getByLabelText("供应商货号"), " draft");
+    const other = () =>
+      screen.getByRole("button", {
+        name: kind === "products" ? /P-02 · Second/ : /Supplier B/,
+      });
+    await user.click(other());
+    await user.click(screen.getByRole("button", { name: "继续编辑" }));
+    expect(screen.getByLabelText("供应商货号")).toHaveValue("original draft");
+    await user.click(other());
+    await user.click(screen.getByRole("button", { name: "放弃并离开" }));
+    expect(screen.queryByLabelText("供应商货号")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "关联供货资料" }));
+    expect(
+      screen.getByLabelText(kind === "products" ? "产品 *" : "供应商 *"),
+    ).toHaveTextContent(kind === "products" ? "P-02·Second" : "Supplier B");
+    expect(saveOffer).not.toHaveBeenCalled();
+  },
+);
+
+it("preserves the order editor until the user discards before changing orders", async () => {
+  const user = userEvent.setup();
+  render(
+    <UnsavedChangesProvider>
+      <NavigableCommerce initial={{ kind: "orders", id: 41 }} />
+    </UnsavedChangesProvider>,
+  );
+  await user.click(screen.getByRole("button", { name: "录入 / 更正成本" }));
+  await user.type(
+    screen.getByLabelText("本次成本录入/更正原因 *"),
+    "new costs",
+  );
+  await user.click(screen.getByRole("button", { name: /SO-000042/ }));
+  expect(screen.getByLabelText("本次成本录入/更正原因 *")).toHaveValue(
+    "new costs",
+  );
+  await user.click(screen.getByRole("button", { name: "继续编辑" }));
+  expect(screen.getByLabelText("本次成本录入/更正原因 *")).toHaveValue(
+    "new costs",
+  );
+  await user.click(screen.getByRole("button", { name: /SO-000042/ }));
+  await user.click(screen.getByRole("button", { name: "放弃并离开" }));
+  expect(
+    screen.queryByLabelText("本次成本录入/更正原因 *"),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.getByText("SO-000042", { selector: "[data-slot=card-title]" }),
+  ).toBeVisible();
 });

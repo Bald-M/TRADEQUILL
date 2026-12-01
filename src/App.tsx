@@ -31,12 +31,18 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { CustomerWorkspace } from "@/components/business/CustomerWorkspace";
+import { LeadWorkspace } from "@/components/business/LeadWorkspace";
 import { FollowUpWorkspace } from "@/components/business/FollowUpWorkspace";
 import { CatalogWorkspace } from "@/components/catalog/CatalogWorkspace";
 import { AiSettingsCard } from "@/components/settings/AiSettingsCard";
 import { BackupWorkspace } from "@/components/backup/BackupWorkspace";
 import { SafetyBackupsCard } from "@/components/backup/SafetyBackupsCard";
 import { SearchSettingsCard } from "@/components/settings/SearchSettingsCard";
+import {
+  UnsavedChangesProvider,
+  useGuardedNavigation,
+  useNavigationSaving,
+} from "@/components/ui/unsaved-changes";
 import { useTheme } from "@/hooks/use-theme";
 import { useDailyReminder } from "@/hooks/use-daily-reminder";
 import {
@@ -79,7 +85,20 @@ type BusinessState =
   | { kind: "error"; message: string };
 
 function App() {
-  const [page, setPage] = useState<Page>("overview");
+  return (
+    <UnsavedChangesProvider>
+      <Workspace />
+    </UnsavedChangesProvider>
+  );
+}
+
+function Workspace() {
+  const guard = useGuardedNavigation();
+  const formSaving = useNavigationSaving();
+  const [page, setPageNow] = useState<Page>("overview");
+  const setPage = (next: Page) => {
+    if (next !== page) guard(() => setPageNow(next));
+  };
   const [storage, setStorage] = useState<StorageState>({ kind: "loading" });
   const [business, setBusiness] = useState<BusinessState>({ kind: "idle" });
   const [attempt, setAttempt] = useState(0);
@@ -89,6 +108,9 @@ function App() {
   const [importState, setImportState] = useState<ImportState>({
     kind: "idle",
   });
+  const [customerSection, setCustomerSection] = useState<"records" | "leads">(
+    "records",
+  );
   const [businessSection, setBusinessSection] = useState<
     "followups" | "commerce"
   >("followups");
@@ -116,13 +138,19 @@ function App() {
     }
   }, []);
   const openCommerce = (route: CommerceRoute) => {
-    setCommerceRoute(route);
-    setBusinessSection("commerce");
-    setPage("business");
+    if (
+      page === "business" &&
+      businessSection === "commerce" &&
+      JSON.stringify(route) === JSON.stringify(commerceRoute)
+    )
+      return;
+    guard(() => {
+      setCommerceRoute(route);
+      setBusinessSection("commerce");
+      setPageNow("business");
+    });
   };
 
-  const [catalogEditing, setCatalogEditing] = useState(false);
-  const [commerceEditing, setCommerceEditing] = useState(false);
   const { dark, toggleTheme } = useTheme();
   const activePage = pages.find((item) => item.id === page)!;
   const workspaceBusy =
@@ -131,7 +159,6 @@ function App() {
     storage.kind === "ready" && !workspaceBusy,
     attempt,
   );
-  const catalogNavigationBlocked = page === "catalog" && catalogEditing;
 
   const refreshBusiness = useCallback(async () => {
     const version = snapshotVersion.current;
@@ -216,8 +243,6 @@ function App() {
     setCommerceLoading(false);
     setCommerceRoute({ kind: "products" });
     setBusinessSection("followups");
-    setCatalogEditing(false);
-    setCommerceEditing(false);
     retry();
   }, [retry]);
 
@@ -284,16 +309,7 @@ function App() {
               variant={page === id ? "secondary" : "ghost"}
               className="h-11 w-full justify-start gap-3"
               aria-current={page === id ? "page" : undefined}
-              disabled={
-                (catalogNavigationBlocked && id !== "catalog") ||
-                commerceEditing ||
-                workspaceBusy
-              }
-              aria-describedby={
-                catalogNavigationBlocked && id !== "catalog"
-                  ? "catalog-editing-navigation-note"
-                  : undefined
-              }
+              disabled={formSaving || workspaceBusy}
               onClick={() => setPage(id)}
             >
               <Icon className="size-4" aria-hidden="true" />
@@ -301,18 +317,9 @@ function App() {
             </Button>
           ))}
         </nav>
-        {commerceEditing && (
+        {formSaving && (
           <p role="status" className="mt-3 px-3 text-xs text-muted-foreground">
-            请先保存或取消当前交易编辑，再切换页面。
-          </p>
-        )}
-        {catalogNavigationBlocked && (
-          <p
-            id="catalog-editing-navigation-note"
-            role="status"
-            className="mt-3 px-3 text-xs leading-5 text-muted-foreground"
-          >
-            请先保存或取消当前产品/资料编辑，再切换页面。保存期间请等待完成。
+            正在处理当前输入，完成后可切换页面。
           </p>
         )}
         <div className="mt-auto space-y-4 px-2">
@@ -570,12 +577,42 @@ function App() {
             )}
 
           {page === "customers" && business.kind === "ready" && (
-            <CustomerWorkspace
-              snapshot={business.data}
-              refresh={refreshAll}
-              commerce={commerce ?? undefined}
-              openCommerce={openCommerce}
-            />
+            <div className="space-y-5">
+              <nav aria-label="客户工作区" className="flex flex-wrap gap-2">
+                <Button
+                  variant={
+                    customerSection === "records" ? "default" : "outline"
+                  }
+                  aria-current={
+                    customerSection === "records" ? "page" : undefined
+                  }
+                  onClick={() => setCustomerSection("records")}
+                >
+                  客户档案
+                </Button>
+                <Button
+                  variant={customerSection === "leads" ? "default" : "outline"}
+                  aria-current={
+                    customerSection === "leads" ? "page" : undefined
+                  }
+                  onClick={() => setCustomerSection("leads")}
+                >
+                  线索智搜
+                </Button>
+              </nav>
+              {/* Both stay mounted so switching sections keeps drafts and in-flight searches. */}
+              <div hidden={customerSection !== "records"}>
+                <CustomerWorkspace
+                  snapshot={business.data}
+                  refresh={refreshAll}
+                  commerce={commerce ?? undefined}
+                  openCommerce={openCommerce}
+                />
+              </div>
+              <div hidden={customerSection !== "leads"}>
+                <LeadWorkspace />
+              </div>
+            </div>
           )}
 
           {page === "business" && business.kind === "ready" && (
@@ -588,8 +625,11 @@ function App() {
                   aria-current={
                     businessSection === "followups" ? "page" : undefined
                   }
-                  disabled={commerceEditing}
-                  onClick={() => setBusinessSection("followups")}
+                  disabled={formSaving}
+                  onClick={() => {
+                    if (businessSection !== "followups")
+                      guard(() => setBusinessSection("followups"));
+                  }}
                 >
                   跟进日历
                 </Button>
@@ -600,8 +640,11 @@ function App() {
                   aria-current={
                     businessSection === "commerce" ? "page" : undefined
                   }
-                  disabled={commerceEditing}
-                  onClick={() => setBusinessSection("commerce")}
+                  disabled={formSaving}
+                  onClick={() => {
+                    if (businessSection !== "commerce")
+                      guard(() => setBusinessSection("commerce"));
+                  }}
                 >
                   产品、报价与订单
                 </Button>
@@ -645,7 +688,6 @@ function App() {
                       refresh={refreshAll}
                       route={commerceRoute}
                       navigate={openCommerce}
-                      onEditing={setCommerceEditing}
                     />
                   )}
                 </>
@@ -654,7 +696,7 @@ function App() {
           )}
 
           {page === "catalog" && storage.kind === "ready" && (
-            <CatalogWorkspace onEditing={setCatalogEditing} />
+            <CatalogWorkspace />
           )}
 
           {page === "data" && (

@@ -1,8 +1,29 @@
 use super::*;
 use crate::{
-    ai::tests::{http, openai_settings, serve_once, MemoryStore},
+    ai::tests::{http, serve_once, MemoryStore},
     catalog::answers::{Citation, Reference, Selection},
 };
+
+fn settings(provider: Provider) -> AiSettings {
+    AiSettings {
+        enabled: true,
+        provider,
+        model: "local-model".into(),
+    }
+}
+
+fn store_with_key(provider: Provider) -> MemoryStore {
+    let store = MemoryStore::default();
+    set_credential(&store, provider, "sk-synthetic").unwrap();
+    store
+}
+
+/// A plan for `provider` that talks to a loopback test server instead of the vendor.
+fn loopback_plan(provider: Provider, endpoint: &str) -> TestPlan {
+    let mut plan = plan_request(settings(provider), &store_with_key(provider)).unwrap();
+    plan.endpoint = endpoint.into();
+    plan
+}
 
 fn context() -> GenerationContext {
     GenerationContext {
@@ -40,8 +61,10 @@ fn known() -> serde_json::Value {
 fn sends_only_bounded_reviewed_excerpts_and_keeps_conflict_warning_and_model_record() {
     let (url, server) = serve_once(http("200 OK", &model_reply(known(), "stop")));
     let dir = tempfile::tempdir().unwrap();
-    let settings = save_settings(dir.path(), openai_settings(&url)).unwrap();
-    let plan = plan(dir.path(), &MemoryStore::default(), &settings).unwrap();
+    let saved = save_settings(dir.path(), settings(Provider::Deepseek)).unwrap();
+    let mut plan = plan(dir.path(), &store_with_key(Provider::Deepseek), &saved).unwrap();
+    assert_eq!(plan.endpoint, DEEPSEEK_ENDPOINT);
+    plan.endpoint = url;
     let preview =
         tauri::async_runtime::block_on(run(&AiRuntime::default(), async { Ok((plan, context())) }))
             .unwrap();
@@ -66,12 +89,37 @@ fn sends_only_bounded_reviewed_excerpts_and_keeps_conflict_warning_and_model_rec
 }
 
 #[test]
+fn openai_requests_use_max_completion_tokens() {
+    let request = request(
+        &loopback_plan(Provider::Openai, OPENAI_ENDPOINT),
+        &context(),
+    );
+    assert_eq!(request["max_completion_tokens"], 2048);
+    assert!(request.get("max_tokens").is_none());
+    assert_eq!(request["messages"][0]["role"], "system");
+}
+
+#[test]
+fn saved_records_with_older_custom_endpoints_still_validate() {
+    let mut metadata = Metadata {
+        provider: Provider::Openai,
+        model: "m".into(),
+        reported_model: None,
+        endpoint: "http://localhost:11434/v1".into(),
+        generated_at: "2026-11-30T00:00:00Z".into(),
+        input_tokens: None,
+        output_tokens: None,
+    };
+    metadata.validate().unwrap();
+    metadata.endpoint = "https://user:pass@relay.example/v1".into();
+    assert!(metadata.validate().is_err());
+    metadata.endpoint = "file:///etc/passwd".into();
+    assert!(metadata.validate().is_err());
+}
+
+#[test]
 fn refuses_fabricated_quotes_indices_truncation_tool_calls_and_invalid_output() {
-    let plan = plan_request(
-        openai_settings("http://localhost:1/v1"),
-        &MemoryStore::default(),
-    )
-    .unwrap();
+    let plan = loopback_plan(Provider::Deepseek, "http://localhost:1/v1");
     for output in [
         serde_json::json!({"facts":[{"source":2,"quote":"MOQ：50 件"}],"explanation":"","missing":[],"conflicts":[]}),
         serde_json::json!({"facts":[{"source":1,"quote":"MOQ：1 件"}],"explanation":"","missing":[],"conflicts":[]}),
@@ -90,12 +138,7 @@ fn refuses_fabricated_quotes_indices_truncation_tool_calls_and_invalid_output() 
 
 #[test]
 fn unknown_answer_and_anthropic_contract_are_supported_without_fallback_facts() {
-    let mut plan = plan_request(
-        openai_settings("http://localhost:1/v1"),
-        &MemoryStore::default(),
-    )
-    .unwrap();
-    plan.provider = Provider::Anthropic;
+    let plan = loopback_plan(Provider::Anthropic, "http://localhost:1");
     let request = request(&plan, &context());
     assert_eq!(request["system"], SYSTEM);
     assert_eq!(request["messages"].as_array().unwrap().len(), 1);

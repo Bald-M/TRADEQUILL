@@ -528,7 +528,10 @@ describe("CustomerWorkspace", () => {
         trackingNumber: "QA-29",
       });
       expect(trigger).toHaveAttribute("aria-expanded", "true");
-      expect(screen.getByRole("button", { name: "已保存" })).toBeDisabled();
+      expect(await screen.findByText("物流信息已保存。")).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "保存物流信息" }),
+      ).toBeEnabled();
     });
   });
 });

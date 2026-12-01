@@ -1,3 +1,7 @@
+import {
+  useGuardedNavigation,
+  useNavigationSaving,
+} from "@/components/ui/unsaved-changes";
 import { useEffect, useId, useState } from "react";
 import { Copy, Package, Pencil, Plus } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -22,6 +26,8 @@ export function ProductWorkspace({
   refresh: () => Promise<void>;
   onEditing: (editing: boolean) => void;
 }) {
+  const guard = useGuardedNavigation();
+  const saving = useNavigationSaving();
   const searchId = useId();
   const [query, setQuery] = useState("");
   const [showArchived, setShowArchived] = useState(false);
@@ -113,11 +119,14 @@ export function ProductWorkspace({
               </p>
             </div>
             <Button
-              disabled={editor !== null || busy || committed}
+              disabled={saving || busy || committed}
               onClick={() => {
-                setEditor("create");
-                setError("");
-                setNotice("");
+                if (editor !== "create")
+                  guard(() => {
+                    setEditor("create");
+                    setError("");
+                    setNotice("");
+                  });
               }}
             >
               <Plus aria-hidden="true" />
@@ -189,12 +198,16 @@ export function ProductWorkspace({
                 <button
                   key={item.id}
                   type="button"
-                  disabled={editor !== null || busy || committed}
+                  disabled={saving || busy || committed}
                   aria-pressed={selectedId === item.id}
                   onClick={() => {
-                    setSelectedId(item.id);
-                    setNotice("");
-                    setError("");
+                    if (selectedId === item.id && editor === null) return;
+                    guard(() => {
+                      setEditor(null);
+                      setSelectedId(item.id);
+                      setNotice("");
+                      setError("");
+                    });
                   }}
                   className={`w-full rounded-md border p-3 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60 ${selectedId === item.id ? "border-ring bg-accent" : ""}`}
                 >

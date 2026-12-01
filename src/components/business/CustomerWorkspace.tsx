@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useGuardedNavigation } from "@/components/ui/unsaved-changes";
 import { SelectField } from "@/components/ui/select";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -82,12 +83,30 @@ export function CustomerWorkspace({
   snapshot: BusinessSnapshot;
   refresh: () => Promise<void>;
 }) {
+  const guard = useGuardedNavigation();
   const [filters, setFilters] = useState<InquiryFilters>(emptyFilters);
   const [selectedId, setSelectedId] = useState<number | null>(
     snapshot.customers[0]?.id ?? null,
   );
   const [section, setSection] = useState<Section>("inquiries");
   const [editor, setEditor] = useState<Editor>(null);
+  const edit = (next: NonNullable<Editor>) => {
+    if (editor?.kind === next.kind && editor?.id === next.id) return;
+    guard(() => setEditor(next));
+  };
+  const changeFilters = (next: InquiryFilters) => {
+    const matches = filterInquiries(snapshot.inquiries, next);
+    const nextCustomers = Object.values(next).some(Boolean)
+      ? snapshot.customers.filter((customer) =>
+          matches.some((inquiry) => inquiry.customerId === customer.id),
+        )
+      : snapshot.customers;
+    const nextId = nextCustomers.some((customer) => customer.id === selectedId)
+      ? selectedId
+      : (nextCustomers[0]?.id ?? null);
+    if (nextId === selectedId) setFilters(next);
+    else guard(() => setFilters(next));
+  };
   const completion = useTaskCompletion(snapshot.tasks, refresh);
   const [expandedSamples, setExpandedSamples] = useState(new Set<number>());
   const sampleEditor = useRef<HTMLDivElement>(null);
@@ -113,7 +132,9 @@ export function CustomerWorkspace({
       customers.some((customer) => customer.id === selectedId)
     )
       return;
-    setSelectedId(customers[0]?.id ?? null);
+    const nextId = customers[0]?.id ?? null;
+    if (nextId === selectedId) return;
+    setSelectedId(nextId);
     setEditor(null);
   }, [customers, selectedId]);
 
@@ -169,7 +190,7 @@ export function CustomerWorkspace({
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setFilters(emptyFilters)}
+              onClick={() => changeFilters(emptyFilters)}
               disabled={!filtersActive}
             >
               <X aria-hidden="true" /> 清除筛选
@@ -179,7 +200,7 @@ export function CustomerWorkspace({
             <SelectField
               aria-label="按询盘来源筛选"
               value={filters.source}
-              onValueChange={(source) => setFilters({ ...filters, source })}
+              onValueChange={(source) => changeFilters({ ...filters, source })}
               options={[
                 { value: "", label: "全部来源" },
                 ...options.sources.map((value) => ({ value, label: value })),
@@ -188,7 +209,9 @@ export function CustomerWorkspace({
             <SelectField
               aria-label="按国家或地区筛选"
               value={filters.country}
-              onValueChange={(country) => setFilters({ ...filters, country })}
+              onValueChange={(country) =>
+                changeFilters({ ...filters, country })
+              }
               options={[
                 { value: "", label: "全部国家或地区" },
                 ...options.countries.map((value) => ({ value, label: value })),
@@ -197,7 +220,9 @@ export function CustomerWorkspace({
             <SelectField
               aria-label="按意向产品筛选"
               value={filters.product}
-              onValueChange={(product) => setFilters({ ...filters, product })}
+              onValueChange={(product) =>
+                changeFilters({ ...filters, product })
+              }
               options={[
                 { value: "", label: "全部产品" },
                 ...options.products.map((value) => ({ value, label: value })),
@@ -206,7 +231,7 @@ export function CustomerWorkspace({
             <SelectField
               aria-label="按跟进阶段筛选"
               value={filters.stage}
-              onValueChange={(stage) => setFilters({ ...filters, stage })}
+              onValueChange={(stage) => changeFilters({ ...filters, stage })}
               options={[
                 { value: "", label: "全部阶段" },
                 ...followUpStages.map(([value, label]) => ({ value, label })),
@@ -220,7 +245,7 @@ export function CustomerWorkspace({
         <Card className="h-fit shadow-none">
           <CardHeader className="flex-row items-center justify-between space-y-0 p-4">
             <CardTitle className="text-base">客户</CardTitle>
-            <Button size="sm" onClick={() => setEditor({ kind: "customer" })}>
+            <Button size="sm" onClick={() => edit({ kind: "customer" })}>
               <Plus aria-hidden="true" /> 新建
             </Button>
           </CardHeader>
@@ -232,7 +257,10 @@ export function CustomerWorkspace({
             ) : customers.length === 0 ? (
               <div className="p-4 text-center text-sm text-muted-foreground">
                 <p>没有符合组合筛选的客户。</p>
-                <Button variant="link" onClick={() => setFilters(emptyFilters)}>
+                <Button
+                  variant="link"
+                  onClick={() => changeFilters(emptyFilters)}
+                >
                   清除筛选
                 </Button>
               </div>
@@ -245,10 +273,12 @@ export function CustomerWorkspace({
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => {
-                      setSelectedId(item.id);
-                      setEditor(null);
-                    }}
+                    onClick={() =>
+                      guard(() => {
+                        setSelectedId(item.id);
+                        setEditor(null);
+                      })
+                    }
                     className={`w-full rounded-md border p-3 text-left transition-colors focus-visible:ring-2 focus-visible:ring-ring ${selectedId === item.id ? "bg-secondary" : "hover:bg-muted"}`}
                   >
                     <span className="block truncate text-sm font-medium">
@@ -348,7 +378,7 @@ export function CustomerWorkspace({
                         variant="outline"
                         size="sm"
                         onClick={() =>
-                          setEditor({ kind: "customer", id: customer.id })
+                          edit({ kind: "customer", id: customer.id })
                         }
                       >
                         <Pencil aria-hidden="true" /> 编辑档案
@@ -439,8 +469,11 @@ export function CustomerWorkspace({
                     aria-selected={section === value}
                     variant={section === value ? "default" : "outline"}
                     onClick={() => {
-                      setSection(value);
-                      setEditor(null);
+                      if (value === section) return;
+                      guard(() => {
+                        setSection(value);
+                        setEditor(null);
+                      });
                     }}
                   >
                     <Icon aria-hidden="true" /> {label}{" "}
@@ -464,10 +497,7 @@ export function CustomerWorkspace({
                           ? "样品进度"
                           : "跟进任务"}
                   </CardTitle>
-                  <Button
-                    size="sm"
-                    onClick={() => setEditor({ kind: section })}
-                  >
+                  <Button size="sm" onClick={() => edit({ kind: section })}>
                     <Plus aria-hidden="true" />
                     {section === "inquiries"
                       ? "归档询盘"
@@ -563,7 +593,7 @@ export function CustomerWorkspace({
                               size="sm"
                               aria-label={`编辑 ${inquiry.receivedOn} 询盘`}
                               onClick={() =>
-                                setEditor({ kind: "inquiries", id: inquiry.id })
+                                edit({ kind: "inquiries", id: inquiry.id })
                               }
                             >
                               <Pencil aria-hidden="true" />
@@ -619,8 +649,7 @@ export function CustomerWorkspace({
                                     kind: "quotes",
                                     id: quote.id,
                                   });
-                                else
-                                  setEditor({ kind: "quotes", id: quote.id });
+                                else edit({ kind: "quotes", id: quote.id });
                               }}
                             >
                               <Pencil aria-hidden="true" />
@@ -697,7 +726,7 @@ export function CustomerWorkspace({
                               size="sm"
                               aria-label={`编辑样品 ${sample.product}`}
                               onClick={() =>
-                                setEditor({ kind: "samples", id: sample.id })
+                                edit({ kind: "samples", id: sample.id })
                               }
                             >
                               <Pencil aria-hidden="true" /> 编辑
@@ -730,8 +759,21 @@ export function CustomerWorkspace({
                               key={`${sample.id}-${sample.currentStage}`}
                               sample={sample}
                               onSaved={refresh}
+                              onSaveFailed={() =>
+                                setExpandedSamples((current) =>
+                                  new Set(current).add(sample.id),
+                                )
+                              }
                             />
-                            <ShipmentForm sample={sample} onSaved={refresh} />
+                            <ShipmentForm
+                              sample={sample}
+                              onSaved={refresh}
+                              onSaveFailed={() =>
+                                setExpandedSamples((current) =>
+                                  new Set(current).add(sample.id),
+                                )
+                              }
+                            />
                           </CollapsibleContent>
                         </Collapsible>
                       ))
@@ -803,7 +845,7 @@ export function CustomerWorkspace({
                               size="sm"
                               aria-label={`编辑跟进任务 ${task.content}`}
                               onClick={() =>
-                                setEditor({ kind: "tasks", id: task.id })
+                                edit({ kind: "tasks", id: task.id })
                               }
                             >
                               <Pencil aria-hidden="true" />

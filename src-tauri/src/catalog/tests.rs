@@ -991,7 +991,7 @@ fn schema_five_migration_deduplicates_full_content_and_preserves_business_and_hi
     for _ in 0..2 {
         let status =
             serde_json::to_value(crate::storage::initialize(root.0.clone()).unwrap()).unwrap();
-        assert_eq!(status["schemaVersion"], 7);
+        assert_eq!(status["schemaVersion"], 9);
     }
     let connection = open_catalog(root.0.clone()).unwrap();
     assert_eq!(content_count(&connection), 3);
@@ -1205,4 +1205,70 @@ fn failed_pdf_previews_and_replacements_preserve_valid_versions_without_partial_
     assert_eq!(detail.history.len(), 2);
     assert_eq!(detail.pages[0].text, "Replacement specification");
     assert_eq!(counts(), [1, 2, 2, 2, 0]);
+}
+
+#[test]
+fn released_previews_free_quota_and_expired_file_can_be_extracted_again() {
+    let root = TempData::new();
+    let existing = save_knowledge(root.0.clone(), document(None, "kept content")).unwrap();
+    let import = |name: String| {
+        preview_knowledge_import(
+            root.0.clone(),
+            FileImportInput {
+                bytes: format!("synthetic {name}").into_bytes(),
+                file_name: name,
+            },
+        )
+    };
+    // Eleven abandoned previews in a row never block the next import.
+    for index in 0..11 {
+        let preview = import(format!("abandoned-{index}.txt")).unwrap();
+        release_knowledge_preview(root.0.clone(), preview.token.clone()).unwrap();
+        // Repeated and late releases are harmless.
+        release_knowledge_preview(root.0.clone(), preview.token).unwrap();
+    }
+    release_knowledge_preview(root.0.clone(), "unknown".into()).unwrap();
+    let released = import("released.txt".into()).unwrap();
+    release_knowledge_preview(root.0.clone(), released.token.clone()).unwrap();
+    let mut stale = document(None, "");
+    stale.kind = "file".into();
+    stale.preview_token = Some(released.token);
+    assert!(save_knowledge(root.0.clone(), stale)
+        .unwrap_err()
+        .contains("过期"));
+
+    let expired = import("retry.txt".into()).unwrap();
+    open_catalog(root.0.clone())
+        .unwrap()
+        .execute(
+            "UPDATE knowledge_import_previews SET expires_at='2000-01-01T00:00:00Z' WHERE token=?1",
+            [&expired.token],
+        )
+        .unwrap();
+    let retry = import("retry.txt".into()).unwrap();
+    assert_ne!(retry.token, expired.token);
+    assert_eq!(retry.digest, expired.digest);
+    let mut input = document(None, "");
+    input.kind = "file".into();
+    input.preview_token = Some(expired.token);
+    assert!(save_knowledge(root.0.clone(), input).is_err());
+    let mut input = document(None, "");
+    input.kind = "file".into();
+    input.preview_token = Some(retry.token.clone());
+    save_knowledge(root.0.clone(), input).unwrap();
+    // Releasing after save is a no-op and leaves saved data intact.
+    release_knowledge_preview(root.0.clone(), retry.token).unwrap();
+
+    let connection = open_catalog(root.0.clone()).unwrap();
+    let pending: i64 = connection
+        .query_row("SELECT count(*) FROM knowledge_import_previews", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(pending, 0);
+    let snapshot = list_catalog(root.0.clone()).unwrap();
+    assert_eq!(snapshot.documents.len(), 2);
+    let kept = get_knowledge_document(root.0.clone(), existing.id).unwrap();
+    assert_eq!(kept.document.version, 1);
+    assert_eq!(kept.pages[0].text, "kept content");
 }

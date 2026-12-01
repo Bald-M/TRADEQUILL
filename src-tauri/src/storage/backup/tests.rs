@@ -186,7 +186,7 @@ pub(in crate::storage) fn synthetic_data() -> tempfile::TempDir {
         root.path().into(),
         SaveInput {
             generation: Some(crate::ai::generation::Metadata {
-                provider: crate::ai::Provider::OpenaiCompatible,
+                provider: crate::ai::Provider::Openai,
                 model: "synthetic-backup-model".into(),
                 reported_model: None,
                 endpoint: "http://localhost:1234/v1".into(),

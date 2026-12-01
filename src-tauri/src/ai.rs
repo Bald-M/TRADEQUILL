@@ -1,12 +1,13 @@
-//! Optional AI settings, credentials and explicitly initiated model requests.
+//! Optional AI model service settings, credentials, model lists, connection test and
+//! explicitly initiated model requests.
 //!
 //! Non-secret settings live in `ai-settings.json` under the app data directory;
-//! API keys live only in the operating system credential store. The connection
-//! test sends a fixed synthetic prompt and never includes business data.
+//! API keys live only in the operating system credential store, one per vendor.
+//! The connection test sends a fixed synthetic prompt and the model list request
+//! sends only the key; neither includes business data.
 
 use std::{
     fs,
-    net::IpAddr,
     path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
@@ -14,35 +15,53 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
-use url::Url;
 
 const SETTINGS_FILE: &str = "ai-settings.json";
 const KEYRING_SERVICE: &str = "com.tradequill.desktop.ai";
 const ANTHROPIC_ENDPOINT: &str = "https://api.anthropic.com";
+const OPENAI_ENDPOINT: &str = "https://api.openai.com/v1";
+const DEEPSEEK_ENDPOINT: &str = "https://api.deepseek.com";
 const ANTHROPIC_VERSION: &str = "2026-10-21";
 pub const DEFAULT_ANTHROPIC_MODEL: &str = "claude-opus-5-5";
 const TEST_PROMPT: &str = "This is a connection test. Reply with the single word OK.";
 const TEST_MAX_OUTPUT_TOKENS: u32 = 64;
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+const MAX_MODEL_LIST_BYTES: usize = 512 * 1024;
+const MAX_MODEL_OPTIONS: usize = 500;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_MODEL_LEN: usize = 200;
 const MAX_KEY_LEN: usize = 512;
-const MAX_URL_LEN: usize = 300;
 
+/// Supported model vendors. Each has a fixed official endpoint and its own keychain entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum Provider {
     #[default]
     Anthropic,
-    OpenaiCompatible,
+    /// Settings saved before the vendor tabs used a custom OpenAI-compatible URL;
+    /// they open as OpenAI and need that vendor's key saved again.
+    #[serde(alias = "openai-compatible")]
+    Openai,
+    Deepseek,
 }
 
 impl Provider {
+    pub const ALL: [Provider; 3] = [Provider::Deepseek, Provider::Openai, Provider::Anthropic];
+
     fn account(self) -> &'static str {
         match self {
             Provider::Anthropic => "anthropic",
-            Provider::OpenaiCompatible => "openai-compatible",
+            Provider::Openai => "openai",
+            Provider::Deepseek => "deepseek",
+        }
+    }
+
+    pub fn endpoint(self) -> &'static str {
+        match self {
+            Provider::Anthropic => ANTHROPIC_ENDPOINT,
+            Provider::Openai => OPENAI_ENDPOINT,
+            Provider::Deepseek => DEEPSEEK_ENDPOINT,
         }
     }
 }
@@ -51,10 +70,9 @@ impl Provider {
 #[serde(rename_all = "camelCase")]
 pub struct AiSettings {
     pub enabled: bool,
+    /// The vendor in use; only one is active at a time.
     pub provider: Provider,
     pub model: String,
-    /// Only used by the OpenAI-compatible provider.
-    pub base_url: String,
 }
 
 impl Default for AiSettings {
@@ -63,29 +81,32 @@ impl Default for AiSettings {
             enabled: false,
             provider: Provider::Anthropic,
             model: DEFAULT_ANTHROPIC_MODEL.into(),
-            base_url: String::new(),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Processing {
-    Local,
-    Remote,
-    Unconfigured,
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialStatus {
+    pub provider: Provider,
+    pub stored: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiStatus {
     pub settings: AiSettings,
-    pub credential_stored: bool,
-    pub credential_error: Option<String>,
+    pub credentials: Vec<CredentialStatus>,
     pub settings_error: Option<String>,
-    pub endpoint: Option<String>,
-    pub processing: Processing,
     pub test_running: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelOption {
+    pub id: String,
+    pub label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -93,7 +114,6 @@ pub struct AiStatus {
 pub struct ConnectionReport {
     pub provider: Provider,
     pub endpoint: String,
-    pub processing: Processing,
     pub requested_model: String,
     pub reported_model: Option<String>,
     pub latency_ms: u64,
@@ -214,75 +234,16 @@ pub fn save_settings(data_dir: &Path, input: AiSettings) -> Result<AiSettings, S
 fn normalize(input: AiSettings) -> Result<AiSettings, String> {
     let model = input.model.trim().to_string();
     if model.is_empty() {
-        return Err("请填写模型名称。".into());
+        return Err("请选择模型。".into());
     }
     if model.chars().count() > MAX_MODEL_LEN || model.chars().any(char::is_control) {
         return Err("模型名称过长或包含无效字符。".into());
     }
-    let base_url = match input.provider {
-        Provider::Anthropic => String::new(),
-        Provider::OpenaiCompatible if input.enabled => parse_endpoint(&input.base_url)?.0,
-        Provider::OpenaiCompatible => input.base_url.trim().chars().take(MAX_URL_LEN).collect(),
-    };
     Ok(AiSettings {
         enabled: input.enabled,
         provider: input.provider,
         model,
-        base_url,
     })
-}
-
-fn is_loopback_host(url: &Url) -> bool {
-    match url.host() {
-        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
-        Some(url::Host::Ipv4(ip)) => IpAddr::V4(ip).is_loopback(),
-        Some(url::Host::Ipv6(ip)) => IpAddr::V6(ip).is_loopback(),
-        None => false,
-    }
-}
-
-/// Validates a user-configured OpenAI-compatible base URL.
-/// Returns the normalized URL and whether it points at this machine.
-fn parse_endpoint(raw: &str) -> Result<(String, bool), String> {
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return Err("请填写接口地址，例如 https://api.example.com/v1。".into());
-    }
-    if raw.len() > MAX_URL_LEN {
-        return Err("接口地址过长。".into());
-    }
-    let url = Url::parse(raw).map_err(|_| "接口地址格式无效。".to_string())?;
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err("接口地址不能包含用户名或密码，请把密钥填在 API Key 中。".into());
-    }
-    if url.query().is_some() || url.fragment().is_some() {
-        return Err("接口地址不能包含查询参数或片段。".into());
-    }
-    let local = is_loopback_host(&url);
-    match url.scheme() {
-        "https" => {}
-        "http" if local => {}
-        "http" => return Err("远端接口必须使用 https；http 仅允许本机地址。".into()),
-        _ => return Err("接口地址只支持 http(s)。".into()),
-    }
-    Ok((url.as_str().trim_end_matches('/').to_string(), local))
-}
-
-fn endpoint_of(settings: &AiSettings) -> Result<(String, Processing), String> {
-    match settings.provider {
-        Provider::Anthropic => Ok((ANTHROPIC_ENDPOINT.into(), Processing::Remote)),
-        Provider::OpenaiCompatible => {
-            let (url, local) = parse_endpoint(&settings.base_url)?;
-            Ok((
-                url,
-                if local {
-                    Processing::Local
-                } else {
-                    Processing::Remote
-                },
-            ))
-        }
-    }
 }
 
 pub fn status(data_dir: &Path, store: &dyn SecretStore, test_running: bool) -> AiStatus {
@@ -290,21 +251,25 @@ pub fn status(data_dir: &Path, store: &dyn SecretStore, test_running: bool) -> A
         Ok(settings) => (settings, None),
         Err(error) => (AiSettings::default(), Some(error)),
     };
-    let (credential_stored, credential_error) = match store.get(settings.provider.account()) {
-        Ok(secret) => (secret.is_some(), None),
-        Err(error) => (false, Some(error)),
-    };
-    let (endpoint, processing) = match endpoint_of(&settings) {
-        Ok((url, processing)) => (Some(url), processing),
-        Err(_) => (None, Processing::Unconfigured),
-    };
+    let credentials = Provider::ALL
+        .into_iter()
+        .map(|provider| match store.get(provider.account()) {
+            Ok(secret) => CredentialStatus {
+                provider,
+                stored: secret.is_some(),
+                error: None,
+            },
+            Err(error) => CredentialStatus {
+                provider,
+                stored: false,
+                error: Some(error),
+            },
+        })
+        .collect();
     AiStatus {
         settings,
-        credential_stored,
-        credential_error,
+        credentials,
         settings_error,
-        endpoint,
-        processing,
         test_running,
     }
 }
@@ -324,17 +289,24 @@ pub fn set_credential(
     store.set(provider.account(), key)
 }
 
+/// Keychain account used before the vendor tabs for a custom OpenAI-compatible URL.
+const LEGACY_OPENAI_COMPATIBLE_ACCOUNT: &str = "openai-compatible";
+
 pub fn clear_credential(store: &dyn SecretStore, provider: Provider) -> Result<(), String> {
-    store.delete(provider.account())
+    store.delete(provider.account())?;
+    // Clearing the OpenAI key also removes the key the old custom-URL setting left behind.
+    if provider == Provider::Openai {
+        store.delete(LEGACY_OPENAI_COMPATIBLE_ACCOUNT)?;
+    }
+    Ok(())
 }
 
 /// Everything needed to send a test request, resolved before any network use.
 pub struct TestPlan {
     provider: Provider,
     endpoint: String,
-    processing: Processing,
     model: String,
-    key: Option<String>,
+    key: String,
 }
 
 pub fn plan_test(data_dir: &Path, store: &dyn SecretStore) -> Result<TestPlan, String> {
@@ -346,17 +318,12 @@ fn plan_request(settings: AiSettings, store: &dyn SecretStore) -> Result<TestPla
     if !settings.enabled {
         return Err("AI 服务未启用，未发送任何请求。".into());
     }
-    let (endpoint, processing) = endpoint_of(&settings)?;
-    let key = store.get(settings.provider.account())?;
-    if key.is_none()
-        && !(settings.provider == Provider::OpenaiCompatible && processing == Processing::Local)
-    {
-        return Err("尚未保存 API Key，未发送任何请求。".into());
-    }
+    let key = store
+        .get(settings.provider.account())?
+        .ok_or("尚未保存 API Key，未发送任何请求。")?;
     Ok(TestPlan {
         provider: settings.provider,
-        endpoint,
-        processing,
+        endpoint: settings.provider.endpoint().into(),
         model: settings.model,
         key,
     })
@@ -368,7 +335,7 @@ impl std::fmt::Debug for TestPlan {
             .field("provider", &self.provider)
             .field("endpoint", &self.endpoint)
             .field("model", &self.model)
-            .field("key", &self.key.as_ref().map(|_| "[已隐藏]"))
+            .field("key", &"[已隐藏]")
             .finish()
     }
 }
@@ -398,7 +365,7 @@ pub fn classify_status(status: u16, body: &str, key: Option<&str>) -> String {
         401 => "凭据无效或已过期，请更换 API Key",
         402 => "账户余额或额度不足",
         403 => "当前凭据没有访问该模型的权限",
-        404 => "模型或接口地址不存在，请检查模型名称和接口地址",
+        404 => "模型不存在或当前账户不可用，请重新选择模型",
         408 => "服务处理超时",
         413 => "请求内容超过服务限制",
         429 => "请求过于频繁或额度已用完，请稍后再试",
@@ -416,7 +383,7 @@ fn classify_transport(error: &reqwest::Error) -> String {
     if error.is_timeout() {
         "连接超时，请检查网络或稍后再试。".into()
     } else if error.is_connect() {
-        "无法连接到服务，请检查网络、接口地址或本地模型是否已启动。".into()
+        "无法连接到服务，请检查网络或代理设置。".into()
     } else if error.is_redirect() {
         "服务要求重定向，为避免凭据被转发已停止请求。".into()
     } else {
@@ -425,38 +392,39 @@ fn classify_transport(error: &reqwest::Error) -> String {
 }
 
 fn request_body(plan: &TestPlan) -> serde_json::Value {
+    let messages = serde_json::json!([{ "role": "user", "content": TEST_PROMPT }]);
     match plan.provider {
-        Provider::Anthropic => serde_json::json!({
+        // Newer OpenAI models reject `max_tokens` and take `max_completion_tokens`.
+        Provider::Openai => serde_json::json!({
             "model": plan.model,
-            "max_tokens": TEST_MAX_OUTPUT_TOKENS,
-            "messages": [{ "role": "user", "content": TEST_PROMPT }],
+            "max_completion_tokens": TEST_MAX_OUTPUT_TOKENS,
+            "messages": messages,
         }),
-        Provider::OpenaiCompatible => serde_json::json!({
+        Provider::Anthropic | Provider::Deepseek => serde_json::json!({
             "model": plan.model,
             "max_tokens": TEST_MAX_OUTPUT_TOKENS,
-            "messages": [{ "role": "user", "content": TEST_PROMPT }],
+            "messages": messages,
         }),
     }
 }
 
 fn parse_success(plan: &TestPlan, body: &str, latency_ms: u64) -> Result<ConnectionReport, String> {
-    let value: serde_json::Value = serde_json::from_str(body)
-        .map_err(|_| "服务返回的内容不是有效的模型响应，请检查接口地址。")?;
-    let (input, output) = match plan.provider {
-        Provider::Anthropic => ("/usage/input_tokens", "/usage/output_tokens"),
-        Provider::OpenaiCompatible => ("/usage/prompt_tokens", "/usage/completion_tokens"),
+    let value: serde_json::Value =
+        serde_json::from_str(body).map_err(|_| "服务返回的内容不是有效的模型响应。")?;
+    let (input, output, reply) = match plan.provider {
+        Provider::Anthropic => ("/usage/input_tokens", "/usage/output_tokens", "content"),
+        Provider::Openai | Provider::Deepseek => (
+            "/usage/prompt_tokens",
+            "/usage/completion_tokens",
+            "choices",
+        ),
     };
-    let looks_like_reply = match plan.provider {
-        Provider::Anthropic => value.get("content").is_some_and(|c| c.is_array()),
-        Provider::OpenaiCompatible => value.get("choices").is_some_and(|c| c.is_array()),
-    };
-    if !looks_like_reply {
-        return Err("服务返回的内容不是有效的模型响应，请检查接口地址。".into());
+    if !value.get(reply).is_some_and(|c| c.is_array()) {
+        return Err("服务返回的内容不是有效的模型响应。".into());
     }
     Ok(ConnectionReport {
         provider: plan.provider,
         endpoint: plan.endpoint.clone(),
-        processing: plan.processing,
         requested_model: plan.model.clone(),
         reported_model: value
             .get("model")
@@ -468,30 +436,37 @@ fn parse_success(plan: &TestPlan, body: &str, latency_ms: u64) -> Result<Connect
     })
 }
 
-async fn send_body(plan: &TestPlan, body: serde_json::Value) -> Result<(String, u64), String> {
-    let client = reqwest::Client::builder()
+fn client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(REQUEST_TIMEOUT)
         .connect_timeout(CONNECT_TIMEOUT)
         .build()
-        .map_err(|_| "无法初始化网络请求。")?;
-    let request = match plan.provider {
-        Provider::Anthropic => client
-            .post(format!("{}/v1/messages", plan.endpoint))
-            .header("x-api-key", plan.key.as_deref().unwrap_or_default())
+        .map_err(|_| "无法初始化网络请求。".to_string())
+}
+
+/// Adds the vendor's authentication headers.
+fn authorize(
+    request: reqwest::RequestBuilder,
+    provider: Provider,
+    key: &str,
+) -> reqwest::RequestBuilder {
+    match provider {
+        Provider::Anthropic => request
+            .header("x-api-key", key)
             .header("anthropic-version", ANTHROPIC_VERSION),
-        Provider::OpenaiCompatible => {
-            let request = client.post(format!("{}/chat/completions", plan.endpoint));
-            match plan.key.as_deref() {
-                Some(key) => request.bearer_auth(key),
-                None => request,
-            }
-        }
-    };
+        Provider::Openai | Provider::Deepseek => request.bearer_auth(key),
+    }
+}
+
+/// Sends a request and reads at most `limit` bytes of a successful response.
+async fn fetch(
+    request: reqwest::RequestBuilder,
+    key: &str,
+    limit: usize,
+) -> Result<(String, u64), String> {
     let started = Instant::now();
     let mut response = request
-        .header("content-type", "application/json")
-        .body(body.to_string())
         .send()
         .await
         .map_err(|error| classify_transport(&error))?;
@@ -502,25 +477,134 @@ async fn send_body(plan: &TestPlan, body: serde_json::Value) -> Result<(String, 
         .await
         .map_err(|error| classify_transport(&error))?
     {
-        if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
+        if body.len() + chunk.len() > limit {
             return Err("服务响应超过大小上限，已停止读取。".into());
         }
         body.extend_from_slice(&chunk);
     }
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let body = String::from_utf8_lossy(&body);
+    let body = String::from_utf8_lossy(&body).into_owned();
     if status.is_redirection() {
         return Err("服务要求重定向，为避免凭据被转发已停止请求。".into());
     }
     if !status.is_success() {
-        return Err(classify_status(status.as_u16(), &body, plan.key.as_deref()));
+        return Err(classify_status(status.as_u16(), &body, Some(key)));
     }
-    Ok((body.into_owned(), latency_ms))
+    Ok((body, latency_ms))
+}
+
+/// Posts a JSON body to the vendor's chat endpoint with the planned key.
+async fn send_body(plan: &TestPlan, body: serde_json::Value) -> Result<(String, u64), String> {
+    let path = match plan.provider {
+        Provider::Anthropic => "/v1/messages",
+        Provider::Openai | Provider::Deepseek => "/chat/completions",
+    };
+    let request = authorize(
+        client()?.post(format!("{}{path}", plan.endpoint)),
+        plan.provider,
+        &plan.key,
+    )
+    .header("content-type", "application/json")
+    .body(body.to_string());
+    fetch(request, &plan.key, MAX_RESPONSE_BYTES).await
 }
 
 async fn send(plan: &TestPlan) -> Result<ConnectionReport, String> {
     let (body, latency_ms) = send_body(plan, request_body(plan)).await?;
     parse_success(plan, &body, latency_ms)
+}
+
+/// OpenAI's list also holds embedding, audio, image and moderation models that cannot chat.
+fn is_chat_model(provider: Provider, id: &str) -> bool {
+    provider != Provider::Openai
+        || ![
+            "embedding",
+            "whisper",
+            "tts",
+            "dall-e",
+            "moderation",
+            "transcribe",
+            "image",
+            "audio",
+            "realtime",
+            "davinci",
+            "babbage",
+            "instruct",
+            "-pro",
+            "computer-use",
+            "sora",
+            "codex",
+        ]
+        .iter()
+        .any(|word| id.contains(word))
+}
+
+fn parse_models(provider: Provider, body: &str) -> Result<Vec<ModelOption>, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(body).map_err(|_| "服务返回的模型列表格式无效。")?;
+    let items = value
+        .get("data")
+        .and_then(|data| data.as_array())
+        .ok_or("服务返回的模型列表格式无效。")?;
+    let mut models: Vec<(i64, ModelOption)> = items
+        .iter()
+        .filter_map(|item| {
+            let id = item.get("id")?.as_str()?.trim();
+            if id.is_empty()
+                || id.chars().count() > MAX_MODEL_LEN
+                || id.chars().any(char::is_control)
+                || !is_chat_model(provider, id)
+            {
+                return None;
+            }
+            let label = item
+                .get("display_name")
+                .and_then(|name| name.as_str())
+                .map(str::trim)
+                .filter(|name| !name.is_empty() && *name != id)
+                .map_or_else(|| id.to_string(), |name| format!("{name}（{id}）"));
+            let created = item.get("created").and_then(|c| c.as_i64()).unwrap_or(0);
+            Some((
+                created,
+                ModelOption {
+                    id: id.to_string(),
+                    label,
+                },
+            ))
+        })
+        .collect();
+    // Anthropic already lists newest first; OpenAI-style lists carry `created`.
+    if provider != Provider::Anthropic {
+        models.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+    }
+    let mut seen = std::collections::HashSet::new();
+    models.retain(|(_, model)| seen.insert(model.id.clone()));
+    models.truncate(MAX_MODEL_OPTIONS);
+    if models.is_empty() {
+        return Err("该账户没有可用的对话模型。".into());
+    }
+    Ok(models.into_iter().map(|(_, model)| model).collect())
+}
+
+/// Reads the vendor's model list with its saved key; sends no business data.
+pub async fn fetch_models(
+    provider: Provider,
+    endpoint: &str,
+    key: &str,
+) -> Result<Vec<ModelOption>, String> {
+    let url = match provider {
+        Provider::Anthropic => format!("{endpoint}/v1/models?limit=1000"),
+        Provider::Openai | Provider::Deepseek => format!("{endpoint}/models"),
+    };
+    let request = authorize(client()?.get(url), provider, key);
+    let (body, _) = fetch(request, key, MAX_MODEL_LIST_BYTES).await?;
+    parse_models(provider, &body)
+}
+
+pub fn model_list_key(store: &dyn SecretStore, provider: Provider) -> Result<String, String> {
+    store
+        .get(provider.account())?
+        .ok_or_else(|| "请先保存该厂商的 API Key，再获取模型列表。".to_string())
 }
 
 /// Sends one bounded synthetic request. No automatic retry: the user retries explicitly.

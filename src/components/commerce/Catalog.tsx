@@ -1,5 +1,9 @@
 import { SelectInput } from "./Shared";
 import { useState } from "react";
+import {
+  useGuardedNavigation,
+  useNavigationSaving,
+} from "@/components/ui/unsaved-changes";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Badge } from "@/components/ui/badge";
@@ -178,6 +182,7 @@ function ProductForm({
   const [form, setForm] = useState<ProductFields>(product ?? blankProduct);
   return (
     <SaveForm
+      value={form}
       save={() => saveProduct({ ...form, id: product?.id ?? null })}
       refresh={refresh}
       onDone={done}
@@ -205,7 +210,8 @@ export function Products({ snapshot, refresh, navigate, selectedId }: Props) {
   const [archived, setArchived] = useState(false);
   const [selected, setSelected] = useState<number | undefined>(selectedId);
   const [editing, setEditing] = useState<number | null | undefined>();
-  const [offerEditing, setOfferEditing] = useState(false);
+  const guard = useGuardedNavigation();
+  const saving = useNavigationSaving();
   const [copied, setCopied] = useState(false);
   const items = snapshot.products.filter(
     (p) =>
@@ -233,8 +239,10 @@ export function Products({ snapshot, refresh, navigate, selectedId }: Props) {
           包含归档
         </label>
         <Button
-          disabled={offerEditing || editing !== undefined}
-          onClick={() => setEditing(null)}
+          disabled={saving}
+          onClick={() => {
+            if (editing !== null) guard(() => setEditing(null));
+          }}
         >
           新建产品
         </Button>
@@ -261,10 +269,13 @@ export function Products({ snapshot, refresh, navigate, selectedId }: Props) {
                 items.map((p) => (
                   <button
                     key={p.id}
-                    disabled={offerEditing}
+                    disabled={saving}
                     onClick={() => {
-                      setSelected(p.id);
-                      setCopied(false);
+                      if (selected !== p.id)
+                        guard(() => {
+                          setSelected(p.id);
+                          setCopied(false);
+                        });
                     }}
                     className={`w-full rounded-lg border p-4 text-left text-sm break-words focus-visible:ring-2 focus-visible:ring-ring ${p.id === selected ? "bg-accent" : "bg-card hover:bg-muted"}`}
                   >
@@ -290,8 +301,8 @@ export function Products({ snapshot, refresh, navigate, selectedId }: Props) {
                   <CardTitle className="break-words">{product.name}</CardTitle>
                   <Button
                     variant="outline"
-                    disabled={offerEditing}
-                    onClick={() => setEditing(product.id)}
+                    disabled={saving}
+                    onClick={() => guard(() => setEditing(product.id))}
                   >
                     编辑产品
                   </Button>
@@ -316,7 +327,6 @@ export function Products({ snapshot, refresh, navigate, selectedId }: Props) {
                   <h3 className="font-medium">供货来源</h3>
                   <Offers
                     key={product.id}
-                    onEditingChange={setOfferEditing}
                     snapshot={snapshot}
                     productId={product.id}
                     refresh={refresh}
@@ -345,6 +355,7 @@ function SupplierForm({
   const [form, setForm] = useState<SupplierFields>(supplier ?? blankSupplier);
   return (
     <SaveForm
+      value={form}
       save={() => saveSupplier({ ...form, id: supplier?.id ?? null })}
       refresh={refresh}
       onDone={done}
@@ -390,7 +401,8 @@ export function Suppliers({ snapshot, refresh, navigate, selectedId }: Props) {
   const [showArchived, setShowArchived] = useState(false);
   const [selected, setSelected] = useState(selectedId);
   const [editing, setEditing] = useState<number | null | undefined>();
-  const [offerEditing, setOfferEditing] = useState(false);
+  const guard = useGuardedNavigation();
+  const saving = useNavigationSaving();
   const supplier = snapshot.suppliers.find((s) => s.id === selected);
   const items = snapshot.suppliers.filter(
     (s) =>
@@ -417,8 +429,10 @@ export function Suppliers({ snapshot, refresh, navigate, selectedId }: Props) {
           包含归档
         </label>
         <Button
-          disabled={offerEditing || editing !== undefined}
-          onClick={() => setEditing(null)}
+          disabled={saving}
+          onClick={() => {
+            if (editing !== null) guard(() => setEditing(null));
+          }}
         >
           新建供应商
         </Button>
@@ -446,8 +460,10 @@ export function Suppliers({ snapshot, refresh, navigate, selectedId }: Props) {
               items.map((s) => (
                 <button
                   key={s.id}
-                  disabled={offerEditing}
-                  onClick={() => setSelected(s.id)}
+                  disabled={saving}
+                  onClick={() => {
+                    if (selected !== s.id) guard(() => setSelected(s.id));
+                  }}
                   className={`w-full rounded-lg border p-4 text-left text-sm break-words focus-visible:ring-2 focus-visible:ring-ring ${selected === s.id ? "bg-accent" : "bg-card hover:bg-muted"}`}
                 >
                   <span className="font-medium">{s.name}</span>
@@ -470,8 +486,8 @@ export function Suppliers({ snapshot, refresh, navigate, selectedId }: Props) {
                 <CardTitle>{supplier.name}</CardTitle>
                 <Button
                   variant="outline"
-                  disabled={offerEditing}
-                  onClick={() => setEditing(supplier.id)}
+                  disabled={saving}
+                  onClick={() => guard(() => setEditing(supplier.id))}
                 >
                   编辑供应商
                 </Button>
@@ -491,7 +507,6 @@ export function Suppliers({ snapshot, refresh, navigate, selectedId }: Props) {
                 <h3 className="font-medium">供货产品</h3>
                 <Offers
                   key={supplier.id}
-                  onEditingChange={setOfferEditing}
                   snapshot={snapshot}
                   supplierId={supplier.id}
                   refresh={refresh}
@@ -508,14 +523,12 @@ export function Suppliers({ snapshot, refresh, navigate, selectedId }: Props) {
   );
 }
 function Offers({
-  onEditingChange,
   snapshot,
   productId,
   supplierId,
   refresh,
   navigate,
 }: {
-  onEditingChange: (editing: boolean) => void;
   snapshot: CommerceSnapshot;
   productId?: number;
   supplierId?: number;
@@ -523,10 +536,7 @@ function Offers({
   navigate: Props["navigate"];
 }) {
   const [editing, setEditing] = useState<number | null | undefined>();
-  const edit = (id: number | null | undefined) => {
-    setEditing(id);
-    onEditingChange(id !== undefined);
-  };
+  const edit = setEditing;
   const items = snapshot.offers.filter(
     (o) =>
       (!productId || o.productId === productId) &&
@@ -534,11 +544,6 @@ function Offers({
   );
   return (
     <div className="space-y-3">
-      {editing !== undefined && (
-        <p role="status" className="text-sm text-muted-foreground">
-          正在编辑供货资料；保存或取消后可切换档案。
-        </p>
-      )}
       {editing !== undefined ? (
         <OfferForm
           key={editing ?? "new"}
@@ -650,6 +655,7 @@ function OfferForm({
   );
   return (
     <SaveForm
+      value={form}
       save={() => saveOffer({ ...form, id: offer?.id ?? null })}
       refresh={refresh}
       onDone={done}

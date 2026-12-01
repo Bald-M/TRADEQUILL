@@ -72,11 +72,7 @@ fn record<T: DeserializeOwned>(
 }
 
 fn date(value: String, label: &str) -> Result<String, String> {
-    let value = valid_date(value, label)?;
-    if value.len() != 10 || &value[4..5] != "-" || &value[7..8] != "-" {
-        return Err(format!("{label}须为 YYYY-MM-DD 格式。"));
-    }
-    Ok(value)
+    valid_date(value, label)
 }
 
 fn optional_decimal(

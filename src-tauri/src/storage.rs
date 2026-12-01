@@ -1,4 +1,4 @@
-use chrono::{NaiveDate, NaiveDateTime};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -20,7 +20,7 @@ pub use restore::import_database;
 const DATABASE: &str = "tradequill.sqlite3";
 const ATTACHMENTS: &str = "attachments";
 
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 9;
 const FOLLOW_UP_STAGES: [&str; 6] = ["new", "contacted", "quoted", "sampling", "won", "paused"];
 const SAMPLE_STAGES: [&str; 6] = [
     "requested",
@@ -43,7 +43,7 @@ pub struct WorkspaceStatus {
     has_restore_previous: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomerInput {
     pub id: Option<i64>,
@@ -449,6 +449,16 @@ fn initialize_database(data_dir: &Path) -> Result<WorkspaceStatus, String> {
         if version == 6 {
             crate::catalog::competitors::migrate(&transaction)?;
             transaction.pragma_update(None, "user_version", 7)?;
+            version = 7;
+        }
+        if version == 7 {
+            crate::leads::migrate(&transaction)?;
+            transaction.pragma_update(None, "user_version", 8)?;
+            version = 8;
+        }
+        if version == 8 {
+            crate::leads::evaluation::migrate(&transaction)?;
+            transaction.pragma_update(None, "user_version", 9)?;
         }
         transaction.commit()?;
         Ok(WorkspaceStatus {
@@ -498,18 +508,30 @@ fn optional(value: String, label: &str, max: usize) -> Result<String, String> {
     Ok(value)
 }
 
-fn valid_date(value: String, label: &str) -> Result<String, String> {
+fn parse_date(value: String, label: &str) -> Result<NaiveDate, String> {
     let value = required(value, label, 10)?;
     NaiveDate::parse_from_str(&value, "%Y-%m-%d")
-        .map_err(|_| format!("{label}必须是有效日期。"))?;
-    Ok(value)
+        .ok()
+        .filter(|date| (1..=9999).contains(&date.year()))
+        .ok_or_else(|| format!("{label}必须是有效日期。"))
+}
+
+fn parse_datetime(value: String, label: &str) -> Result<NaiveDateTime, String> {
+    let value = required(value, label, 16)?;
+    NaiveDateTime::parse_from_str(&value, "%Y-%m-%dT%H:%M")
+        .ok()
+        .filter(|date_time| (1..=9999).contains(&date_time.year()))
+        .ok_or_else(|| format!("{label}必须是有效的本地日期和时间。"))
+}
+
+fn valid_date(value: String, label: &str) -> Result<String, String> {
+    Ok(parse_date(value, label)?.format("%Y-%m-%d").to_string())
 }
 
 fn valid_datetime(value: String, label: &str) -> Result<String, String> {
-    let value = required(value, label, 16)?;
-    NaiveDateTime::parse_from_str(&value, "%Y-%m-%dT%H:%M")
-        .map_err(|_| format!("{label}必须是有效的本地日期和时间。"))?;
-    Ok(value)
+    Ok(parse_datetime(value, label)?
+        .format("%Y-%m-%dT%H:%M")
+        .to_string())
 }
 
 fn valid_customer(transaction: &Transaction<'_>, customer_id: i64) -> Result<(), String> {
@@ -600,7 +622,17 @@ fn format_amount(value: i64) -> String {
     format!("{}.{:02}", value / 100, value % 100)
 }
 
-pub fn save_customer(data_dir: PathBuf, input: CustomerInput) -> Result<(), String> {
+struct CustomerFields {
+    name: String,
+    company: String,
+    email: String,
+    phone: String,
+    country: String,
+    source: String,
+    notes: String,
+}
+
+fn customer_fields(input: CustomerInput) -> Result<CustomerFields, String> {
     let name = required(input.name, "客户姓名", 120)?;
     let company = optional(input.company, "公司名称", 160)?;
     let email = optional(input.email, "电子邮箱", 254)?;
@@ -608,33 +640,53 @@ pub fn save_customer(data_dir: PathBuf, input: CustomerInput) -> Result<(), Stri
     {
         return Err("电子邮箱格式不正确。".into());
     }
-    let phone = optional(input.phone, "联系电话", 80)?;
-    let country = optional(input.country, "国家或地区", 80)?;
-    let source = optional(input.source, "客户来源", 80)?;
-    let notes = optional(input.notes, "客户备注", 2000)?;
+    Ok(CustomerFields {
+        name,
+        company,
+        email,
+        phone: optional(input.phone, "联系电话", 80)?,
+        country: optional(input.country, "国家或地区", 80)?,
+        source: optional(input.source, "客户来源", 80)?,
+        notes: optional(input.notes, "客户备注", 2000)?,
+    })
+}
+
+/// Validates and inserts a new customer inside the caller's transaction.
+pub(crate) fn insert_customer(
+    transaction: &Transaction<'_>,
+    input: CustomerInput,
+) -> Result<i64, String> {
+    let f = customer_fields(input)?;
+    transaction
+        .execute(
+            "INSERT INTO customers(name, company, email, phone, country, source, notes)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![f.name, f.company, f.email, f.phone, f.country, f.source, f.notes],
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(transaction.last_insert_rowid())
+}
+
+pub fn save_customer(data_dir: PathBuf, input: CustomerInput) -> Result<(), String> {
+    let id = input.id;
     let mut connection = open(data_dir)?;
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|error| error.to_string())?;
-    if let Some(id) = input.id {
+    if let Some(id) = id {
+        let f = customer_fields(input)?;
         let changed = transaction
             .execute(
                 "UPDATE customers SET name=?1, company=?2, email=?3, phone=?4, country=?5,
                     source=?6, notes=?7, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id=?8",
-                params![name, company, email, phone, country, source, notes, id],
+                params![f.name, f.company, f.email, f.phone, f.country, f.source, f.notes, id],
             )
             .map_err(|error| error.to_string())?;
         if changed == 0 {
             return Err("该客户已不存在，请刷新后重试。".into());
         }
     } else {
-        transaction
-            .execute(
-                "INSERT INTO customers(name, company, email, phone, country, source, notes)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![name, company, email, phone, country, source, notes],
-            )
-            .map_err(|error| error.to_string())?;
+        insert_customer(&transaction, input)?;
     }
     transaction.commit().map_err(|error| error.to_string())
 }
@@ -1165,14 +1217,15 @@ pub fn due_reminder(
     local_date: String,
     local_date_time: String,
 ) -> Result<Option<ReminderSummary>, String> {
-    let local_date = valid_date(local_date, "本地日期")?;
-    let local_date_time = valid_datetime(local_date_time, "本地时间")?;
-    if !local_date_time.starts_with(&local_date) {
+    let local_date = parse_date(local_date, "本地日期")?;
+    let local_date_time = parse_datetime(local_date_time, "本地时间")?;
+    if local_date_time.date() != local_date {
         return Err("本地日期与时间不一致。".into());
     }
-    if &local_date_time[11..16] < "09:00" {
+    if local_date_time.hour() < 9 {
         return Ok(None);
     }
+    let local_date = local_date.format("%Y-%m-%d").to_string();
     let connection = open(data_dir)?;
     let sent: bool = connection
         .query_row(
