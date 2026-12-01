@@ -5,6 +5,7 @@ mod catalog;
 mod leads;
 mod quote_pdf;
 mod search;
+mod sources;
 mod storage;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
