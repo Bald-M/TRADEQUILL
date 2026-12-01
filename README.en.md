@@ -46,6 +46,8 @@ Suppliers, structured quotations/PDF, orders, cost/profit calculations and perio
 
 Later-version settings provide optional Anthropic or OpenAI-compatible model configuration and a separately enabled Brave Search API connection test. Both are off by default; credentials stay in the OS credential store. Search testing sends a fixed public query and displays actual source summaries without fetching result pages. Lead discovery, competitor analysis and model-generated knowledge Q&A are not implemented. See [AI and search settings](docs/ai-settings.md) (Chinese) for data flows and limits.
 
+Settings also register external Agents (Claude Code, Codex, DeepSeek Harness) against a local MCP service that listens on 127.0.0.1 only and currently exposes just `whoami`, with copy-only configuration snippets, plus a SellerSprite MCP credential and connection test. Real client connections await desktop acceptance. See [Agent access](docs/agent-access.md) (Chinese).
+
 ## Development environment
 
 - Node.js 22.12+ (Node.js 22 LTS recommended) and pnpm 11.19.0.
