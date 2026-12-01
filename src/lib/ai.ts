@@ -1,29 +1,34 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
-export type AiProvider = "anthropic" | "openai-compatible";
-export type AiProcessing = "local" | "remote" | "unconfigured";
+export type AiProvider = "deepseek" | "openai" | "anthropic";
 
 export interface AiSettings {
   enabled: boolean;
   provider: AiProvider;
   model: string;
-  baseUrl: string;
+}
+
+export interface CredentialStatus {
+  provider: AiProvider;
+  stored: boolean;
+  error: string | null;
 }
 
 export interface AiStatus {
   settings: AiSettings;
-  credentialStored: boolean;
-  credentialError: string | null;
+  credentials: CredentialStatus[];
   settingsError: string | null;
-  endpoint: string | null;
-  processing: AiProcessing;
   testRunning: boolean;
+}
+
+export interface ModelOption {
+  id: string;
+  label: string;
 }
 
 export interface ConnectionReport {
   provider: AiProvider;
   endpoint: string;
-  processing: AiProcessing;
   requestedModel: string;
   reportedModel: string | null;
   latencyMs: number;
@@ -31,11 +36,23 @@ export interface ConnectionReport {
   outputTokens: number | null;
 }
 
-export const DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-5";
+export const providers: readonly AiProvider[] = [
+  "deepseek",
+  "openai",
+  "anthropic",
+];
 
 export const providerLabels: Record<AiProvider, string> = {
-  anthropic: "Anthropic",
-  "openai-compatible": "OpenAI 兼容接口",
+  deepseek: "DeepSeek",
+  openai: "ChatGPT（OpenAI）",
+  anthropic: "Claude（Anthropic）",
+};
+
+/** Fixed official endpoints; requests never go anywhere else. */
+export const providerEndpoints: Record<AiProvider, string> = {
+  deepseek: "https://api.deepseek.com",
+  openai: "https://api.openai.com/v1",
+  anthropic: "https://api.anthropic.com",
 };
 
 function requireDesktop() {
@@ -68,6 +85,12 @@ export async function clearAiCredential(provider: AiProvider): Promise<void> {
 
 export async function testAiConnection(): Promise<ConnectionReport> {
   return invoke<ConnectionReport>("test_ai_connection");
+}
+
+export async function listAiModels(
+  provider: AiProvider,
+): Promise<ModelOption[]> {
+  return invoke<ModelOption[]>("list_ai_models", { provider });
 }
 
 export async function cancelAiTest(): Promise<boolean> {
