@@ -7,9 +7,11 @@ import {
   cancelAiTest,
   clearAiCredential,
   getAiStatus,
+  listAiModels,
   saveAiSettings,
   setAiCredential,
   testAiConnection,
+  type AiProvider,
   type AiStatus,
 } from "@/lib/ai";
 import { AiSettingsCard } from "./AiSettingsCard";
@@ -19,6 +21,7 @@ vi.mock("@/lib/ai", async (importOriginal) => {
   return {
     ...actual,
     getAiStatus: vi.fn(),
+    listAiModels: vi.fn(),
     saveAiSettings: vi.fn(),
     setAiCredential: vi.fn(),
     clearAiCredential: vi.fn(),
@@ -27,28 +30,36 @@ vi.mock("@/lib/ai", async (importOriginal) => {
   };
 });
 
+const keys = (...stored: AiProvider[]): AiStatus["credentials"] =>
+  (["deepseek", "openai", "anthropic"] as const).map((provider) => ({
+    provider,
+    stored: stored.includes(provider),
+    error: null,
+  }));
+
 const disabled: AiStatus = {
   settings: {
     enabled: false,
     provider: "anthropic",
     model: "claude-opus-5-5",
-    baseUrl: "",
   },
-  credentialStored: false,
-  credentialError: null,
+  credentials: keys(),
   settingsError: null,
-  endpoint: "https://api.anthropic.com",
-  processing: "remote",
   testRunning: false,
 };
 const ready: AiStatus = {
   ...disabled,
   settings: { ...disabled.settings, enabled: true },
-  credentialStored: true,
+  credentials: keys("anthropic"),
 };
+const claudeModels = [
+  { id: "claude-opus-5-5", label: "Claude Opus 5.5（claude-opus-5-5）" },
+  { id: "claude-haiku-5-5", label: "Claude Haiku 5.5（claude-haiku-5-5）" },
+];
 
 beforeEach(() => {
   vi.mocked(getAiStatus).mockReset();
+  vi.mocked(listAiModels).mockReset().mockResolvedValue(claudeModels);
   vi.mocked(saveAiSettings).mockReset();
   vi.mocked(setAiCredential).mockReset();
   vi.mocked(testAiConnection).mockReset();
@@ -68,7 +79,7 @@ describe("AiSettingsCard", () => {
     vi.mocked(saveAiSettings).mockResolvedValue(ready.settings);
     vi.mocked(getAiStatus).mockResolvedValue({
       ...ready,
-      credentialStored: false,
+      credentials: keys(),
     });
     await userEvent.click(
       screen.getByRole("checkbox", { name: /启用 AI 服务/ }),
@@ -79,7 +90,9 @@ describe("AiSettingsCard", () => {
       ...disabled.settings,
       enabled: true,
     });
-    expect(await screen.findByText(/AI 服务已启用/)).toBeVisible();
+    expect(
+      await screen.findByText(/正在使用 Claude（Anthropic） · claude-opus-5-5/),
+    ).toBeVisible();
     // Still no key stored for a remote provider, so testing stays blocked.
     expect(screen.getByRole("button", { name: "测试连接" })).toBeDisabled();
   });
@@ -87,7 +100,7 @@ describe("AiSettingsCard", () => {
   it("saves the key to the keychain without echoing it back", async () => {
     vi.mocked(getAiStatus).mockResolvedValue({
       ...ready,
-      credentialStored: false,
+      credentials: keys(),
     });
     vi.mocked(setAiCredential).mockResolvedValue();
     render(<AiSettingsCard />);
@@ -97,9 +110,10 @@ describe("AiSettingsCard", () => {
     vi.mocked(getAiStatus).mockResolvedValue(ready);
     await userEvent.click(screen.getByRole("button", { name: "保存 API Key" }));
     expect(setAiCredential).toHaveBeenCalledWith("anthropic", "sk-ant-secret");
-    expect(
-      await screen.findByText("API Key 已保存到系统钥匙串。"),
-    ).toBeVisible();
+    expect(await screen.findByText(/API Key 已保存到系统钥匙串/)).toBeVisible();
+    // Saving the key loads the vendor's models into the dropdown.
+    await waitFor(() => expect(listAiModels).toHaveBeenCalledWith("anthropic"));
+    expect(await screen.findByText(/共 2 个可用模型/)).toBeVisible();
     expect(screen.getByLabelText("替换 API Key")).toHaveValue("");
     expect(document.body).not.toHaveTextContent("sk-ant-secret");
   });
@@ -111,7 +125,6 @@ describe("AiSettingsCard", () => {
       .mockResolvedValueOnce({
         provider: "anthropic",
         endpoint: "https://api.anthropic.com",
-        processing: "remote",
         requestedModel: "claude-opus-5-5",
         reportedModel: "claude-opus-5-5",
         latencyMs: 812,
@@ -119,7 +132,7 @@ describe("AiSettingsCard", () => {
         outputTokens: 3,
       });
     render(<AiSettingsCard />);
-    expect(await screen.findByText(/远端处理/)).toBeVisible();
+    expect(await screen.findByText("https://api.anthropic.com")).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "测试连接" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "连接失败：凭据无效",
@@ -190,7 +203,6 @@ describe("AiSettingsCard", () => {
     vi.mocked(testAiConnection).mockResolvedValue({
       provider: "anthropic",
       endpoint: "https://api.anthropic.com",
-      processing: "remote",
       requestedModel: "claude-opus-5-5",
       reportedModel: "claude-opus-5-5",
       latencyMs: 5,
@@ -204,12 +216,83 @@ describe("AiSettingsCard", () => {
     expect(await screen.findByText("连接成功")).toBeVisible();
     vi.mocked(getAiStatus).mockResolvedValue({
       ...ready,
-      credentialStored: false,
+      credentials: keys(),
     });
     await userEvent.click(screen.getByRole("button", { name: "清除 API Key" }));
     expect(
       await screen.findByText("已从系统钥匙串清除 API Key。"),
     ).toBeVisible();
     expect(screen.queryByText("连接成功")).toBeNull();
+  });
+
+  it("switches vendor in a tab, picks a model from its list and saves it as the one in use", async () => {
+    vi.mocked(getAiStatus).mockResolvedValue({
+      ...ready,
+      credentials: keys("anthropic", "deepseek"),
+    });
+    vi.mocked(listAiModels).mockImplementation(async (provider) =>
+      provider === "deepseek"
+        ? [
+            { id: "deepseek-chat", label: "deepseek-chat" },
+            { id: "deepseek-reasoner", label: "deepseek-reasoner" },
+          ]
+        : claudeModels,
+    );
+    vi.mocked(saveAiSettings).mockImplementation(async (input) => input);
+    render(<AiSettingsCard />);
+
+    const claudeTab = await screen.findByRole("tab", { name: /Claude/ });
+    expect(claudeTab).toHaveAttribute("aria-selected", "true");
+    expect(claudeTab).toHaveTextContent("使用中");
+
+    await userEvent.click(screen.getByRole("tab", { name: "DeepSeek" }));
+    await waitFor(() => expect(listAiModels).toHaveBeenCalledWith("deepseek"));
+    // The newest listed model is preselected for a vendor not yet in use.
+    const save = await screen.findByRole("button", {
+      name: "保存并改用 DeepSeek",
+    });
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(screen.getByRole("combobox", { name: "模型" })).toHaveTextContent(
+      "deepseek-chat",
+    );
+    expect(screen.getByText(/https:\/\/api\.deepseek\.com/)).toBeVisible();
+
+    vi.mocked(getAiStatus).mockResolvedValue({
+      ...ready,
+      settings: { enabled: true, provider: "deepseek", model: "deepseek-chat" },
+      credentials: keys("anthropic", "deepseek"),
+    });
+    await userEvent.click(save);
+    expect(saveAiSettings).toHaveBeenCalledWith({
+      enabled: true,
+      provider: "deepseek",
+      model: "deepseek-chat",
+    });
+    expect(
+      await screen.findByRole("tab", { name: /DeepSeek.*使用中/ }),
+    ).toBeVisible();
+  });
+
+  it("asks for the vendor's key before listing models and reports a list failure", async () => {
+    vi.mocked(getAiStatus).mockResolvedValue(ready);
+    vi.mocked(listAiModels).mockRejectedValueOnce(
+      "凭据无效或已过期，请更换 API Key（HTTP 401）。",
+    );
+    render(<AiSettingsCard />);
+    expect(await screen.findByText(/获取模型列表失败：凭据无效/)).toBeVisible();
+
+    await userEvent.click(screen.getByRole("tab", { name: /ChatGPT/ }));
+    expect(
+      screen.getByText(/保存 ChatGPT（OpenAI） 的 API Key 后/),
+    ).toBeVisible();
+    expect(screen.queryByRole("combobox", { name: "模型" })).toBeNull();
+    expect(listAiModels).not.toHaveBeenCalledWith("openai");
+    expect(
+      screen.getByRole("button", { name: "保存并改用 ChatGPT（OpenAI）" }),
+    ).toBeDisabled();
+
+    // Going back restores the saved vendor and model with nothing left to save.
+    await userEvent.click(screen.getByRole("tab", { name: /Claude/ }));
+    expect(screen.getByRole("button", { name: "保存设置" })).toBeDisabled();
   });
 });

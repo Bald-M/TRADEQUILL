@@ -4,21 +4,29 @@
 
 ## 范围
 
-- 服务类型：Anthropic Messages API，或 OpenAI 兼容的 `/chat/completions` 接口（可指向本机模型，如 Ollama、LM Studio）。一次只启用一种。
+- 厂商：DeepSeek、ChatGPT（OpenAI）、Claude（Anthropic），设置页每家一个页签。各页签分别保存 API Key；一次只启用一家（页签上标「使用中」），在其他页签选好模型后点「保存并改用」即切换。
+- 只连接厂商官方地址，不支持自定义接口地址或本机模型：DeepSeek `https://api.deepseek.com`，OpenAI `https://api.openai.com/v1`，Anthropic `https://api.anthropic.com`。
+- 旧版「OpenAI 兼容接口」设置打开为 ChatGPT 页签，原接口地址不再使用；旧凭据存在另一个钥匙串账户，需要重新保存 OpenAI Key。
 - 公开搜索首个适配器为 Brave Search API，与模型服务分开启用、保存凭据和测试。连接测试之外，[线索智搜](lead-search.md)使用同一配置、限额与取消机制发送用户确认的搜索语句；仍不读取网页正文，也不自动建立客户。
 - 默认关闭。未启用时应用不初始化任何远端请求，不扫描客户或资料。
 
 ## 存储
 
-- 非敏感设置（是否启用、服务类型、模型名称、接口地址）保存在应用数据目录的 `ai-settings.json`，不进入 SQLite 业务库，也不参与团队同步。
-- API Key 只保存在操作系统凭据存储（macOS 钥匙串、Windows 凭据管理器），服务名 `com.tradequill.desktop.ai`。界面只显示“已保存/未保存”，不回显内容；可以替换和清除。
+- 非敏感设置（是否启用、使用中的厂商、模型 ID）保存在应用数据目录的 `ai-settings.json`，不进入 SQLite 业务库，也不参与团队同步。
+- API Key 只保存在操作系统凭据存储（macOS 钥匙串、Windows 凭据管理器），服务名 `com.tradequill.desktop.ai`，账户分别为 `deepseek`、`openai`、`anthropic`。界面只显示“已保存/未保存”，不回显内容；可以替换和清除。
 - 错误信息中如出现服务商回显的密钥会被替换为“[已隐藏]”。
+
+## 模型列表
+
+- 保存某厂商的 API Key 后，以及打开已保存 Key 的页签时，应用向该厂商请求一次模型列表；可点「刷新列表」重新获取。请求只带 API Key，不含任何业务资料；未保存 Key 的厂商不发请求。
+- 接口：Anthropic `GET /v1/models?limit=1000`（`x-api-key` + `anthropic-version`）；OpenAI、DeepSeek `GET /models`（Bearer）。不跟随重定向，响应上限 512 KB，超时与连接测试相同。
+- OpenAI 列表排除名称含 embedding、whisper、tts、dall-e、moderation、transcribe、image、audio、realtime 等不能对话的模型；OpenAI、DeepSeek 按发布时间从新到旧排列，Anthropic 保持服务商顺序；最多显示 500 个。首次选用某厂商时默认选中列表第一个模型。
+- 获取失败按凭据、权限、限流等原因提示；已保存但不在列表中的模型仍显示为「当前设置」。
 
 ## 连接测试的数据流
 
 - 只在用户点击“测试连接”时发送一次请求，内容是固定的英文测试句，不含任何客户、报价或知识库数据。
-- 请求地址：Anthropic 为 `https://api.anthropic.com/v1/messages`；OpenAI 兼容接口为 `<接口地址>/chat/completions`。设置页显示实际地址和“本机处理/远端处理”。
-- 远端接口必须使用 https；http 只允许 `localhost`、`127.0.0.0/8`、`::1`。接口地址不能带用户名、密码、查询参数或片段。
+- 测试已保存的厂商和模型。请求地址：Anthropic `https://api.anthropic.com/v1/messages`；OpenAI `https://api.openai.com/v1/chat/completions`（输出上限字段为 `max_completion_tokens`）；DeepSeek `https://api.deepseek.com/chat/completions`。设置页显示实际地址。
 - 不跟随重定向，避免凭据被转发到其他站点。
 - 上限：最多生成 64 个 token；连接超时 10 秒、整体超时 30 秒；响应超过 64 KB 即停止读取。失败不自动重试，由用户显式重新测试；同一时间只允许一个测试。
 - 取消勾选“启用”并保存设置，或点击“取消测试”，会中止进行中的测试并丢弃响应；已经发出的请求内容无法从服务商处撤回。只取消勾选而不保存不会生效。离开设置页后测试仍在后台进行，回到设置页可看到并取消。
@@ -26,7 +34,7 @@
 
 ## 错误提示
 
-按 HTTP 状态区分：凭据无效（401）、无权限（403）、模型或地址不存在（404）、余额不足（402）、限流或额度用完（429）、服务过载或不可用（5xx/529）；网络层区分超时、无法连接和重定向。
+按 HTTP 状态区分：凭据无效（401）、无权限（403）、模型不存在（404）、余额不足（402）、限流或额度用完（429）、服务过载或不可用（5xx/529）；网络层区分超时、无法连接和重定向。
 
 ## 公开搜索连接测试
 
@@ -42,5 +50,5 @@
 
 - 公开搜索已用于线索智搜与线索池（见 [线索智搜](lead-search.md)）；线索评估、竞品分析、模型生成知识问答与外部网页正文读取尚未实现。#18、#17 保持开放。
 - 未使用真实 Brave Search API Key 实测；当前服务端自动测试使用隔离回环响应，不能替代真实搜索服务验收。
-- 尚未用真实 Anthropic 或 OpenAI 兼容服务完成一次实测，需要用户自备 Key 在桌面应用中验证。
+- 尚未用真实 DeepSeek、OpenAI 或 Anthropic 服务完成模型列表与连接实测，需要用户自备 Key 在桌面应用中验证；自动测试使用回环模拟响应。
 - Windows 凭据管理器的读写只能在 Windows 环境实测确认。

@@ -1,5 +1,17 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { CircleCheck, KeyRound, LoaderCircle, PlugZap } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
+import {
+  CircleCheck,
+  KeyRound,
+  LoaderCircle,
+  PlugZap,
+  RefreshCw,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
@@ -15,12 +27,14 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Field } from "@/components/catalog/CatalogForms";
 import {
-  DEFAULT_ANTHROPIC_MODEL,
   cancelAiTest,
   clearAiCredential,
   errorText,
   getAiStatus,
+  listAiModels,
+  providerEndpoints,
   providerLabels,
+  providers,
   saveAiSettings,
   setAiCredential,
   testAiConnection,
@@ -28,17 +42,8 @@ import {
   type AiSettings,
   type AiStatus,
   type ConnectionReport,
+  type ModelOption,
 } from "@/lib/ai";
-
-const providerOptions = (Object.keys(providerLabels) as AiProvider[]).map(
-  (value) => ({ value, label: providerLabels[value] }),
-);
-
-const processingLabels = {
-  local: "本机处理（本地模型）",
-  remote: "远端处理（发送到服务商）",
-  unconfigured: "接口地址未配置",
-} as const;
 
 type TestState =
   | { kind: "idle" }
@@ -47,12 +52,23 @@ type TestState =
   | { kind: "success"; report: ConnectionReport }
   | { kind: "error"; message: string };
 
+type ModelList =
+  | { kind: "idle" }
+  | { kind: "loading" }
+  | { kind: "ready"; models: ModelOption[] }
+  | { kind: "error"; message: string };
+
+const idleLists = (): Record<AiProvider, ModelList> => ({
+  deepseek: { kind: "idle" },
+  openai: { kind: "idle" },
+  anthropic: { kind: "idle" },
+});
+
 function sameSettings(a: AiSettings, b: AiSettings) {
   return (
     a.enabled === b.enabled &&
     a.provider === b.provider &&
-    a.model.trim() === b.model.trim() &&
-    (a.provider === "anthropic" || a.baseUrl.trim() === b.baseUrl.trim())
+    a.model.trim() === b.model.trim()
   );
 }
 
@@ -68,6 +84,13 @@ export function AiSettingsCard() {
   const [keyMessage, setKeyMessage] = useState("");
   const [keyError, setKeyError] = useState("");
   const [test, setTest] = useState<TestState>({ kind: "idle" });
+  const [lists, setLists] = useState(idleLists);
+  // Latest list request per vendor; an older reply never overwrites a newer state.
+  const listRequests = useRef<Record<AiProvider, number>>({
+    deepseek: 0,
+    openai: 0,
+    anthropic: 0,
+  });
 
   const refresh = useCallback(async () => {
     const next = await getAiStatus();
@@ -75,6 +98,33 @@ export function AiSettingsCard() {
     setLoadError("");
     return next;
   }, []);
+
+  const loadModels = useCallback(async (provider: AiProvider) => {
+    const request = ++listRequests.current[provider];
+    setLists((current) => ({ ...current, [provider]: { kind: "loading" } }));
+    let next: ModelList;
+    try {
+      next = { kind: "ready", models: await listAiModels(provider) };
+    } catch (error) {
+      next = { kind: "error", message: errorText(error) };
+    }
+    if (listRequests.current[provider] !== request) return;
+    setLists((current) => ({ ...current, [provider]: next }));
+    if (next.kind === "ready") {
+      const first = next.models[0]?.id ?? "";
+      // Preselect the newest model for a vendor that has no model chosen yet.
+      setDraft((current) =>
+        current && current.provider === provider && !current.model.trim()
+          ? { ...current, model: first }
+          : current,
+      );
+    }
+  }, []);
+
+  const resetModels = (provider: AiProvider) => {
+    listRequests.current[provider] += 1;
+    setLists((current) => ({ ...current, [provider]: { kind: "idle" } }));
+  };
 
   useEffect(() => {
     refresh().then(
@@ -86,6 +136,17 @@ export function AiSettingsCard() {
       (error: unknown) => setLoadError(errorText(error)),
     );
   }, [refresh]);
+
+  const tab = draft?.provider;
+  const tabKeyStored = Boolean(
+    tab && status?.credentials.find((c) => c.provider === tab)?.stored,
+  );
+  const tabListKind = tab ? lists[tab].kind : "idle";
+
+  // Opening a vendor whose key is saved fetches its model list once.
+  useEffect(() => {
+    if (tab && tabKeyStored && tabListKind === "idle") void loadModels(tab);
+  }, [tab, tabKeyStored, tabListKind, loadModels]);
 
   if (loadError && !status) {
     return (
@@ -130,20 +191,49 @@ export function AiSettingsCard() {
 
   const saved = status.settings;
   const dirty = !sameSettings(draft, saved);
-  const provider = saved.provider;
+  const provider = draft.provider;
+  const credential = status.credentials.find((c) => c.provider === provider);
+  const keyStored = credential?.stored ?? false;
+  const savedKeyStored =
+    status.credentials.find((c) => c.provider === saved.provider)?.stored ??
+    false;
+  const list = lists[provider];
   const running = test.kind === "running" || test.kind === "background";
-  const keyOptional =
-    provider === "openai-compatible" && status.processing === "local";
-  const canTest =
-    saved.enabled &&
-    !dirty &&
-    status.processing !== "unconfigured" &&
-    (status.credentialStored || keyOptional);
+  const canTest = saved.enabled && !dirty && savedKeyStored;
+
+  const modelOptions = (() => {
+    const models = list.kind === "ready" ? list.models : [];
+    const options = models.map((m) => ({ value: m.id, label: m.label }));
+    // Keep a model chosen earlier visible even if the vendor no longer lists it.
+    if (draft.model && !models.some((m) => m.id === draft.model))
+      options.unshift({
+        value: draft.model,
+        label: `${draft.model}（当前设置）`,
+      });
+    return options;
+  })();
 
   const set = (patch: Partial<AiSettings>) => {
     setDraft({ ...draft, ...patch });
     setSettingsMessage("");
     setSettingsError("");
+  };
+
+  const selectTab = (next: AiProvider) => {
+    if (next === provider) return;
+    set({
+      provider: next,
+      model: next === saved.provider ? saved.model : "",
+    });
+    setKeyInput("");
+    setKeyError("");
+    setKeyMessage("");
+    // A list loaded earlier preselects its newest model right away.
+    const loaded = lists[next];
+    if (next !== saved.provider && loaded.kind === "ready")
+      setDraft((current) =>
+        current ? { ...current, model: loaded.models[0]?.id ?? "" } : current,
+      );
   };
 
   /** Refreshes status after a successful write; a refresh failure is reported apart from the write. */
@@ -172,7 +262,7 @@ export function AiSettingsCard() {
     if (!running) setTest({ kind: "idle" });
     setSettingsMessage(
       next.enabled
-        ? "设置已保存。AI 服务已启用，仅在你点击操作时发起请求。"
+        ? `设置已保存。正在使用 ${providerLabels[next.provider]} · ${next.model}，仅在你点击操作时发起请求。`
         : "设置已保存。AI 服务已关闭，不会发起新的请求。",
     );
     const fresh = await refreshAfterWrite(setSettingsError);
@@ -196,7 +286,9 @@ export function AiSettingsCard() {
     }
     setKeyInput("");
     if (!running) setTest({ kind: "idle" });
-    setKeyMessage("API Key 已保存到系统钥匙串。");
+    setKeyMessage("API Key 已保存到系统钥匙串，正在获取模型列表。");
+    // A new key may unlock different models; the effect refetches the list.
+    resetModels(provider);
     await refreshAfterWrite(setKeyError);
     setKeyBusy(false);
   };
@@ -214,6 +306,7 @@ export function AiSettingsCard() {
     }
     if (!running) setTest({ kind: "idle" });
     setKeyMessage("已从系统钥匙串清除 API Key。");
+    resetModels(provider);
     await refreshAfterWrite(setKeyError);
     setKeyBusy(false);
   };
@@ -245,11 +338,14 @@ export function AiSettingsCard() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle>AI 模型服务</CardTitle>
           <Badge variant={saved.enabled ? "secondary" : "outline"}>
-            {saved.enabled ? "已启用" : "未启用"}
+            {saved.enabled
+              ? `已启用 · ${providerLabels[saved.provider]}`
+              : "未启用"}
           </Badge>
         </div>
         <CardDescription className="leading-6">
-          可选功能，默认关闭。启用后只在你主动操作时调用你配置的模型服务；关闭时客户、报价、跟进等本地业务照常使用。
+          可选功能，默认关闭。选择一家模型厂商并保存 API Key
+          后，从该厂商的模型列表中选择模型。启用后只在你主动操作时调用；关闭时客户、报价、跟进等本地业务照常使用。
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">
@@ -261,171 +357,207 @@ export function AiSettingsCard() {
             {status.settingsError} 当前显示的是默认设置。
           </p>
         )}
-        <form onSubmit={submitSettings} className="space-y-4" noValidate>
-          <label className="flex items-start gap-3 text-sm">
-            <Checkbox
-              className="mt-0.5"
-              checked={draft.enabled}
-              onChange={(event) => set({ enabled: event.target.checked })}
-            />
-            <span>
-              <span className="font-medium">启用 AI 服务</span>
-              <span className="block text-xs leading-5 text-muted-foreground">
-                取消勾选并保存后即停止新的请求，并中止进行中的测试；已发出的请求内容无法从服务商处撤回。
-              </span>
+        <label className="flex items-start gap-3 text-sm">
+          <Checkbox
+            className="mt-0.5"
+            checked={draft.enabled}
+            onChange={(event) => set({ enabled: event.target.checked })}
+          />
+          <span>
+            <span className="font-medium">启用 AI 服务</span>
+            <span className="block text-xs leading-5 text-muted-foreground">
+              取消勾选并保存后即停止新的请求，并中止进行中的测试；已发出的请求内容无法从服务商处撤回。
             </span>
-          </label>
-          <div className="grid gap-4 lg:grid-cols-2">
-            <div className="space-y-1.5">
-              <label id="ai-provider-label" className="text-sm font-medium">
-                服务类型
-              </label>
-              <SelectField
-                aria-labelledby="ai-provider-label"
-                value={draft.provider}
-                options={providerOptions}
-                onValueChange={(value) =>
-                  set({
-                    provider: value as AiProvider,
-                    model:
-                      value === "anthropic" && !draft.model.trim()
-                        ? DEFAULT_ANTHROPIC_MODEL
-                        : draft.model,
-                  })
-                }
-              />
-            </div>
-            <Field
-              id="ai-model"
-              label="模型名称"
-              hint={
-                draft.provider === "anthropic"
-                  ? `例如 ${DEFAULT_ANTHROPIC_MODEL}`
-                  : "填写服务端提供的模型 ID，例如 qwen3"
-              }
-            >
-              <Input
-                id="ai-model"
-                value={draft.model}
-                onChange={(event) => set({ model: event.target.value })}
-                autoComplete="off"
-                spellCheck={false}
-              />
-            </Field>
-          </div>
-          {draft.provider === "openai-compatible" && (
-            <Field
-              id="ai-base-url"
-              label="接口地址"
-              hint="填写到 /v1 为止，例如 https://api.example.com/v1；本机模型可用 http://localhost:11434/v1。远端地址必须使用 https。"
-            >
-              <Input
-                id="ai-base-url"
-                value={draft.baseUrl}
-                onChange={(event) => set({ baseUrl: event.target.value })}
-                autoComplete="off"
-                spellCheck={false}
-                inputMode="url"
-              />
-            </Field>
-          )}
-          {settingsError && (
-            <p role="alert" className="text-sm text-destructive">
-              {settingsError}
-            </p>
-          )}
-          {settingsMessage && (
-            <p role="status" className="text-sm text-muted-foreground">
-              {settingsMessage}
-            </p>
-          )}
-          <div className="flex flex-wrap gap-2">
-            <Button type="submit" disabled={saving || !dirty}>
-              {saving && (
-                <LoaderCircle
-                  className="animate-spin motion-reduce:animate-none"
-                  aria-hidden="true"
-                />
-              )}
-              {saving ? "正在保存…" : "保存设置"}
-            </Button>
-            {dirty && (
-              <Button
-                type="button"
-                variant="ghost"
-                disabled={saving}
-                onClick={() => setDraft(saved)}
-              >
-                放弃修改
-              </Button>
-            )}
-          </div>
-        </form>
+          </span>
+        </label>
 
-        <Separator />
-
-        <form onSubmit={saveKey} className="space-y-3" noValidate>
-          <div className="flex items-center gap-2 text-sm font-medium">
-            <KeyRound className="size-4" aria-hidden="true" />
-            {providerLabels[provider]} API Key
-          </div>
-          <p className="text-sm text-muted-foreground" role="status">
-            {status.credentialError
-              ? status.credentialError
-              : status.credentialStored
-                ? "已保存在系统钥匙串（内容不显示）。"
-                : keyOptional
-                  ? "未保存。本机模型通常不需要 API Key。"
-                  : "未保存。"}
-          </p>
-          <Field
-            id="ai-key"
-            label={status.credentialStored ? "替换 API Key" : "API Key"}
-            hint="只保存在系统钥匙串，不写入数据库、日志或设置文件。"
+        <div className="space-y-4">
+          <div
+            role="tablist"
+            aria-label="模型厂商"
+            className="flex flex-wrap gap-2"
           >
-            <Input
-              id="ai-key"
-              type="password"
-              value={keyInput}
-              onChange={(event) => {
-                setKeyInput(event.target.value);
-                setKeyError("");
-                setKeyMessage("");
-              }}
-              autoComplete="off"
-              spellCheck={false}
-            />
-          </Field>
-          {keyError && (
-            <p role="alert" className="text-sm text-destructive">
-              {keyError}
-            </p>
-          )}
-          {keyMessage && (
-            <p role="status" className="text-sm text-muted-foreground">
-              {keyMessage}
-            </p>
-          )}
-          <div className="flex flex-wrap gap-2">
-            <Button
-              type="submit"
-              variant="outline"
-              disabled={keyBusy || !keyInput.trim()}
-            >
-              保存 API Key
-            </Button>
-            {status.credentialStored && (
+            {providers.map((value) => (
               <Button
+                key={value}
                 type="button"
-                variant="ghost"
-                disabled={keyBusy}
-                onClick={() => void clearKey()}
+                role="tab"
+                id={`ai-tab-${value}`}
+                aria-selected={provider === value}
+                aria-controls="ai-provider-panel"
+                variant={provider === value ? "default" : "outline"}
+                onClick={() => selectTab(value)}
               >
-                清除 API Key
+                {providerLabels[value]}
+                {saved.provider === value && (
+                  <Badge variant={provider === value ? "secondary" : "outline"}>
+                    使用中
+                  </Badge>
+                )}
               </Button>
-            )}
+            ))}
           </div>
-        </form>
+
+          <div
+            role="tabpanel"
+            id="ai-provider-panel"
+            aria-labelledby={`ai-tab-${provider}`}
+            className="space-y-5 rounded-md border p-4"
+          >
+            <form onSubmit={saveKey} className="space-y-3" noValidate>
+              <div className="flex items-center gap-2 text-sm font-medium">
+                <KeyRound className="size-4" aria-hidden="true" />
+                {providerLabels[provider]} API Key
+              </div>
+              <p className="text-sm text-muted-foreground" role="status">
+                {credential?.error
+                  ? credential.error
+                  : keyStored
+                    ? "已保存在系统钥匙串（内容不显示）。"
+                    : "未保存。保存后会向该厂商请求一次模型列表，只发送 API Key，不含任何业务资料。"}
+              </p>
+              <Field
+                id="ai-key"
+                label={keyStored ? "替换 API Key" : "API Key"}
+                hint="只保存在系统钥匙串，不写入数据库、日志或设置文件。"
+              >
+                <Input
+                  id="ai-key"
+                  type="password"
+                  value={keyInput}
+                  onChange={(event) => {
+                    setKeyInput(event.target.value);
+                    setKeyError("");
+                    setKeyMessage("");
+                  }}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </Field>
+              {keyError && (
+                <p role="alert" className="text-sm text-destructive">
+                  {keyError}
+                </p>
+              )}
+              {keyMessage && (
+                <p role="status" className="text-sm text-muted-foreground">
+                  {keyMessage}
+                </p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="submit"
+                  variant="outline"
+                  disabled={keyBusy || !keyInput.trim()}
+                >
+                  保存 API Key
+                </Button>
+                {keyStored && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    disabled={keyBusy}
+                    onClick={() => void clearKey()}
+                  >
+                    清除 API Key
+                  </Button>
+                )}
+              </div>
+            </form>
+
+            <Separator />
+
+            <form onSubmit={submitSettings} className="space-y-3" noValidate>
+              <div className="flex flex-wrap items-end gap-2">
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <label id="ai-model-label" className="text-sm font-medium">
+                    模型
+                  </label>
+                  {keyStored || draft.model ? (
+                    <SelectField
+                      aria-labelledby="ai-model-label"
+                      value={draft.model}
+                      options={modelOptions}
+                      disabled={modelOptions.length === 0}
+                      // The underlying select can report "" while its options change.
+                      onValueChange={(value) => value && set({ model: value })}
+                    />
+                  ) : null}
+                </div>
+                {keyStored && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={list.kind === "loading"}
+                    onClick={() => void loadModels(provider)}
+                  >
+                    <RefreshCw
+                      className={
+                        list.kind === "loading"
+                          ? "animate-spin motion-reduce:animate-none"
+                          : undefined
+                      }
+                      aria-hidden="true"
+                    />
+                    刷新列表
+                  </Button>
+                )}
+              </div>
+              <p
+                className="text-xs leading-5 text-muted-foreground"
+                role={list.kind === "error" ? "alert" : "status"}
+              >
+                {!keyStored
+                  ? `保存 ${providerLabels[provider]} 的 API Key 后，可从它的模型列表中选择。`
+                  : list.kind === "loading"
+                    ? "正在获取模型列表…"
+                    : list.kind === "error"
+                      ? `获取模型列表失败：${list.message}`
+                      : list.kind === "ready"
+                        ? `共 ${list.models.length} 个可用模型，按服务商返回的顺序排列。请求地址 ${providerEndpoints[provider]}。`
+                        : ""}
+              </p>
+              {settingsError && (
+                <p role="alert" className="text-sm text-destructive">
+                  {settingsError}
+                </p>
+              )}
+              {settingsMessage && (
+                <p role="status" className="text-sm text-muted-foreground">
+                  {settingsMessage}
+                </p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="submit"
+                  disabled={saving || !dirty || !draft.model.trim()}
+                >
+                  {saving && (
+                    <LoaderCircle
+                      className="animate-spin motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
+                  )}
+                  {saving
+                    ? "正在保存…"
+                    : provider === saved.provider
+                      ? "保存设置"
+                      : `保存并改用 ${providerLabels[provider]}`}
+                </Button>
+                {dirty && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    disabled={saving}
+                    onClick={() => setDraft(saved)}
+                  >
+                    放弃修改
+                  </Button>
+                )}
+              </div>
+            </form>
+          </div>
+        </div>
 
         <Separator />
 
@@ -440,19 +572,17 @@ export function AiSettingsCard() {
           <dl className="grid gap-2 text-sm sm:grid-cols-[8rem_1fr]">
             <dt className="text-muted-foreground">服务 / 模型</dt>
             <dd className="break-all">
-              {providerLabels[provider]} · {saved.model}
+              {providerLabels[saved.provider]} · {saved.model}
             </dd>
             <dt className="text-muted-foreground">请求地址</dt>
             <dd className="break-all font-mono text-xs leading-5">
-              {status.endpoint ?? "未配置"}
+              {providerEndpoints[saved.provider]}
             </dd>
-            <dt className="text-muted-foreground">处理方式</dt>
-            <dd>{processingLabels[status.processing]}</dd>
           </dl>
           <p className="text-xs leading-5 text-muted-foreground">
-            测试只发送一句固定的英文测试文本，不包含任何客户、报价或知识库内容；单次请求最多生成
+            测试已保存的厂商和模型，只发送一句固定的英文测试文本，不包含任何客户、报价或知识库内容；单次请求最多生成
             64 个 token、30
-            秒超时，失败不会自动重试。远端服务可能按调用计费，实际费用以服务商账单为准。
+            秒超时，失败不会自动重试。服务按调用计费，实际费用以服务商账单为准。
           </p>
           {!saved.enabled && (
             <p className="text-sm text-muted-foreground">
@@ -462,6 +592,11 @@ export function AiSettingsCard() {
           {saved.enabled && dirty && (
             <p className="text-sm text-muted-foreground">
               有未保存的修改，请先保存设置再测试。
+            </p>
+          )}
+          {saved.enabled && !dirty && !savedKeyStored && (
+            <p className="text-sm text-muted-foreground">
+              请先保存 {providerLabels[saved.provider]} 的 API Key 再测试。
             </p>
           )}
           <div className="flex flex-wrap gap-2">

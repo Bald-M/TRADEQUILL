@@ -619,6 +619,18 @@ fn cancel_ai_test(runtime: tauri::State<'_, ai::AiRuntime>) -> bool {
 }
 
 #[tauri::command]
+async fn list_ai_models(
+    app: tauri::AppHandle,
+    provider: ai::Provider,
+) -> Result<Vec<ai::ModelOption>, String> {
+    let key = settings_blocking(&app, move |_| {
+        ai::model_list_key(&ai::KeyringStore, provider)
+    })
+    .await?;
+    ai::fetch_models(provider, provider.endpoint(), &key).await
+}
+
+#[tauri::command]
 async fn search_status(app: tauri::AppHandle) -> Result<search::SearchStatus, String> {
     let handle = app.clone();
     settings_blocking(&app, move |dir| {
@@ -906,6 +918,7 @@ pub fn run() {
             clear_ai_credential,
             test_ai_connection,
             cancel_ai_test,
+            list_ai_models,
             search_status,
             save_search_settings,
             set_search_credential,
