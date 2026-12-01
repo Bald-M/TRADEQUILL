@@ -499,41 +499,41 @@ export function AiSettingsCard() {
             <Separator />
 
             <form onSubmit={submitSettings} className="space-y-3" noValidate>
-              <div className="flex flex-wrap items-end gap-2">
-                <div className="min-w-0 flex-1 space-y-1.5">
-                  <p id="ai-model-label" className="text-sm font-medium">
-                    模型
-                  </p>
-                  {keyStored || model ? (
-                    <SelectField
-                      aria-labelledby="ai-model-label"
-                      value={model}
-                      options={modelOptions}
-                      disabled={modelOptions.length === 0}
-                      // The underlying select can report "" while its options change.
-                      onValueChange={(value) => value && pickModel(value)}
-                    />
-                  ) : null}
+              <p id="ai-model-label" className="text-sm font-medium">
+                模型
+              </p>
+              {(keyStored || model) && (
+                <div className="flex items-center gap-2">
+                  <SelectField
+                    aria-labelledby="ai-model-label"
+                    className="flex-1"
+                    value={model}
+                    options={modelOptions}
+                    disabled={modelOptions.length === 0}
+                    // The underlying select can report "" while its options change.
+                    onValueChange={(value) => value && pickModel(value)}
+                  />
+                  {keyStored && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-10 shrink-0 px-3"
+                      disabled={list.kind === "loading"}
+                      onClick={() => void loadModels(provider)}
+                    >
+                      <RefreshCw
+                        className={
+                          list.kind === "loading"
+                            ? "animate-spin motion-reduce:animate-none"
+                            : undefined
+                        }
+                        aria-hidden="true"
+                      />
+                      {list.kind === "idle" ? "获取模型列表" : "刷新列表"}
+                    </Button>
+                  )}
                 </div>
-                {keyStored && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={list.kind === "loading"}
-                    onClick={() => void loadModels(provider)}
-                  >
-                    <RefreshCw
-                      className={
-                        list.kind === "loading"
-                          ? "animate-spin motion-reduce:animate-none"
-                          : undefined
-                      }
-                      aria-hidden="true"
-                    />
-                    {list.kind === "idle" ? "获取模型列表" : "刷新列表"}
-                  </Button>
-                )}
-              </div>
+              )}
               {list.kind === "error" && keyStored ? (
                 <p role="alert" className="text-xs leading-5 text-destructive">
                   获取模型列表失败：{list.message}
