@@ -599,3 +599,42 @@ fn agent_settings_round_trip_and_port_range() {
     .unwrap();
     assert_eq!(state, json!({ "kind": "failed", "port": 1, "reason": "x" }));
 }
+
+#[tokio::test]
+async fn foreign_origin_body_never_reaches_audit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, port) = running(dir.path()).await;
+    let created = register(dir.path(), &runtime, "a", Client::ClaudeCode);
+    let method = "m".repeat(60 * 1024);
+    let resp = Rpc::new(port, Some(&created.token))
+        .request(&json!({ "jsonrpc": "2.0", "id": 1, "method": method }))
+        .header("Origin", "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+    let audit = latest_audit(dir.path(), 1);
+    assert_eq!(audit[0].reason.as_deref(), Some("来源不允许"));
+    assert_eq!(audit[0].tool, "unknown");
+    runtime.stop().await;
+}
+
+#[tokio::test]
+async fn long_tool_name_on_bad_token_is_not_audited_verbatim() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, port) = running(dir.path()).await;
+    let name = "x".repeat(200);
+    let resp = Rpc::new(port, Some("tq_wrong_token_value"))
+        .request(&json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": name, "arguments": {} }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 401);
+    let audit = latest_audit(dir.path(), 1);
+    assert_eq!(audit[0].reason.as_deref(), Some("令牌无效"));
+    assert_eq!(audit[0].tool, "unknown");
+    runtime.stop().await;
+}

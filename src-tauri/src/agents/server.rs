@@ -27,6 +27,8 @@ use tokio_util::sync::CancellationToken;
 pub const DEFAULT_PORT: u16 = 47823;
 const SETTINGS_FILE: &str = "agent-settings.json";
 const MAX_REJECTED_BODY: usize = 64 * 1024;
+const MAX_AUDIT_LABEL: usize = 64;
+const UNKNOWN_TOOL: &str = "unknown";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -254,7 +256,13 @@ impl Gate {
                 self.mcp.handle(req).await
             }
             Err(denied) => {
-                let tool = rejected_tool(req.into_body()).await;
+                // Foreign-origin requests may come from any web page: never
+                // read their body.
+                let tool = if denied.reason == "来源不允许" {
+                    UNKNOWN_TOOL.to_string()
+                } else {
+                    rejected_tool(req.into_body()).await
+                };
                 let entry = AuditEntry {
                     agent_id: denied.agent_id,
                     tool,
@@ -345,7 +353,7 @@ fn text(status: StatusCode, body: &'static str) -> HttpResponse {
 }
 
 /// Audit label for a rejected request: the tool name for `tools/call`,
-/// otherwise the JSON-RPC method, else "unknown".
+/// otherwise the JSON-RPC method (both via `audit_label`), else "unknown".
 async fn rejected_tool(body: Incoming) -> String {
     let collected = tokio::time::timeout(
         Duration::from_secs(2),
@@ -353,17 +361,32 @@ async fn rejected_tool(body: Incoming) -> String {
     )
     .await;
     let Ok(Ok(collected)) = collected else {
-        return "unknown".into();
+        return UNKNOWN_TOOL.into();
     };
     let Ok(msg) = serde_json::from_slice::<serde_json::Value>(&collected.to_bytes()) else {
-        return "unknown".into();
+        return UNKNOWN_TOOL.into();
     };
     let method = msg.get("method").and_then(|m| m.as_str());
     let name = msg.pointer("/params/name").and_then(|n| n.as_str());
     match (method, name) {
-        (Some("tools/call"), Some(name)) => name.to_string(),
-        (Some(method), _) => method.to_string(),
-        _ => "unknown".into(),
+        (Some("tools/call"), Some(name)) => audit_label(name),
+        (Some(method), _) => audit_label(method),
+        _ => UNKNOWN_TOOL.into(),
+    }
+}
+
+/// Caller-chosen names reach the audit table only if short and
+/// identifier-like (`[A-Za-z0-9_./-]{1,64}`); anything else is "unknown".
+fn audit_label(name: &str) -> String {
+    let ok = !name.is_empty()
+        && name.len() <= MAX_AUDIT_LABEL
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b'-'));
+    if ok {
+        name.to_string()
+    } else {
+        UNKNOWN_TOOL.into()
     }
 }
 
@@ -437,7 +460,7 @@ impl ServerHandler for McpHandler {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let started = Instant::now();
-        let tool = request.name.to_string();
+        let tool = audit_label(&request.name);
         let agent_id = context
             .extensions
             .get::<http::request::Parts>()
