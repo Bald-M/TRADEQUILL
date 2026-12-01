@@ -28,27 +28,53 @@ pub struct CreatedAgent {
     pub token: String,
 }
 
-/// Token hash -> agent id for active agents. Cheap, thread-safe lookup.
+/// Result of matching a presented token against registered agents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenMatch {
+    Active(String),
+    Disabled(String),
+    Unknown,
+}
+
+/// Token hash -> (agent id, status). Only active entries authorize calls;
+/// disabled entries let the server report "Agent 已停用". Cheap, thread-safe.
 #[derive(Default)]
-pub struct TokenIndex(RwLock<HashMap<String, String>>);
+pub struct TokenIndex(RwLock<HashMap<String, (String, AgentStatus)>>);
 
 impl TokenIndex {
     pub fn reload(&self, conn: &Connection) -> Result<(), String> {
-        let map = store::agent_hashes(conn)?
+        let active = store::agent_hashes(conn)?
             .into_iter()
-            .map(|(id, hash)| (hash, id))
-            .collect();
+            .map(|(id, hash)| (hash, (id, AgentStatus::Active)));
+        let disabled = store::disabled_agent_hashes(conn)?
+            .into_iter()
+            .map(|(id, hash)| (hash, (id, AgentStatus::Disabled)));
+        let map = disabled.chain(active).collect();
         *self.0.write().map_err(|_| lock_error())? = map;
         Ok(())
     }
 
+    /// Agent id for a token of an active agent.
     pub fn lookup(&self, token: &str) -> Option<String> {
+        match self.identify(token) {
+            TokenMatch::Active(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Compares against every stored hash in constant time per entry.
+    pub fn identify(&self, token: &str) -> TokenMatch {
         let presented = hash_token(token);
-        let map = self.0.read().ok()?;
-        let mut found = None;
-        for (hash, id) in map.iter() {
+        let Ok(map) = self.0.read() else {
+            return TokenMatch::Unknown;
+        };
+        let mut found = TokenMatch::Unknown;
+        for (hash, (id, status)) in map.iter() {
             if bool::from(hash.as_bytes().ct_eq(presented.as_bytes())) {
-                found = Some(id.clone());
+                found = match status {
+                    AgentStatus::Active => TokenMatch::Active(id.clone()),
+                    AgentStatus::Disabled => TokenMatch::Disabled(id.clone()),
+                };
             }
         }
         found

@@ -141,14 +141,27 @@ pub fn list_agents(conn: &Connection) -> Result<Vec<AgentRecord>, String> {
 
 /// `(id, token_hash)` of active agents only.
 pub fn agent_hashes(conn: &Connection) -> Result<Vec<(String, String)>, String> {
+    hashes_with_status(conn, AgentStatus::Active)
+}
+
+/// `(id, token_hash)` of disabled agents, so a disabled token can be told
+/// apart from an unknown one.
+pub fn disabled_agent_hashes(conn: &Connection) -> Result<Vec<(String, String)>, String> {
+    hashes_with_status(conn, AgentStatus::Disabled)
+}
+
+fn hashes_with_status(
+    conn: &Connection,
+    status: AgentStatus,
+) -> Result<Vec<(String, String)>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT id, token_hash FROM ops_agents
-             WHERE status = 'active' AND deleted = 0 ORDER BY created_at, id",
+             WHERE status = ?1 AND deleted = 0 ORDER BY created_at, id",
         )
         .map_err(db_error)?;
     let rows = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_map([status.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(db_error)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(db_error)?;

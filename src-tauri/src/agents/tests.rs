@@ -280,3 +280,322 @@ fn name_validation() {
     let ok = "长".repeat(40);
     registry::create(&conn, &keys, &index, input(&ok, Client::Codex)).unwrap();
 }
+
+// ---- server ----
+
+use super::server::{self, AgentRuntime, AgentSettings, ServiceState};
+use serde_json::{json, Value};
+
+const ACCEPT: &str = "application/json, text/event-stream";
+
+struct Rpc {
+    http: reqwest::Client,
+    port: u16,
+    token: Option<String>,
+    session: Option<String>,
+}
+
+impl Rpc {
+    fn new(port: u16, token: Option<&str>) -> Self {
+        Rpc {
+            http: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(10))
+                .build()
+                .unwrap(),
+            port,
+            token: token.map(str::to_string),
+            session: None,
+        }
+    }
+
+    fn request(&self, body: &Value) -> reqwest::RequestBuilder {
+        let mut req = self
+            .http
+            .post(format!("http://127.0.0.1:{}/mcp", self.port))
+            .header("Accept", ACCEPT)
+            .header("Content-Type", "application/json")
+            .body(body.to_string());
+        if let Some(token) = &self.token {
+            req = req.header("Authorization", format!("Bearer {token}"));
+        }
+        if let Some(session) = &self.session {
+            req = req.header("Mcp-Session-Id", session);
+        }
+        req
+    }
+
+    /// Sends a JSON-RPC request and returns the response message (JSON or SSE).
+    async fn call(&self, body: Value) -> (u16, Value) {
+        let resp = self.request(&body).send().await.unwrap();
+        let status = resp.status().as_u16();
+        (status, parse_rpc(&resp.text().await.unwrap()))
+    }
+
+    async fn initialize(&mut self) {
+        let resp = self
+            .request(&json!({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": { "name": "test", "version": "1" }
+                }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        self.session = resp
+            .headers()
+            .get("mcp-session-id")
+            .map(|v| v.to_str().unwrap().to_string());
+        assert!(self.session.is_some());
+        let _ = resp.text().await.unwrap();
+        let resp = self
+            .request(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
+            .send()
+            .await
+            .unwrap();
+        assert!(resp.status().is_success(), "{}", resp.status());
+    }
+
+    async fn whoami(&self) -> (u16, Value) {
+        self.call(json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "whoami", "arguments": {} }
+        }))
+        .await
+    }
+}
+
+fn parse_rpc(text: &str) -> Value {
+    if let Ok(value) = serde_json::from_str::<Value>(text) {
+        return value;
+    }
+    text.lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .filter_map(|data| serde_json::from_str::<Value>(data.trim()).ok())
+        .find(|v| v.get("result").is_some() || v.get("error").is_some())
+        .unwrap_or(Value::Null)
+}
+
+async fn running(dir: &std::path::Path) -> (AgentRuntime, u16) {
+    let runtime = AgentRuntime::default();
+    match runtime.start_on(dir.to_path_buf(), 0).await {
+        ServiceState::Running { port } => (runtime, port),
+        other => panic!("not running: {other:?}"),
+    }
+}
+
+fn register(
+    dir: &std::path::Path,
+    runtime: &AgentRuntime,
+    name: &str,
+    client: Client,
+) -> registry::CreatedAgent {
+    let conn = store::open(dir).unwrap();
+    registry::create(
+        &conn,
+        &MemoryStore::default(),
+        runtime.index(),
+        input(name, client),
+    )
+    .unwrap()
+}
+
+fn latest_audit(dir: &std::path::Path, n: u32) -> Vec<AuditRecord> {
+    store::recent_audit(&store::open(dir).unwrap(), n).unwrap()
+}
+
+#[tokio::test]
+async fn whoami_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, port) = running(dir.path()).await;
+    assert_eq!(runtime.state(), ServiceState::Running { port });
+    let created = register(dir.path(), &runtime, "我的 Claude", Client::ClaudeCode);
+    let mut rpc = Rpc::new(port, Some(&created.token));
+    rpc.initialize().await;
+    let (status, msg) = rpc.whoami().await;
+    assert_eq!(status, 200, "{msg}");
+    let text = msg["result"]["content"][0]["text"].as_str().unwrap();
+    let who: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(who["name"], "我的 Claude");
+    assert_eq!(who["client"], "claude-code");
+    assert_eq!(who["permission"], "read");
+    assert_eq!(who["platform"], Platform::current().as_str());
+    assert_eq!(
+        who["server"],
+        format!("TradeQuill {}", env!("CARGO_PKG_VERSION"))
+    );
+    let audit = latest_audit(dir.path(), 1);
+    assert_eq!(audit[0].tool, "whoami");
+    assert_eq!(audit[0].result, AuditResult::Ok);
+    assert_eq!(audit[0].agent_name.as_deref(), Some("我的 Claude"));
+    let conn = store::open(dir.path()).unwrap();
+    assert!(store::list_agents(&conn).unwrap()[0].last_call_at.is_some());
+    runtime.stop().await;
+}
+
+#[tokio::test]
+async fn rejects_missing_wrong_and_disabled_tokens() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, port) = running(dir.path()).await;
+    let disabled = register(dir.path(), &runtime, "b", Client::Codex);
+    let conn = store::open(dir.path()).unwrap();
+    registry::set_status(
+        &conn,
+        runtime.index(),
+        &disabled.agent.id,
+        AgentStatus::Disabled,
+    )
+    .unwrap();
+    let wrong = "tq_wrong_token_value";
+    let cases = [
+        (None, 401, "缺少令牌"),
+        (Some(wrong), 401, "令牌无效"),
+        (Some(disabled.token.as_str()), 403, "Agent 已停用"),
+    ];
+    for (token, code, reason) in cases {
+        let resp = Rpc::new(port, token)
+            .request(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), code, "{reason}");
+        let body = resp.text().await.unwrap();
+        if let Some(token) = token {
+            assert!(!body.contains(token));
+        }
+        let audit = latest_audit(dir.path(), 1);
+        assert_eq!(audit[0].result, AuditResult::Denied);
+        assert_eq!(audit[0].reason.as_deref(), Some(reason));
+        assert_eq!(audit[0].tool, "tools/list");
+    }
+    assert_eq!(latest_audit(dir.path(), 10).len(), 3);
+    assert_eq!(
+        latest_audit(dir.path(), 1)[0].agent_name.as_deref(),
+        Some("b")
+    );
+    runtime.stop().await;
+}
+
+#[tokio::test]
+async fn disabled_agent_rejected_on_existing_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, port) = running(dir.path()).await;
+    let created = register(dir.path(), &runtime, "a", Client::Dsh);
+    let mut rpc = Rpc::new(port, Some(&created.token));
+    rpc.initialize().await;
+    let conn = store::open(dir.path()).unwrap();
+    registry::set_status(
+        &conn,
+        runtime.index(),
+        &created.agent.id,
+        AgentStatus::Disabled,
+    )
+    .unwrap();
+    let (status, _) = rpc.whoami().await;
+    assert_eq!(status, 403);
+    let audit = latest_audit(dir.path(), 1);
+    assert_eq!(audit[0].result, AuditResult::Denied);
+    assert_eq!(audit[0].reason.as_deref(), Some("Agent 已停用"));
+    assert_eq!(audit[0].tool, "whoami");
+    runtime.stop().await;
+}
+
+#[tokio::test]
+async fn rejects_foreign_origin_and_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, port) = running(dir.path()).await;
+    let created = register(dir.path(), &runtime, "a", Client::ClaudeCode);
+    let rpc = Rpc::new(port, Some(&created.token));
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+    let resp = rpc
+        .request(&body)
+        .header("Origin", "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+    let resp = rpc
+        .request(&body)
+        .header("Host", format!("evil.example:{port}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+    let audit = latest_audit(dir.path(), 2);
+    assert!(audit
+        .iter()
+        .all(|a| a.result == AuditResult::Denied && a.reason.as_deref() == Some("来源不允许")));
+    // Local origin and the localhost host name pass the gate.
+    let mut ok = Rpc::new(port, Some(&created.token));
+    ok.initialize().await;
+    let resp = ok
+        .request(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }))
+        .header("Origin", format!("http://localhost:{port}"))
+        .header("Host", format!("localhost:{port}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    runtime.stop().await;
+}
+
+#[tokio::test]
+async fn start_reports_port_in_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let taken = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let runtime = AgentRuntime::default();
+    let state = runtime.start_on(dir.path().to_path_buf(), port).await;
+    match &state {
+        ServiceState::Failed { port: p, reason } => {
+            assert_eq!(*p, port);
+            assert!(reason.contains("被占用"), "{reason}");
+        }
+        other => panic!("expected failure: {other:?}"),
+    }
+    assert_eq!(runtime.state(), state);
+}
+
+#[tokio::test]
+async fn stop_then_start_restores_service() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, port) = running(dir.path()).await;
+    let created = register(dir.path(), &runtime, "a", Client::Codex);
+    assert_eq!(runtime.stop().await, ServiceState::Stopped);
+    assert_eq!(runtime.state(), ServiceState::Stopped);
+    let refused = Rpc::new(port, Some(&created.token))
+        .request(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
+        .send()
+        .await;
+    assert!(refused.is_err());
+    assert_eq!(
+        runtime.start_on(dir.path().to_path_buf(), port).await,
+        ServiceState::Running { port }
+    );
+    let mut rpc = Rpc::new(port, Some(&created.token));
+    rpc.initialize().await;
+    let (status, msg) = rpc.whoami().await;
+    assert_eq!(status, 200, "{msg}");
+    runtime.stop().await;
+}
+
+#[test]
+fn agent_settings_round_trip_and_port_range() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        server::load_settings(dir.path()).unwrap().port,
+        server::DEFAULT_PORT
+    );
+    assert!(server::save_settings(dir.path(), AgentSettings { port: 80 }).is_err());
+    server::save_settings(dir.path(), AgentSettings { port: 50000 }).unwrap();
+    assert_eq!(server::load_settings(dir.path()).unwrap().port, 50000);
+    let state = serde_json::to_value(ServiceState::Failed {
+        port: 1,
+        reason: "x".into(),
+    })
+    .unwrap();
+    assert_eq!(state, json!({ "kind": "failed", "port": 1, "reason": "x" }));
+}
