@@ -1,0 +1,259 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
+import { useState } from "react";
+import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as leads from "@/lib/leads";
+import { LeadEvaluation } from "./LeadEvaluation";
+
+vi.mock("@/lib/leads", async (original) => ({
+  ...(await original<typeof import("@/lib/leads")>()),
+  getLeadDefaultProfile: vi.fn(),
+  getLeadRules: vi.fn(),
+  evaluateLead: vi.fn(),
+  saveLeadReview: vi.fn(),
+  previewLeadConversion: vi.fn(),
+  convertLead: vi.fn(),
+}));
+
+const candidate: leads.LeadCandidate = {
+  id: 9,
+  domain: "alpha-trading.de",
+  name: "Alpha Trading",
+  status: "saved",
+  evidence: [],
+  evidenceCount: 1,
+  customerMatches: [],
+  createdAt: "2026-11-30T03:01:00Z",
+  updatedAt: "2026-11-30T03:01:00Z",
+};
+
+const profile: leads.LeadCriteria = {
+  product: "vacuum flask",
+  country: "DE",
+  buyerType: "importer",
+  exclusions: [],
+};
+
+const evaluated: leads.LeadReview = {
+  candidateId: 9,
+  evaluation: {
+    profile,
+    evaluatedAt: "2026-11-30T04:00:00Z",
+    stale: false,
+    assessment: {
+      ruleVersion: "lead-rules-v1",
+      matchScore: 50,
+      evidenceScore: 50,
+      grade: "b",
+      conflicts: [],
+      nextSteps: ["核实企业所在国家和主要销售市场。"],
+      findings: [
+        {
+          dimension: "product",
+          label: "产品/用途匹配",
+          weight: 40,
+          status: "matched",
+          explanation: "搜索摘要提到 vacuum、flask。",
+          citations: [
+            {
+              evidenceIndex: 0,
+              title: "Alpha flasks",
+              url: "https://alpha-trading.de/",
+              retrievedAt: "2026-11-30T03:00:00Z",
+              excerpt: "Vacuum flask range",
+            },
+          ],
+        },
+        {
+          dimension: "market",
+          label: "目标市场",
+          weight: 25,
+          status: "unknown",
+          explanation: "现有摘要无法确认是否在 Germany 经营。",
+          citations: [],
+        },
+      ],
+    },
+  },
+  review: null,
+  link: null,
+};
+
+beforeEach(() => {
+  vi.mocked(leads.getLeadDefaultProfile).mockResolvedValue(profile);
+  vi.mocked(leads.evaluateLead).mockResolvedValue(evaluated);
+  vi.mocked(leads.getLeadRules).mockResolvedValue({
+    version: "lead-rules-v1",
+    weights: [
+      ["product", "产品/用途匹配", 40],
+      ["market", "目标市场", 25],
+    ],
+    thresholds: ["匹配度 ≥ 75：A"],
+    missing: "查不到证据记为未知，不扣分。",
+  });
+  vi.mocked(leads.saveLeadReview).mockResolvedValue({
+    ...evaluated,
+    review: {
+      priority: "high",
+      reason: "展会认识",
+      note: "",
+      updatedAt: "2026-11-30T05:00:00Z",
+    },
+  });
+  vi.mocked(leads.previewLeadConversion).mockResolvedValue({
+    candidate,
+    draft: {
+      id: null,
+      name: "联系人未知",
+      company: "Alpha Trading",
+      email: "",
+      phone: "",
+      country: "Germany",
+      source: "线索智搜",
+      notes: "网站：alpha-trading.de",
+    },
+    duplicates: [
+      {
+        customerId: 4,
+        customerName: "Alpha Trading GmbH（Hans）",
+        reasons: ["客户邮箱域名 alpha-trading.de 与网站一致"],
+      },
+    ],
+    link: null,
+  });
+  vi.mocked(leads.convertLead).mockResolvedValue({
+    ...evaluated,
+    link: {
+      customerId: 12,
+      customerName: "Alpha Trading（联系人未知）",
+      mode: "created",
+      linkedAt: "2026-11-30T06:00:00Z",
+    },
+  });
+});
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+function Harness() {
+  const [review, setReview] = useState<leads.LeadReview | null>(null);
+  return (
+    <LeadEvaluation
+      candidate={candidate}
+      review={review}
+      countries={[["DE", "Germany"]]}
+      onChanged={setReview}
+    />
+  );
+}
+
+describe("LeadEvaluation", { timeout: 15_000 }, () => {
+  it("evaluates with the saved search profile and shows sourced, separate scores", async () => {
+    render(<Harness />);
+    expect(await screen.findByLabelText("产品或服务")).toHaveValue(
+      "vacuum flask",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "按规则评估" }));
+    expect(leads.evaluateLead).toHaveBeenCalledWith(9, profile);
+    expect(await screen.findByText("B 级")).toBeVisible();
+    expect(screen.getByText("商业匹配度 50/100")).toBeVisible();
+    expect(screen.getByText("证据充分度 50/100")).toBeVisible();
+    expect(screen.getByText(/未知\/待核实——现有摘要无法确认/)).toBeVisible();
+    expect(screen.getByText(/来源：Alpha flasks/)).toHaveTextContent(
+      "摘录：Vacuum flask range",
+    );
+    expect(screen.getByText("核实企业所在国家和主要销售市场。")).toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: "查看评估规则" }));
+    expect(await screen.findByText(/规则版本：lead-rules-v1/)).toBeVisible();
+    expect(screen.getByText(/不是成交概率，也不是信用评分/)).toBeVisible();
+  });
+
+  it("saves the human decision apart from the rule result", async () => {
+    render(<Harness />);
+    await screen.findByLabelText("产品或服务");
+    await userEvent.type(screen.getByLabelText("调整理由"), "展会认识");
+    await userEvent.click(screen.getByRole("button", { name: "保存人工复核" }));
+    expect(leads.saveLeadReview).toHaveBeenCalledWith(9, {
+      priority: "normal",
+      reason: "展会认识",
+      note: "",
+    });
+    expect(await screen.findByText("人工复核已保存。")).toBeVisible();
+  });
+
+  it("previews honest customer fields, offers linking, then creates once", async () => {
+    render(<Harness />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "预览转为客户" }),
+    );
+    expect(await screen.findByLabelText("客户姓名")).toHaveValue("联系人未知");
+    expect(screen.getByLabelText("公司名称")).toHaveValue("Alpha Trading");
+    expect(screen.getByLabelText("电子邮箱")).toHaveValue("");
+    expect(screen.getByRole("note")).toHaveTextContent("可能已是客户");
+    expect(screen.getByRole("button", { name: "关联此客户" })).toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: "确认创建客户" }));
+    expect(leads.convertLead).toHaveBeenCalledWith(9, {
+      mode: "create",
+      customer: expect.objectContaining({ name: "联系人未知" }),
+    });
+    expect(
+      await screen.findByText(/已创建客户：Alpha Trading（联系人未知）/),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "确认创建客户" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps the draft when conversion fails", async () => {
+    vi.mocked(leads.convertLead).mockRejectedValueOnce("客户姓名不能为空。");
+    render(<Harness />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "预览转为客户" }),
+    );
+    const company = await screen.findByLabelText("公司名称");
+    await userEvent.clear(company);
+    await userEvent.type(company, "Alpha GmbH");
+    await userEvent.click(screen.getByRole("button", { name: "确认创建客户" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "客户姓名不能为空",
+    );
+    expect(screen.getByLabelText("公司名称")).toHaveValue("Alpha GmbH");
+  });
+  it("flags an edited profile and shows no match score without evidence", async () => {
+    vi.mocked(leads.evaluateLead).mockResolvedValue({
+      ...evaluated,
+      evaluation: {
+        ...evaluated.evaluation!,
+        assessment: {
+          ...evaluated.evaluation!.assessment,
+          grade: "needs-verification",
+          matchScore: 0,
+          evidenceScore: 0,
+        },
+      },
+    });
+    render(<Harness />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "按规则评估" }),
+    );
+    expect(
+      await screen.findByText(/商业匹配度 —（证据不足，无法判断）/),
+    ).toBeVisible();
+    await userEvent.type(screen.getByLabelText("产品或服务"), " lids");
+    expect(screen.getByText(/画像已修改/)).toBeVisible();
+  });
+
+  it("shows every field that will be written, including source and phone", async () => {
+    render(<Harness />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "预览转为客户" }),
+    );
+    expect(await screen.findByLabelText("客户来源")).toHaveValue("线索智搜");
+    expect(screen.getByLabelText("联系电话")).toHaveValue("");
+  });
+});
