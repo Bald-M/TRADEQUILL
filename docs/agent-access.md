@@ -16,9 +16,9 @@
 1. Host 必须是 `127.0.0.1:<端口>` 或 `localhost:<端口>`；
 2. Origin 不存在或指向本机；
 3. `Authorization: Bearer tq_…` 令牌有效；
-4. 对应 Agent 处于启用状态。
+4. 对应 Agent 处于启用状态，并且每次请求都会回到 `agent-access.sqlite3` 核对该 Agent 仍为启用、令牌哈希未变（在另一个 TradeQuill 窗口里停用或重置也立即生效）。
 
-缺少或无效令牌返回 401；Agent 已停用或 Origin 不是本机返回 403。Origin 不合法的请求不读取请求体。
+缺少或无效令牌返回 401；Agent 已停用或 Origin 不是本机返回 403；无法读取接入记录时返回 503「无法核对 Agent 状态」并拒绝请求。Origin 不合法的请求不读取请求体。审计只记录工具调用和被拒绝的请求，成功的 `initialize`、`tools/list` 不记录。
 
 ## 存储
 
@@ -59,3 +59,4 @@ DeepSeek Harness 处于公开预览，配置字段可能变化，以其官方文
 - 只有 `whoami`，权限级别 `read-submit` 尚无可提交的工具。
 - 过渡期内，外部 Agent 仍可按 sellersprite 技能直连卖家精灵，用量和出处不经过平台，直到 #63 完成。
 - 令牌丢失只能重置，无法找回。
+- 若在另一个 TradeQuill 窗口里重置令牌，占用端口的那个窗口要等它重新加载接入记录（例如重启应用）后才接受新令牌；旧令牌会立即失效。
