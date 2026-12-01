@@ -1081,10 +1081,18 @@ export function ShipmentForm({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [serverError, setServerError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [committed, setCommitted] = useState(false);
-  const changed = useDraftChanged({ carrier, trackingNumber });
+  // Write succeeded but refresh failed: only the read may be retried.
+  const [refreshPending, setRefreshPending] = useState(false);
+  const [savedMessage, setSavedMessage] = useState("");
+  const savedRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (savedMessage) savedRef.current?.focus();
+  }, [savedMessage]);
+  // Unsaved means different from the stored record, so later corrections count too.
   useUnsavedChanges({
-    dirty: changed && !committed,
+    dirty:
+      !refreshPending &&
+      (carrier !== sample.carrier || trackingNumber !== sample.trackingNumber),
     busy: saving,
     save,
     discard: () => {
@@ -1097,8 +1105,31 @@ export function ShipmentForm({
   if (!["sent", "received", "completed"].includes(sample.currentStage))
     return null;
 
+  async function refreshAfterWrite() {
+    try {
+      await onSaved();
+    } catch (error) {
+      setRefreshPending(true);
+      setServerError(
+        `物流信息已保存，但界面刷新失败：${messageOf(error)}。请重新读取，无需再次保存。`,
+      );
+      return false;
+    }
+    setRefreshPending(false);
+    setServerError("");
+    setSavedMessage("物流信息已保存。");
+    return true;
+  }
+
+  async function retryRefresh() {
+    setSaving(true);
+    setServerError("");
+    await refreshAfterWrite();
+    setSaving(false);
+  }
+
   async function save(): Promise<boolean> {
-    if (saving || committed) return false;
+    if (saving || refreshPending) return false;
     const next: Record<string, string> = {};
     if (!carrier.trim()) next.carrier = "请输入物流承运方。";
     if (!trackingNumber.trim()) next.trackingNumber = "请输入物流单号。";
@@ -1110,17 +1141,20 @@ export function ShipmentForm({
     }
     setSaving(true);
     setServerError("");
-    const saved = await commitAndRefresh(
-      () =>
-        updateSampleShipment({
-          sampleId: sample.id,
-          carrier,
-          trackingNumber,
-        }),
-      onSaved,
-      () => setCommitted(true),
-      setServerError,
-    );
+    setSavedMessage("");
+    try {
+      await updateSampleShipment({
+        sampleId: sample.id,
+        carrier,
+        trackingNumber,
+      });
+    } catch (error) {
+      setServerError(messageOf(error));
+      setSaving(false);
+      onSaveFailed?.();
+      return false;
+    }
+    const saved = await refreshAfterWrite();
     setSaving(false);
     if (!saved) onSaveFailed?.();
     return saved;
@@ -1137,51 +1171,70 @@ export function ShipmentForm({
         物流信息由你手动维护，不代表实时物流状态。
       </p>
       <FormError message={serverError} />
-      <fieldset disabled={saving || committed} className="space-y-4">
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="承运方" error={errors.carrier}>
-            {(id, errorId) => (
-              <Input
-                id={id}
-                value={carrier}
-                onChange={(event) => {
-                  setCarrier(event.target.value);
-                  setErrors((current) => ({ ...current, carrier: "" }));
-                  setServerError("");
-                }}
-                aria-invalid={Boolean(errors.carrier)}
-                aria-describedby={errorId}
-              />
-            )}
-          </Field>
-          <Field label="物流单号" error={errors.trackingNumber}>
-            {(id, errorId) => (
-              <Input
-                id={id}
-                value={trackingNumber}
-                onChange={(event) => {
-                  setTrackingNumber(event.target.value);
-                  setErrors((current) => ({
-                    ...current,
-                    trackingNumber: "",
-                  }));
-                  setServerError("");
-                }}
-                aria-invalid={Boolean(errors.trackingNumber)}
-                aria-describedby={errorId}
-              />
-            )}
-          </Field>
-        </div>
-      </fieldset>
-      <Button
-        type="submit"
-        size="sm"
-        variant="outline"
-        disabled={saving || committed}
-      >
-        {committed ? "已保存" : saving ? "保存中…" : "保存物流信息"}
-      </Button>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="承运方" error={errors.carrier}>
+          {(id, errorId) => (
+            <Input
+              id={id}
+              value={carrier}
+              disabled={saving || refreshPending}
+              onChange={(event) => {
+                setCarrier(event.target.value);
+                setSavedMessage("");
+                setErrors((current) => ({ ...current, carrier: "" }));
+                setServerError("");
+              }}
+              aria-invalid={Boolean(errors.carrier)}
+              aria-describedby={errorId}
+            />
+          )}
+        </Field>
+        <Field label="物流单号" error={errors.trackingNumber}>
+          {(id, errorId) => (
+            <Input
+              id={id}
+              value={trackingNumber}
+              disabled={saving || refreshPending}
+              onChange={(event) => {
+                setTrackingNumber(event.target.value);
+                setSavedMessage("");
+                setErrors((current) => ({
+                  ...current,
+                  trackingNumber: "",
+                }));
+                setServerError("");
+              }}
+              aria-invalid={Boolean(errors.trackingNumber)}
+              aria-describedby={errorId}
+            />
+          )}
+        </Field>
+      </div>
+      {savedMessage && (
+        <p
+          ref={savedRef}
+          role="status"
+          tabIndex={-1}
+          className="text-sm text-muted-foreground outline-none"
+        >
+          {savedMessage}
+        </p>
+      )}
+      {refreshPending ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={saving}
+          onClick={retryRefresh}
+        >
+          {saving ? "读取中…" : "重新读取"}
+        </Button>
+      ) : (
+        <Button type="submit" size="sm" variant="outline" disabled={saving}>
+          {saving ? "保存中…" : "保存物流信息"}
+        </Button>
+      )}
     </form>
   );
 }
