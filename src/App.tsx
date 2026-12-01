@@ -38,6 +38,7 @@ import { AiSettingsCard } from "@/components/settings/AiSettingsCard";
 import { BackupWorkspace } from "@/components/backup/BackupWorkspace";
 import { SafetyBackupsCard } from "@/components/backup/SafetyBackupsCard";
 import { SearchSettingsCard } from "@/components/settings/SearchSettingsCard";
+import { AgentAccessCard } from "@/components/settings/AgentAccessCard";
 import {
   UnsavedChangesProvider,
   useGuardedNavigation,
@@ -836,6 +837,7 @@ function Workspace() {
             <>
               <AiSettingsCard />
               <SearchSettingsCard />
+              <AgentAccessCard />
             </>
           )}
         </main>
