@@ -23,6 +23,7 @@ import {
   removeAxis,
   reportMarkdown,
   roleLabels,
+  generateCompetitorSummary,
   saveCompetitorReport,
   statusLabels,
   subjectLabel,
@@ -34,7 +35,9 @@ import {
   type Report,
   type ReportView,
 } from "@/lib/competitors";
+import type { GeneratedAnswerPreview } from "@/lib/knowledge-answers";
 import { ErrorNotice, Field } from "./CatalogForms";
+import { ModelPreview } from "./AnswerGeneration";
 
 interface Editor {
   id: number | null;
@@ -86,17 +89,18 @@ export function CompetitorWorkspace({
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [deleteId, setDeleteId] = useState<number | null>(null);
+  const [modelBusy, setModelBusy] = useState(false);
   const factsRequest = useRef(0);
   const editorInitial = useRef("");
 
   useEffect(() => {
     onEditing(editor !== null);
   }, [editor, onEditing]);
+  const dirty =
+    editor !== null && JSON.stringify(editor.report) !== editorInitial.current;
   useUnsavedChanges({
-    dirty:
-      editor !== null &&
-      JSON.stringify(editor.report) !== editorInitial.current,
-    busy: editor !== null && busy,
+    dirty,
+    busy: editor !== null && (busy || modelBusy),
     save: () => save(),
   });
   useEffect(() => () => onEditing(false), [onEditing]);
@@ -227,6 +231,8 @@ export function CompetitorWorkspace({
     return (
       <ReportEditor
         editor={editor}
+        dirty={dirty}
+        onModelBusy={setModelBusy}
         products={products}
         facts={facts}
         selected={selected}
@@ -362,6 +368,8 @@ export function CompetitorWorkspace({
 
 function ReportEditor({
   editor,
+  dirty,
+  onModelBusy,
   products,
   facts,
   selected,
@@ -373,6 +381,8 @@ function ReportEditor({
   onCancel,
 }: {
   editor: Editor;
+  dirty: boolean;
+  onModelBusy: (busy: boolean) => void;
   products: ProductRecord[];
   facts: ProductFact[];
   selected: Position | null;
@@ -718,7 +728,11 @@ function ReportEditor({
 
       <Field
         id="competitor-summary"
-        label="差异摘要（人工撰写）"
+        label={
+          report.summaryGeneration
+            ? "差异摘要（模型辅助起草，需人工核对）"
+            : "差异摘要（人工撰写）"
+        }
         hint="写有证据的相同点、差异点和定位建议；营销自述和已核实事实请分开说明。"
       >
         <Textarea
@@ -728,6 +742,26 @@ function ReportEditor({
           onChange={(e) => update((r) => ({ ...r, summary: e.target.value }))}
         />
       </Field>
+      {report.summaryGeneration && (
+        <p className="break-words text-xs text-muted-foreground">
+          模型 {report.summaryGeneration.model}（服务返回{" "}
+          {report.summaryGeneration.reportedModel ?? "未提供"}）· 生成于{" "}
+          {report.summaryGeneration.generatedAt} · 后续编辑仍需核对依据
+        </p>
+      )}
+      <SummaryGeneration
+        editor={editor}
+        dirty={dirty}
+        busy={busy}
+        onBusy={onModelBusy}
+        onAdopt={(preview) =>
+          update((r) => ({
+            ...r,
+            summary: preview.body,
+            summaryGeneration: preview.generation,
+          }))
+        }
+      />
       <Field id="competitor-questions" label="待核实问题">
         <Textarea
           id="competitor-questions"
@@ -751,6 +785,67 @@ function ReportEditor({
         </p>
       </div>
     </fieldset>
+  );
+}
+
+const noCatalogVersion = {};
+
+/** Optional model summary of the saved revision; offered only when nothing is unsaved. */
+function SummaryGeneration({
+  editor,
+  dirty,
+  busy,
+  onBusy,
+  onAdopt,
+}: {
+  editor: Editor;
+  dirty: boolean;
+  busy: boolean;
+  onBusy: (busy: boolean) => void;
+  onAdopt: (preview: GeneratedAnswerPreview) => void;
+}) {
+  const { id, revision } = editor;
+  if (id === null || revision === null) {
+    return (
+      <p className="text-xs leading-6 text-muted-foreground">
+        保存报告后，可以让模型根据已保存的单元格起草差异总结。
+      </p>
+    );
+  }
+  const known = editor.report.cells.filter((c) => c.status === "known").length;
+  return (
+    <ModelPreview
+      // Editing the report changes the key, which cancels a running request.
+      contextKey={`${id}:${revision}:${dirty}`}
+      catalogVersion={noCatalogVersion}
+      disabled={busy || dirty}
+      canReview={!dirty && known > 0}
+      intro={
+        dirty
+          ? "有未保存的修改。模型只总结已保存的报告，请先保存再生成。"
+          : "可选：让已配置的模型根据已保存的单元格起草差异总结。只发送报告标题、对象名称与企业、已知单元格的内容、证据类型和日期，以及平台的价格可比性判断；不发送网址、来源摘录、产品档案编号或其他业务资料，不调用搜索。"
+      }
+      scope={
+        <p>
+          将发送已保存版本（第 {revision} 版）中的 {known}{" "}
+          个已知单元格及未知项列表。
+        </p>
+      }
+      limits="最多 48 KiB 上下文、8192 输出 token（含推理模型的推理部分）、90 秒，不自动重试。每条结论须引用单元格，数字须出自所引单元格，否则整个结果被拒绝。"
+      sendLabel="发送已保存报告并生成总结预览"
+      kept="报告未更改"
+      target="差异摘要"
+      successMessage="已校验每条结论引用的单元格和数字。证据类型、过期来源和价格可比性由平台标注；结论仍需人工核对，报告未更改。"
+      request={(expectedSettings) =>
+        generateCompetitorSummary({
+          id,
+          expectedRevision: revision,
+          expectedSettings,
+        })
+      }
+      onBusy={onBusy}
+      onAdopt={onAdopt}
+    />
   );
 }
 

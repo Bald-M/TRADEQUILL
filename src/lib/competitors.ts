@@ -1,4 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { AiSettings } from "@/lib/ai";
+import type {
+  AnswerGenerationMetadata,
+  GeneratedAnswerPreview,
+} from "@/lib/knowledge-answers";
 
 export type SubjectRole = "own" | "direct" | "reference";
 export type DimensionKind = "text" | "price";
@@ -52,6 +57,8 @@ export interface Report {
   cells: Cell[];
   summary: string;
   openQuestions: string;
+  /** Present when the summary started from an adopted model preview. */
+  summaryGeneration?: AnswerGenerationMetadata | null;
 }
 
 export interface PriceCheck {
@@ -217,7 +224,9 @@ export function reportMarkdown(view: ReportView): string {
   return [
     `# ${report.title}`,
     "",
-    "人工整理的竞品对比，未经 AI 生成；每个已知单元格附来源。",
+    report.summaryGeneration
+      ? "人工整理的竞品对比；差异摘要由模型辅助起草并经人工编辑。每个已知单元格附来源。"
+      : "人工整理的竞品对比，未经 AI 生成；每个已知单元格附来源。",
     "",
     "## 对象",
     ...report.subjects.map(
@@ -233,7 +242,9 @@ export function reportMarkdown(view: ReportView): string {
     "## 来源",
     ...(notes.length ? notes : ["- （无）"]),
     "",
-    "## 差异摘要（人工）",
+    report.summaryGeneration
+      ? `## 差异摘要（模型辅助、人工核对：${report.summaryGeneration.model} · 生成于 ${report.summaryGeneration.generatedAt}）`
+      : "## 差异摘要（人工）",
     report.summary || "（未填写）",
     "",
     "## 待核实问题",
@@ -256,6 +267,17 @@ export async function saveCompetitorReport(input: {
 
 export async function deleteCompetitorReport(reportId: number): Promise<void> {
   return invoke("delete_competitor_report", { reportId });
+}
+
+/** Summarises the saved revision of a report; the reply is a preview, never saved. */
+export async function generateCompetitorSummary(input: {
+  id: number;
+  expectedRevision: number;
+  expectedSettings: AiSettings;
+}): Promise<GeneratedAnswerPreview> {
+  return invoke<GeneratedAnswerPreview>("generate_competitor_summary", {
+    input,
+  });
 }
 
 export async function getCompetitorProductFacts(

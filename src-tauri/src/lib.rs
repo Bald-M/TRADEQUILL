@@ -506,6 +506,43 @@ async fn generate_knowledge_answer(
     Ok(preview)
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CompetitorSummaryInput {
+    id: i64,
+    expected_revision: i64,
+    expected_settings: ai::AiSettings,
+}
+
+#[tauri::command]
+async fn generate_competitor_summary(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, ai::AiRuntime>,
+    input: CompetitorSummaryInput,
+) -> Result<ai::generation::Preview, String> {
+    let (id, revision) = (input.id, input.expected_revision);
+    let handle = app.clone();
+    let preview = ai::generation::competitor::run(&runtime, async move {
+        let expected = input.expected_settings;
+        let plan = settings_blocking(&handle, move |dir| {
+            ai::generation::plan(&dir, &ai::KeyringStore, &expected)
+        })
+        .await?;
+        let context = catalog_task(handle, move |path| {
+            catalog::competitors::prepare_summary(path, id, revision)
+        })
+        .await?;
+        Ok((plan, context))
+    })
+    .await?;
+    // Do not offer a summary of a report that changed while the model was working.
+    catalog_task(app, move |path| {
+        catalog::competitors::prepare_summary(path, id, revision)
+    })
+    .await?;
+    Ok(preview)
+}
+
 #[tauri::command]
 async fn list_knowledge_answers(
     app: tauri::AppHandle,
@@ -941,6 +978,7 @@ pub fn run() {
             check_knowledge_reference,
             find_answer_sources,
             generate_knowledge_answer,
+            generate_competitor_summary,
             list_knowledge_answers,
             save_knowledge_answer,
             locate_answer_source,

@@ -3,7 +3,8 @@
 //! The user enters our product facts and competitor material by hand; every known cell
 //! carries its own source, excerpt and observation date. The platform, not a model,
 //! decides whether prices are comparable and never ranks prices. Nothing here fetches
-//! web pages or calls a model.
+//! web pages; an optional model summary is built from a saved report (see
+//! `ai::generation::competitor`) and only ever adopted into the summary by the user.
 
 use super::{answers::product_fields, db_error, open_catalog, read_product};
 use chrono::{Datelike, NaiveDate};
@@ -120,6 +121,9 @@ pub struct Report {
     pub summary: String,
     /// Questions still to verify.
     pub open_questions: String,
+    /// Set when the summary started from an adopted model preview; later edits keep it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_generation: Option<crate::ai::generation::Metadata>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -230,6 +234,9 @@ fn normalize(mut report: Report) -> Result<Report, String> {
     }
     report.summary = text(&report.summary, "差异摘要", 8000, false)?;
     report.open_questions = text(&report.open_questions, "待核实问题", 4000, false)?;
+    if let Some(generation) = &report.summary_generation {
+        generation.validate()?;
+    }
 
     let own = report
         .subjects
@@ -583,6 +590,160 @@ pub fn save_report(dir: PathBuf, input: SaveInput) -> Result<ReportView, String>
     let result = view(&tx, id)?;
     tx.commit().map_err(db_error)?;
     Ok(result)
+}
+
+/// What the model sees: known cells only, labelled by subject and dimension, plus the
+/// platform's price checks. Websites, archive ids and source excerpts are not sent.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryContext {
+    pub title: String,
+    pub subjects: Vec<SummarySubject>,
+    pub cells: Vec<SummaryCell>,
+    pub unknown_cells: Vec<String>,
+    pub price_checks: Vec<SummaryPriceCheck>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SummarySubject {
+    pub label: String,
+    pub company: String,
+    pub role: Role,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryCell {
+    pub id: usize,
+    pub subject: String,
+    pub dimension: String,
+    pub value: String,
+    pub evidence: String,
+    pub observed_on: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flag: Option<String>,
+    /// Set by the platform for price cells whose dimension is not comparable.
+    #[serde(skip)]
+    pub price_not_comparable: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryPriceCheck {
+    pub dimension: String,
+    pub comparable: bool,
+    pub reasons: Vec<String>,
+}
+
+const MAX_SUMMARY_CONTEXT_BYTES: usize = 48 * 1024;
+
+fn evidence_label(kind: EvidenceKind) -> &'static str {
+    match kind {
+        EvidenceKind::Verified => "已核实事实",
+        EvidenceKind::Marketing => "营销自述",
+        EvidenceKind::UserMaterial => "用户材料",
+        EvidenceKind::ProductArchive => "本方产品档案",
+    }
+}
+
+fn cell_text(cell: &Cell) -> String {
+    match &cell.price {
+        Some(p) => format!(
+            "{} {} / {}，起订 {}，{}",
+            p.amount,
+            p.currency,
+            p.unit,
+            p.min_quantity
+                .map_or_else(|| "未知".to_string(), |q| q.to_string()),
+            p.terms
+        ),
+        None => cell.value.clone(),
+    }
+}
+
+/// Reads the saved report the user is looking at; refuses if it changed since.
+pub fn prepare_summary(
+    dir: PathBuf,
+    id: i64,
+    expected_revision: i64,
+) -> Result<SummaryContext, String> {
+    let conn = open_catalog(dir)?;
+    let saved = view(&conn, id)?;
+    if saved.revision != expected_revision {
+        return Err("报告已在别处修改，请重新打开最新版本后再生成。".into());
+    }
+    let report = &saved.report;
+    let labels: Vec<String> = report.subjects.iter().map(subject_label).collect();
+    let not_comparable: BTreeSet<usize> = saved
+        .price_checks
+        .iter()
+        .filter(|c| !c.comparable)
+        .map(|c| c.dimension)
+        .collect();
+    let mut cells = Vec::new();
+    let mut unknown_cells = Vec::new();
+    for (cell, flag) in report.cells.iter().zip(&saved.cell_flags) {
+        let (Some(subject), Some(dimension)) = (
+            labels.get(cell.subject),
+            report.dimensions.get(cell.dimension),
+        ) else {
+            continue;
+        };
+        match (cell.status, &cell.evidence) {
+            (CellStatus::Known, Some(evidence)) => cells.push(SummaryCell {
+                id: cells.len() + 1,
+                subject: subject.clone(),
+                dimension: dimension.label.clone(),
+                value: cell_text(cell),
+                evidence: evidence_label(evidence.kind).into(),
+                observed_on: evidence.observed_on.clone(),
+                flag: match flag {
+                    CellFlag::Ok => None,
+                    CellFlag::Stale => Some("可能过期".into()),
+                    CellFlag::ArchiveChanged => Some("产品档案已变化".into()),
+                },
+                price_not_comparable: dimension.kind == DimensionKind::Price
+                    && not_comparable.contains(&cell.dimension),
+            }),
+            (CellStatus::Unknown, _) => {
+                unknown_cells.push(format!("{subject} · {}", dimension.label))
+            }
+            _ => {}
+        }
+    }
+    if cells.is_empty() {
+        return Err("报告还没有已知单元格，无法生成差异总结。".into());
+    }
+    let context = SummaryContext {
+        title: report.title.clone(),
+        subjects: report
+            .subjects
+            .iter()
+            .zip(&labels)
+            .map(|(s, label)| SummarySubject {
+                label: label.clone(),
+                company: s.company.clone(),
+                role: s.role,
+            })
+            .collect(),
+        cells,
+        unknown_cells,
+        price_checks: saved
+            .price_checks
+            .iter()
+            .map(|c| SummaryPriceCheck {
+                dimension: report.dimensions[c.dimension].label.clone(),
+                comparable: c.comparable,
+                reasons: c.reasons.clone(),
+            })
+            .collect(),
+    };
+    let size = serde_json::to_vec(&context).map_or(usize::MAX, |v| v.len());
+    if size > MAX_SUMMARY_CONTEXT_BYTES {
+        return Err("报告内容超过 48 KiB，无法发送给模型。请减少对比项或缩短单元格内容。".into());
+    }
+    Ok(context)
 }
 
 pub fn delete_report(dir: PathBuf, id: i64) -> Result<(), String> {
