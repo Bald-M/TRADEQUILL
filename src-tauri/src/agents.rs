@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod probe;
 pub mod registry;
 pub mod server;
 pub mod store;

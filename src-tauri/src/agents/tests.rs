@@ -638,3 +638,32 @@ async fn long_tool_name_on_bad_token_is_not_audited_verbatim() {
     assert_eq!(audit[0].tool, "unknown");
     runtime.stop().await;
 }
+
+#[tokio::test]
+async fn probe_success_and_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let (runtime, port) = running(dir.path()).await;
+    let created = register(dir.path(), &runtime, "我的 Claude", Client::ClaudeCode);
+    let report = probe::run(port, created.token.clone()).await.unwrap();
+    assert_eq!(report.name, "我的 Claude");
+    assert_eq!(report.permission, Permission::Read);
+
+    let err = probe::run(port, "tq_wrong".into()).await.unwrap_err();
+    assert_eq!(err, "令牌不匹配，请重置令牌后更新环境变量。");
+
+    let conn = store::open(dir.path()).unwrap();
+    registry::set_status(
+        &conn,
+        runtime.index(),
+        &created.agent.id,
+        AgentStatus::Disabled,
+    )
+    .unwrap();
+    let err = probe::run(port, created.token.clone()).await.unwrap_err();
+    assert_eq!(err, "该 Agent 已停用。");
+
+    runtime.stop().await;
+    let err = probe::run(port, created.token.clone()).await.unwrap_err();
+    assert_eq!(err, "MCP 服务未启动。");
+    assert!(!err.contains(&created.token));
+}
