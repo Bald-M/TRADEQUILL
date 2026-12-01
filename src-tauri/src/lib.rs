@@ -1,6 +1,7 @@
 mod ai;
 mod backup_commands;
 mod catalog;
+mod leads;
 mod quote_pdf;
 mod search;
 mod storage;
@@ -687,6 +688,82 @@ async fn cancel_search_test(app: tauri::AppHandle) -> Result<bool, String> {
     .await
 }
 
+#[tauri::command]
+fn lead_countries() -> Vec<(&'static str, &'static str)> {
+    leads::COUNTRIES.to_vec()
+}
+
+#[tauri::command]
+fn preview_lead_query(criteria: leads::Criteria) -> Result<String, String> {
+    leads::build_query(criteria)
+}
+
+/// Runs one reviewed lead search through the shared, cancellable search runtime.
+#[tauri::command]
+async fn search_leads(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, search::SearchRuntime>,
+    input: leads::SearchInput,
+) -> Result<leads::SearchView, String> {
+    let (criteria, query) = leads::web_query(&input)?;
+    let handle = app.clone();
+    let prepared = settings_blocking(&app, move |dir| {
+        handle
+            .state::<search::SearchRuntime>()
+            .prepare(&dir, &ai::KeyringStore)
+    })
+    .await?;
+    let text = query.q.clone();
+    let report = search::run_query(&runtime, prepared, query).await?;
+    catalog_task(app, move |dir| {
+        leads::record_search(dir, criteria, text, report)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn list_lead_searches(app: tauri::AppHandle) -> Result<Vec<leads::SearchSummary>, String> {
+    catalog_task(app, leads::list_searches).await
+}
+
+#[tauri::command]
+async fn get_lead_search(
+    app: tauri::AppHandle,
+    search_id: i64,
+) -> Result<leads::SearchView, String> {
+    catalog_task(app, move |dir| leads::get_search(dir, search_id)).await
+}
+
+#[tauri::command]
+async fn mark_lead_candidate(
+    app: tauri::AppHandle,
+    search_id: i64,
+    domain: String,
+    status: leads::CandidateStatus,
+) -> Result<leads::Candidate, String> {
+    catalog_task(app, move |dir| {
+        leads::mark_candidate(dir, search_id, domain, status)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_lead_candidate_status(
+    app: tauri::AppHandle,
+    candidate_id: i64,
+    status: leads::CandidateStatus,
+) -> Result<leads::Candidate, String> {
+    catalog_task(app, move |dir| {
+        leads::set_candidate_status(dir, candidate_id, status)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn list_lead_candidates(app: tauri::AppHandle) -> Result<Vec<leads::Candidate>, String> {
+    catalog_task(app, leads::list_candidates).await
+}
+
 pub fn run() {
     if catalog::maybe_run_pdf_worker() {
         return;
@@ -765,6 +842,14 @@ pub fn run() {
             clear_search_credential,
             test_search_connection,
             cancel_search_test,
+            lead_countries,
+            preview_lead_query,
+            search_leads,
+            list_lead_searches,
+            get_lead_search,
+            mark_lead_candidate,
+            set_lead_candidate_status,
+            list_lead_candidates,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TradeQuill");

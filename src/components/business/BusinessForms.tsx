@@ -988,9 +988,37 @@ export function ShipmentForm({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [serverError, setServerError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [committed, setCommitted] = useState(false);
+  // Write succeeded but refresh failed: only the read may be retried.
+  const [refreshPending, setRefreshPending] = useState(false);
+  const [savedMessage, setSavedMessage] = useState("");
+  const savedRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (savedMessage) savedRef.current?.focus();
+  }, [savedMessage]);
   if (!["sent", "received", "completed"].includes(sample.currentStage))
     return null;
+
+  async function refreshAfterWrite() {
+    try {
+      await onSaved();
+    } catch (error) {
+      setRefreshPending(true);
+      setServerError(
+        `物流信息已保存，但界面刷新失败：${messageOf(error)}。请重新读取，无需再次保存。`,
+      );
+      return;
+    }
+    setRefreshPending(false);
+    setServerError("");
+    setSavedMessage("物流信息已保存。");
+  }
+
+  async function retryRefresh() {
+    setSaving(true);
+    setServerError("");
+    await refreshAfterWrite();
+    setSaving(false);
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -1004,17 +1032,19 @@ export function ShipmentForm({
     }
     setSaving(true);
     setServerError("");
-    await commitAndRefresh(
-      () =>
-        updateSampleShipment({
-          sampleId: sample.id,
-          carrier,
-          trackingNumber,
-        }),
-      onSaved,
-      () => setCommitted(true),
-      setServerError,
-    );
+    setSavedMessage("");
+    try {
+      await updateSampleShipment({
+        sampleId: sample.id,
+        carrier,
+        trackingNumber,
+      });
+    } catch (error) {
+      setServerError(messageOf(error));
+      setSaving(false);
+      return;
+    }
+    await refreshAfterWrite();
     setSaving(false);
   }
 
@@ -1030,8 +1060,10 @@ export function ShipmentForm({
             <Input
               id={id}
               value={carrier}
+              disabled={saving || refreshPending}
               onChange={(event) => {
                 setCarrier(event.target.value);
+                setSavedMessage("");
                 setErrors((current) => ({ ...current, carrier: "" }));
                 setServerError("");
               }}
@@ -1045,8 +1077,10 @@ export function ShipmentForm({
             <Input
               id={id}
               value={trackingNumber}
+              disabled={saving || refreshPending}
               onChange={(event) => {
                 setTrackingNumber(event.target.value);
+                setSavedMessage("");
                 setErrors((current) => ({
                   ...current,
                   trackingNumber: "",
@@ -1059,14 +1093,31 @@ export function ShipmentForm({
           )}
         </Field>
       </div>
-      <Button
-        type="submit"
-        size="sm"
-        variant="outline"
-        disabled={saving || committed}
-      >
-        {committed ? "已保存" : saving ? "保存中…" : "保存物流信息"}
-      </Button>
+      {savedMessage && (
+        <p
+          ref={savedRef}
+          role="status"
+          tabIndex={-1}
+          className="text-sm text-muted-foreground outline-none"
+        >
+          {savedMessage}
+        </p>
+      )}
+      {refreshPending ? (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={saving}
+          onClick={retryRefresh}
+        >
+          {saving ? "读取中…" : "重新读取"}
+        </Button>
+      ) : (
+        <Button type="submit" size="sm" variant="outline" disabled={saving}>
+          {saving ? "保存中…" : "保存物流信息"}
+        </Button>
+      )}
     </form>
   );
 }
