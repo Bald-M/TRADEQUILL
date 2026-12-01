@@ -144,7 +144,7 @@ export function answerCopyText(answer: KnowledgeAnswer) {
   return [
     `问题：${answer.question}`,
     answer.generation
-      ? `模型辅助、人工核对草稿（不构成商业承诺）\n模型：${answer.generation.model} · 生成时间 ${answer.generation.generatedAt}`
+      ? `模型辅助、人工核对草稿（不构成商业承诺）\n模型：${answer.generation.model}（服务返回 ${answer.generation.reportedModel ?? "未提供"}） · 生成时间 ${answer.generation.generatedAt}`
       : "人工问答草稿（未使用模型生成，不构成商业承诺）",
     answer.body,
     "来源：",

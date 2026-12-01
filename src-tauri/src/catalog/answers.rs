@@ -605,7 +605,7 @@ fn validate_selections(
         let in_scope = match &selection.reference {
             Reference::Product { product_id, .. } => scope.product_ids.contains(product_id),
             Reference::Document { document_id, .. } => {
-                document_in_scope(&read_summary(conn, *document_id)?, &scope)
+                document_in_scope(&read_summary(conn, *document_id)?, scope)
             }
         };
         if !in_scope {

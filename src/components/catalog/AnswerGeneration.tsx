@@ -200,7 +200,12 @@ export function AnswerGeneration({
         <div className="space-y-2 break-words text-sm">
           <p>
             {providerLabels[status.settings.provider]} · {status.settings.model}{" "}
-            · {status.processing === "local" ? "本机处理" : "远端处理"}
+            ·{" "}
+            {status.processing === "local"
+              ? "本机处理"
+              : status.processing === "remote"
+                ? "远端处理"
+                : "接口未配置"}
           </p>
           <p className="break-all text-xs text-muted-foreground">
             {status.endpoint ?? "接口未配置"}
@@ -262,8 +267,10 @@ export function AnswerGeneration({
             {preview.body}
           </p>
           <p className="break-words text-xs text-muted-foreground">
-            {preview.generation.model} · 生成于 {preview.generation.generatedAt}{" "}
-            · 输入/输出 token：{preview.generation.inputTokens ?? "未知"}/
+            {preview.generation.model}（服务返回{" "}
+            {preview.generation.reportedModel ?? "未提供"}）· 生成于{" "}
+            {preview.generation.generatedAt} · 输入/输出 token：
+            {preview.generation.inputTokens ?? "未知"}/
             {preview.generation.outputTokens ?? "未知"}
           </p>
           <Button

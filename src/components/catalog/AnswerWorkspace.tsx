@@ -879,7 +879,8 @@ export function AnswerWorkspace({
               </p>
               {answer.generation && (
                 <p className="break-words text-xs text-muted-foreground">
-                  模型 {answer.generation.model} · 生成时间{" "}
+                  模型 {answer.generation.model}（服务返回{" "}
+                  {answer.generation.reportedModel ?? "未提供"}）· 生成时间{" "}
                   {answer.generation.generatedAt} · 后续编辑仍需核对引用
                 </p>
               )}
