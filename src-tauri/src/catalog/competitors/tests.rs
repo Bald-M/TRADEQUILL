@@ -191,6 +191,12 @@ fn unknown_stays_unknown_and_known_needs_evidence() {
         .contains("不能晚于今天"));
 
     let mut r = report();
+    r.cells[0].evidence.as_mut().unwrap().observed_on = "-0001-01-01".into();
+    assert!(save(dir.path(), "report-key-0000006", r)
+        .unwrap_err()
+        .contains("来源日期格式"));
+
+    let mut r = report();
     r.cells[1].price = None;
     assert!(save(dir.path(), "report-key-0000005", r)
         .unwrap_err()
@@ -372,8 +378,12 @@ fn archive_facts_are_checked_on_save_and_flagged_after_product_changes() {
 fn old_evidence_is_flagged_as_stale() {
     let dir = tempfile::tempdir().unwrap();
     let mut r = report();
-    r.cells[0].evidence.as_mut().unwrap().observed_on = "2020-01-01".into();
+    r.cells[0].evidence.as_mut().unwrap().observed_on = "2020-1-1".into();
     let saved = save(dir.path(), "report-key-0000030", r).unwrap();
+    assert_eq!(
+        saved.report.cells[0].evidence.as_ref().unwrap().observed_on,
+        "2020-01-01"
+    );
     assert_eq!(saved.cell_flags[0], CellFlag::Stale);
     assert_eq!(saved.cell_flags[1], CellFlag::Ok);
 }

@@ -1,4 +1,4 @@
-use chrono::{NaiveDate, NaiveDateTime};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -508,18 +508,30 @@ fn optional(value: String, label: &str, max: usize) -> Result<String, String> {
     Ok(value)
 }
 
-fn valid_date(value: String, label: &str) -> Result<String, String> {
+fn parse_date(value: String, label: &str) -> Result<NaiveDate, String> {
     let value = required(value, label, 10)?;
     NaiveDate::parse_from_str(&value, "%Y-%m-%d")
-        .map_err(|_| format!("{label}必须是有效日期。"))?;
-    Ok(value)
+        .ok()
+        .filter(|date| (1..=9999).contains(&date.year()))
+        .ok_or_else(|| format!("{label}必须是有效日期。"))
+}
+
+fn parse_datetime(value: String, label: &str) -> Result<NaiveDateTime, String> {
+    let value = required(value, label, 16)?;
+    NaiveDateTime::parse_from_str(&value, "%Y-%m-%dT%H:%M")
+        .ok()
+        .filter(|date_time| (1..=9999).contains(&date_time.year()))
+        .ok_or_else(|| format!("{label}必须是有效的本地日期和时间。"))
+}
+
+fn valid_date(value: String, label: &str) -> Result<String, String> {
+    Ok(parse_date(value, label)?.format("%Y-%m-%d").to_string())
 }
 
 fn valid_datetime(value: String, label: &str) -> Result<String, String> {
-    let value = required(value, label, 16)?;
-    NaiveDateTime::parse_from_str(&value, "%Y-%m-%dT%H:%M")
-        .map_err(|_| format!("{label}必须是有效的本地日期和时间。"))?;
-    Ok(value)
+    Ok(parse_datetime(value, label)?
+        .format("%Y-%m-%dT%H:%M")
+        .to_string())
 }
 
 fn valid_customer(transaction: &Transaction<'_>, customer_id: i64) -> Result<(), String> {
@@ -1205,14 +1217,15 @@ pub fn due_reminder(
     local_date: String,
     local_date_time: String,
 ) -> Result<Option<ReminderSummary>, String> {
-    let local_date = valid_date(local_date, "本地日期")?;
-    let local_date_time = valid_datetime(local_date_time, "本地时间")?;
-    if !local_date_time.starts_with(&local_date) {
+    let local_date = parse_date(local_date, "本地日期")?;
+    let local_date_time = parse_datetime(local_date_time, "本地时间")?;
+    if local_date_time.date() != local_date {
         return Err("本地日期与时间不一致。".into());
     }
-    if &local_date_time[11..16] < "09:00" {
+    if local_date_time.hour() < 9 {
         return Ok(None);
     }
+    let local_date = local_date.format("%Y-%m-%d").to_string();
     let connection = open(data_dir)?;
     let sent: bool = connection
         .query_row(
