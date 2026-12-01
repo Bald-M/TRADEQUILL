@@ -1,3 +1,4 @@
+mod agents;
 mod ai;
 mod backup_commands;
 mod catalog;
