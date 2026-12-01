@@ -182,7 +182,7 @@ export function AnswerGeneration({
     >
       <h3 className="text-sm font-medium">可选模型生成</h3>
       <p className="text-xs leading-6 text-muted-foreground">
-        先在设置中配置模型，再审阅下方已选引用。只发送问题、已选片段及其标题、版本和待核对说明；不发送现有草稿或其他业务资料，不调用搜索。
+        先在设置中配置模型，再审阅下方已选引用。只发送问题、已选片段及其标题、来源说明、版本和待核对说明；不发送现有草稿或其他业务资料，不调用搜索。
       </p>
       <Button
         type="button"
@@ -214,7 +214,7 @@ export function AnswerGeneration({
             个引用，原文可在本区域前查看和缩短。
           </p>
           <p className="text-xs leading-6 text-muted-foreground">
-            最多 24 KiB 上下文、2048 输出 token、30
+            最多 24 KiB 上下文、8192 输出 token（含推理模型的推理部分）、90
             秒，不自动重试。可能消耗模型额度；服务用量不是账单，费用及留存以服务商为准。
           </p>
           {!ready && (

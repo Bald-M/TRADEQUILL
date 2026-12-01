@@ -72,7 +72,8 @@ fn sends_only_bounded_reviewed_excerpts_and_keeps_conflict_warning_and_model_rec
     let request: serde_json::Value =
         serde_json::from_str(raw.split("\r\n\r\n").nth(1).unwrap()).unwrap();
     assert!(raw.starts_with("POST /v1/chat/completions "));
-    assert_eq!(request["max_tokens"], 2048);
+    assert_eq!(request["max_tokens"], 8192);
+    assert_eq!(request["response_format"]["type"], "json_object");
     assert_eq!(request["stream"], false);
     assert!(request.get("tools").is_none());
     assert_eq!(request["messages"][0]["role"], "system");
@@ -94,9 +95,64 @@ fn openai_requests_use_max_completion_tokens() {
         &loopback_plan(Provider::Openai, OPENAI_ENDPOINT),
         &context(),
     );
-    assert_eq!(request["max_completion_tokens"], 2048);
+    assert_eq!(request["max_completion_tokens"], 8192);
     assert!(request.get("max_tokens").is_none());
     assert_eq!(request["messages"][0]["role"], "system");
+}
+
+#[test]
+fn quotes_may_not_cut_numbers_or_words_and_fenced_json_is_accepted() {
+    assert!(is_whole_excerpt("MOQ / 起订量：1000 件", "起订量：1000"));
+    assert!(is_whole_excerpt("MOQ / 起订量：1000 件", "1000 件"));
+    assert!(!is_whole_excerpt("MOQ / 起订量：1000 件", "起订量：100"));
+    assert!(!is_whole_excerpt(
+        "交期 5–7 天，单价 12.50 美元",
+        "单价 12.5"
+    ));
+    assert!(!is_whole_excerpt("MOQ：50 件", "OQ：50"));
+    assert!(!is_whole_excerpt("MOQ：50 件", " "));
+    // A later whole-number occurrence still counts.
+    assert!(is_whole_excerpt("1000 件起订；样品 100 件", "100 件"));
+
+    let plan = loopback_plan(Provider::Deepseek, "http://localhost:1/v1");
+    let cut = serde_json::json!({"facts":[{"source":1,"quote":"MOQ：5"}],"explanation":"","missing":[],"conflicts":[]});
+    assert!(parse(&plan, &context(), &model_reply(cut, "stop"))
+        .unwrap_err()
+        .contains("不属于所选原文"));
+    let fenced = format!("```json\n{}\n```", known());
+    let raw = serde_json::json!({"model":"m","choices":[{"finish_reason":"stop","message":{"content":fenced}}]}).to_string();
+    assert!(parse(&plan, &context(), &raw)
+        .unwrap()
+        .body
+        .contains("MOQ：50 件 [1]"));
+}
+
+#[test]
+fn truncation_is_reported_and_thinking_blocks_are_ignored() {
+    let plan = loopback_plan(Provider::Openai, "http://localhost:1/v1");
+    assert!(parse(&plan, &context(), &model_reply(known(), "length"))
+        .unwrap_err()
+        .contains("截断"));
+    let claude = loopback_plan(Provider::Anthropic, "http://localhost:1");
+    let raw = serde_json::json!({"stop_reason":"end_turn","content":[
+        {"type":"thinking","thinking":""},
+        {"type":"text","text":known().to_string()}
+    ]})
+    .to_string();
+    assert!(parse(&claude, &context(), &raw)
+        .unwrap()
+        .body
+        .contains("MOQ：50 件 [1]"));
+    let truncated = serde_json::json!({"stop_reason":"max_tokens","content":[]}).to_string();
+    assert!(parse(&claude, &context(), &truncated)
+        .unwrap_err()
+        .contains("截断"));
+    let tool = serde_json::json!({"stop_reason":"end_turn","content":[
+        {"type":"text","text":known().to_string()},
+        {"type":"tool_use","name":"read_costs","input":{}}
+    ]})
+    .to_string();
+    assert!(parse(&claude, &context(), &tool).is_err());
 }
 
 #[test]

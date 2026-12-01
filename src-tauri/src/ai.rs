@@ -439,7 +439,6 @@ fn parse_success(plan: &TestPlan, body: &str, latency_ms: u64) -> Result<Connect
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(REQUEST_TIMEOUT)
         .connect_timeout(CONNECT_TIMEOUT)
         .build()
         .map_err(|_| "无法初始化网络请求。".to_string())
@@ -494,7 +493,11 @@ async fn fetch(
 }
 
 /// Posts a JSON body to the vendor's chat endpoint with the planned key.
-async fn send_body(plan: &TestPlan, body: serde_json::Value) -> Result<(String, u64), String> {
+async fn send_body(
+    plan: &TestPlan,
+    body: serde_json::Value,
+    timeout: Duration,
+) -> Result<(String, u64), String> {
     let path = match plan.provider {
         Provider::Anthropic => "/v1/messages",
         Provider::Openai | Provider::Deepseek => "/chat/completions",
@@ -505,12 +508,13 @@ async fn send_body(plan: &TestPlan, body: serde_json::Value) -> Result<(String, 
         &plan.key,
     )
     .header("content-type", "application/json")
+    .timeout(timeout)
     .body(body.to_string());
     fetch(request, &plan.key, MAX_RESPONSE_BYTES).await
 }
 
 async fn send(plan: &TestPlan) -> Result<ConnectionReport, String> {
-    let (body, latency_ms) = send_body(plan, request_body(plan)).await?;
+    let (body, latency_ms) = send_body(plan, request_body(plan), REQUEST_TIMEOUT).await?;
     parse_success(plan, &body, latency_ms)
 }
 
@@ -596,7 +600,7 @@ pub async fn fetch_models(
         Provider::Anthropic => format!("{endpoint}/v1/models?limit=1000"),
         Provider::Openai | Provider::Deepseek => format!("{endpoint}/models"),
     };
-    let request = authorize(client()?.get(url), provider, key);
+    let request = authorize(client()?.get(url).timeout(REQUEST_TIMEOUT), provider, key);
     let (body, _) = fetch(request, key, MAX_MODEL_LIST_BYTES).await?;
     parse_models(provider, &body)
 }

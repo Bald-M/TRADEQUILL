@@ -4,7 +4,13 @@
 
 ## 自动验证
 
-本次验证进行中；记录将在命令完成后补齐。
+2026-12-01，macOS Apple Silicon，合并三厂商设置（#104）并按审查修复后：
+
+- `pnpm format:check`、`tsc --noEmit` 通过。
+- `vitest run src/components/catalog/AnswerWorkspace.test.tsx`：27 通过（本机负载高，`--testTimeout=60000`）。
+- `cargo test --lib -- ai:: catalog::answers`：34 通过，1 个需真实钥匙串的用例按约定忽略；另含备份/恢复的组合运行 69 通过。
+- `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`：通过。
+- 回环用例覆盖：DeepSeek/OpenAI/Anthropic 请求体（OpenAI `max_completion_tokens`、JSON 输出模式、Anthropic `system`）、截断提示、Claude 思考块忽略、代码块包裹的 JSON、切断数字或单词的摘录被拒绝、旧自定义地址记录仍可读取。
 
 ## 桌面验证
 
