@@ -49,6 +49,18 @@ it("uses_per_client_env_var", () => {
   );
 });
 
+it("env_step_has_new_terminal_hint", () => {
+  for (const input of combos) {
+    const { envHint } = agentSnippets(input);
+    expect(envHint).toBe(
+      input.platform === "windows"
+        ? "设置后需重新打开 PowerShell 或客户端才能读到。"
+        : "写入后新开一个终端窗口（或执行 source ~/.zshrc）再运行下一步。",
+    );
+    expect(envHint).not.toMatch(/tq_[A-Za-z0-9_-]{10,}/);
+  }
+});
+
 it("uses_port", () => {
   for (const input of combos) {
     const text = allText({ ...input, port: 51234 });

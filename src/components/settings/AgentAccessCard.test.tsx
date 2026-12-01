@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -198,5 +204,81 @@ it("usage_shows_not_connected", async () => {
   expect(await screen.findByText(/未接入（#63）/)).toBeVisible();
   expect(
     screen.getByText(/测试只列出工具清单，不消耗查询次数。/),
+  ).toBeVisible();
+});
+
+it("token_dialog_ignores_escape_and_outside_click", async () => {
+  const token = "tq_SECRETsecretSECRETsecret0123456789";
+  vi.mocked(agents.getAgentOverview).mockResolvedValue(withAgent);
+  vi.mocked(agents.resetAgentToken).mockResolvedValue({ agent: claude, token });
+  render(<AgentAccessCard />);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "重置令牌" }),
+  );
+  const confirm = await screen.findByRole("dialog", { name: "重置令牌？" });
+  await userEvent.click(
+    within(confirm).getByRole("button", { name: "确认重置" }),
+  );
+  const shown = await screen.findByRole("dialog", { name: /的令牌/ });
+  await userEvent.keyboard("{Escape}");
+  expect(screen.getByRole("dialog", { name: /的令牌/ })).toBeVisible();
+  fireEvent.pointerDown(document.body);
+  expect(screen.getByRole("dialog", { name: /的令牌/ })).toBeVisible();
+  expect(within(shown).getByText(token)).toBeVisible();
+  await userEvent.click(
+    within(shown).getByRole("button", { name: "我已保存，关闭" }),
+  );
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("reset_failure_shows_inside_dialog", async () => {
+  vi.mocked(agents.getAgentOverview).mockResolvedValue(withAgent);
+  vi.mocked(agents.resetAgentToken).mockRejectedValue("钥匙串不可用。");
+  render(<AgentAccessCard />);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "重置令牌" }),
+  );
+  const dialog = await screen.findByRole("dialog", { name: "重置令牌？" });
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "确认重置" }),
+  );
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+    "钥匙串不可用。",
+  );
+  expect(
+    within(dialog).getByRole("button", { name: "确认重置" }),
+  ).toBeEnabled();
+});
+
+it("test_connection_refreshes_audit", async () => {
+  vi.mocked(agents.getAgentOverview).mockResolvedValue(withAgent);
+  vi.mocked(agents.testAgentConnection).mockRejectedValue("令牌不匹配。");
+  render(<AgentAccessCard />);
+  const button = await screen.findByRole("button", { name: "测试连接" });
+  expect(screen.getByText("还没有调用记录")).toBeVisible();
+  vi.mocked(agents.getAgentOverview).mockResolvedValue({
+    ...withAgent,
+    audit: [
+      {
+        at: "2026-12-01T00:00:00Z",
+        agentName: null,
+        tool: "whoami",
+        result: "denied",
+        reason: "令牌无效",
+        durationMs: 3,
+      },
+    ],
+  });
+  await userEvent.click(button);
+  expect(await screen.findByText(/拒绝（令牌无效）/)).toBeVisible();
+});
+
+it("env_step_shows_new_terminal_hint", async () => {
+  vi.mocked(agents.getAgentOverview).mockResolvedValue(withAgent);
+  render(<AgentAccessCard />);
+  expect(
+    await screen.findByText(
+      "写入后新开一个终端窗口（或执行 source ~/.zshrc）再运行下一步。",
+    ),
   ).toBeVisible();
 });

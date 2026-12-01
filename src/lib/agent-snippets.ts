@@ -2,6 +2,8 @@ import type { Client, Platform } from "@/lib/agents";
 
 export interface AgentSnippets {
   envStep: string;
+  /** When the variable becomes visible; shown with the env step. */
+  envHint: string;
   registerStep: string;
   configFile?: { path: string; body: string };
 }
@@ -26,17 +28,23 @@ export function agentSnippets(input: {
     input.platform === "windows"
       ? `[Environment]::SetEnvironmentVariable('${variable}', '${TOKEN_PLACEHOLDER}', 'User')`
       : `echo 'export ${variable}="${TOKEN_PLACEHOLDER}"' >> ~/.zshrc`;
+  const envHint =
+    input.platform === "windows"
+      ? "设置后需重新打开 PowerShell 或客户端才能读到。"
+      : "写入后新开一个终端窗口（或执行 source ~/.zshrc）再运行下一步。";
 
   switch (input.client) {
     case "claude-code":
       // Single quotes are literal in both zsh and PowerShell, so Claude Code expands ${…} itself.
       return {
         envStep,
+        envHint,
         registerStep: `claude mcp add --transport http --scope user tradequill ${url} --header 'Authorization: Bearer \${${variable}}'`,
       };
     case "codex":
       return {
         envStep,
+        envHint,
         registerStep: `codex mcp add tradequill --url ${url} --bearer-token-env-var ${variable}`,
         configFile: {
           path: "~/.codex/config.toml",
@@ -46,6 +54,7 @@ export function agentSnippets(input: {
     case "dsh":
       return {
         envStep,
+        envHint,
         registerStep:
           "把下面的条目合并到 $DSH_HOME/cordis.patch.yml 的 insert 补丁里，不要覆盖已有内容。",
         configFile: {

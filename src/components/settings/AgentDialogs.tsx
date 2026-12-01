@@ -23,12 +23,15 @@ function Shell({
   title,
   description,
   children,
+  persistent = false,
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
   description: string;
   children: ReactNode;
+  /** Only an explicit button closes it: no Esc, no outside click. */
+  persistent?: boolean;
 }) {
   return (
     <Dialog.Root
@@ -39,7 +42,11 @@ function Shell({
     >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-background/80 backdrop-blur-sm" />
-        <Dialog.Content className={contentClass}>
+        <Dialog.Content
+          className={contentClass}
+          onEscapeKeyDown={persistent ? (e) => e.preventDefault() : undefined}
+          onInteractOutside={persistent ? (e) => e.preventDefault() : undefined}
+        >
           <Dialog.Title className="text-lg font-medium">{title}</Dialog.Title>
           <Dialog.Description className="mt-3 text-sm leading-6 text-muted-foreground">
             {description}
@@ -66,7 +73,7 @@ const permissionOptions: { value: Permission; label: string; hint: string }[] =
     {
       value: "read-submit",
       label: "只读 + 提交",
-      hint: "只读 + 提交：另可领任务、提交候选和报告段落（仍需人审批）",
+      hint: "只读 + 提交：另可领任务、提交候选和报告段落（仍需人审批）（相关工具随 #64 上线）",
     },
   ];
 
@@ -214,6 +221,7 @@ export function TokenDialog({
     <Shell
       open={revealed !== null}
       onClose={close}
+      persistent
       title={`${revealed?.name ?? ""} 的令牌`}
       description="把令牌写入下方「接入配置」第 1 步的环境变量。关闭后无法再次查看，遗失只能重置令牌。"
     >
@@ -250,11 +258,14 @@ export function TokenDialog({
 export function ResetTokenDialog({
   name,
   busy,
+  error,
   onClose,
   onConfirm,
 }: {
   name: string | null;
   busy: boolean;
+  /** Failure of the last reset attempt, shown inside the dialog. */
+  error: string;
   onClose: () => void;
   onConfirm: () => void;
 }) {
@@ -267,6 +278,11 @@ export function ResetTokenDialog({
       title="重置令牌？"
       description={`「${name ?? ""}」的旧令牌会立即失效，使用它的客户端需要换成新令牌。`}
     >
+      {error && (
+        <p role="alert" className="mt-4 break-words text-sm text-destructive">
+          {error}
+        </p>
+      )}
       <div className="mt-6 flex flex-wrap justify-end gap-3">
         <Dialog.Close asChild>
           <Button variant="outline" disabled={busy}>

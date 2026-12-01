@@ -78,11 +78,13 @@ function Snippet({
   label,
   what,
   text,
+  hint,
   onCopy,
 }: {
   label: string;
   what: string;
   text: string;
+  hint?: string;
   onCopy: (text: string, what: string) => void;
 }) {
   return (
@@ -96,6 +98,9 @@ function Snippet({
       <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded-md border bg-muted/40 p-3 font-mono text-xs leading-5">
         {text}
       </pre>
+      {hint && (
+        <p className="text-xs leading-5 text-muted-foreground">{hint}</p>
+      )}
     </div>
   );
 }
@@ -112,6 +117,7 @@ export function AgentAccessCard() {
   const [test, setTest] = useState<TestState>({ kind: "idle" });
   const [creating, setCreating] = useState(false);
   const [resetting, setResetting] = useState<AgentRecord | null>(null);
+  const [resetError, setResetError] = useState("");
   const [revealed, setRevealed] = useState<{
     name: string;
     token: string;
@@ -186,16 +192,22 @@ export function AgentAccessCard() {
     }
   };
 
-  const reset = (agent: AgentRecord) =>
-    act(
-      () => resetAgentToken(agent.id),
-      async (created) => {
-        setResetting(null);
-        setTest({ kind: "idle" });
-        setRevealed({ name: created.agent.name, token: created.token });
-        await load(agent.id);
-      },
-    );
+  // Errors stay inside the reset dialog, which would otherwise hide them.
+  const reset = async (agent: AgentRecord) => {
+    setBusy(true);
+    setResetError("");
+    try {
+      const created = await resetAgentToken(agent.id);
+      setResetting(null);
+      setTest({ kind: "idle" });
+      setRevealed({ name: created.agent.name, token: created.token });
+      await load(agent.id);
+    } catch (failure) {
+      setResetError(errorText(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const runTest = async (id: string) => {
     setTest({ kind: "running" });
@@ -207,6 +219,8 @@ export function AgentAccessCard() {
     }
     // Drop a late reply once another agent is selected.
     if (selectedRef.current === id) setTest(next);
+    // The test call itself lands in the audit list.
+    await load();
   };
 
   const savePort = (event: FormEvent) => {
@@ -433,6 +447,7 @@ export function AgentAccessCard() {
                         label="第 1 步：设置环境变量"
                         what="环境变量命令"
                         text={s.envStep}
+                        hint={s.envHint}
                         onCopy={copy}
                       />
                       {client === "dsh" ? (
@@ -482,7 +497,10 @@ export function AgentAccessCard() {
                     <Button
                       variant="outline"
                       disabled={busy}
-                      onClick={() => setResetting(selected)}
+                      onClick={() => {
+                        setResetError("");
+                        setResetting(selected);
+                      }}
                     >
                       重置令牌
                     </Button>
@@ -588,7 +606,11 @@ export function AgentAccessCard() {
             <ResetTokenDialog
               name={resetting?.name ?? null}
               busy={busy}
-              onClose={() => setResetting(null)}
+              error={resetError}
+              onClose={() => {
+                setResetError("");
+                setResetting(null);
+              }}
               onConfirm={() => resetting && void reset(resetting)}
             />
           </>
