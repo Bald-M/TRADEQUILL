@@ -101,7 +101,7 @@ export function ModelPreview<
   /** What adopting replaces, e.g. "草稿". */
   target: string;
   successMessage: string;
-  /** Button text when adopting does not replace, e.g. "追加到人工备注". */
+  /** Button text when the default "采用预览并替换当前…" does not fit. */
   adoptLabel?: string;
   adoptedMessage?: string;
   request: (expectedSettings: AiSettings) => Promise<P>;

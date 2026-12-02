@@ -890,7 +890,7 @@ async fn generate_lead_brief(
     app: tauri::AppHandle,
     runtime: tauri::State<'_, ai::AiRuntime>,
     input: LeadBriefInput,
-) -> Result<ai::generation::Preview, String> {
+) -> Result<ai::generation::lead::BriefPreview, String> {
     let (id, evaluated_at) = (input.candidate_id, input.expected_evaluated_at);
     let checked = evaluated_at.clone();
     let handle = app.clone();
@@ -913,6 +913,29 @@ async fn generate_lead_brief(
     })
     .await?;
     Ok(preview)
+}
+
+#[tauri::command]
+async fn save_lead_brief(
+    app: tauri::AppHandle,
+    candidate_id: i64,
+    input: leads::evaluation::BriefInput,
+) -> Result<leads::evaluation::LeadReview, String> {
+    catalog_task(app, move |dir| {
+        leads::evaluation::save_brief(dir, candidate_id, input)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn clear_lead_brief(
+    app: tauri::AppHandle,
+    candidate_id: i64,
+) -> Result<leads::evaluation::LeadReview, String> {
+    catalog_task(app, move |dir| {
+        leads::evaluation::clear_brief(dir, candidate_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1051,6 +1074,8 @@ pub fn run() {
             evaluate_lead,
             list_lead_reviews,
             generate_lead_brief,
+            save_lead_brief,
+            clear_lead_brief,
             save_lead_review,
             preview_lead_conversion,
             convert_lead,

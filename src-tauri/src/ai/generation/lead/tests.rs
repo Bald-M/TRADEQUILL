@@ -23,6 +23,7 @@ fn plan(provider: Provider, endpoint: &str) -> TestPlan {
 fn context() -> BriefContext {
     BriefContext {
         lead: "Acme Kitchen GmbH".into(),
+        total_sources: 2,
         domain: "acme-kitchen.de".into(),
         product: "stainless steel water bottle".into(),
         country: "Germany".into(),
@@ -96,8 +97,7 @@ fn builds_a_marked_brief_from_quoted_snippets_only() {
     assert!(payload.get("grade").is_none() && payload.get("matchScore").is_none());
 
     let body = &preview.body;
-    assert!(body.starts_with("【模型核实要点 · synthetic-model · "));
-    assert!(body.contains("不改变规则评分与人工优先级"));
+    assert_eq!(preview.body_digest, brief_digest(body));
     assert!(body.contains(
         "- [产品/用途匹配] 摘要提到供应 500 ml 不锈钢水瓶。（来源 [1]：「We supply 500 ml stainless steel water bottles」）"
     ));
@@ -105,6 +105,11 @@ fn builds_a_marked_brief_from_quoted_snippets_only() {
         "来源之间不一致（待核对）：\n- 一处说向零售商供货，另一处像是网店。（来源 [1]、[2]）"
     ));
     assert!(body.contains("建议核实：\n- 确认是否从中国进口水瓶。"));
+    // The platform adds the rules' open points and the cited sources with link and time.
+    assert!(body.contains("规则评估中尚未确认的维度：\n- 买家类型：未知/待核实"));
+    assert!(body.contains(
+        "来源：\n- [1] Acme Kitchen – Stainless steel bottles since 1998 · https://acme-kitchen.de/bottles · 检索于 2026-11-20T08:00:00Z\n- [2] Acme Kitchen Impressum"
+    ));
     preview.generation.validate().unwrap();
 }
 
@@ -129,6 +134,15 @@ fn rejects_invented_quotes_numbers_contacts_and_scores() {
         serde_json::json!({"observations":[],"conflicts":[{"text":"x","sources":[1]}],"questions":["x"]}),
         serde_json::json!({"observations":[],"questions":[]}),
         serde_json::json!({"observations":[],"questions":["x"],"grade":"A"}),
+        // Follow-up decisions belong to the user, negated or not.
+        serde_json::json!({"observations":[],"questions":["这家值得跟进。"]}),
+        serde_json::json!({"observations":[],"questions":["不值得跟进。"]}),
+        // Links not among the sources.
+        serde_json::json!({"observations":[],"questions":["访问 https://evil.example/login 核实。"]}),
+        // A conflict citing the same source twice.
+        serde_json::json!({"observations":[],"conflicts":[{"text":"x","sources":[1,1]}],"questions":["x"]}),
+        // Digits from a link or time are not facts.
+        serde_json::json!({"observations":[],"questions":["核实是否成立 20 年。"]}),
     ] {
         assert!(
             parse(&p, &context(), &reply(output.clone())).is_err(),
@@ -136,6 +150,13 @@ fn rejects_invented_quotes_numbers_contacts_and_scores() {
         );
     }
     // Saying something is unknown or should not be scored is fine.
-    let fine = serde_json::json!({"observations":[],"questions":["摘要未提供信用或规模信息，需另行核实。"]});
-    assert!(parse(&p, &context(), &reply(fine)).is_ok());
+    for fine in [
+        "摘要未提供信用或规模信息，需另行核实。",
+        "确认对方是否接受信用证付款。",
+        "需确认其进口该产品的可能性。",
+        "核实 https://acme-kitchen.de/impressum 上的公司信息。",
+    ] {
+        let output = serde_json::json!({"observations":[],"questions":[fine]});
+        assert!(parse(&p, &context(), &reply(output)).is_ok(), "{fine}");
+    }
 }

@@ -1,6 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { AiSettings } from "@/lib/ai";
-import type { GeneratedAnswerPreview } from "@/lib/knowledge-answers";
+import type {
+  AnswerGenerationMetadata,
+  GeneratedAnswerPreview,
+} from "@/lib/knowledge-answers";
 
 export type BuyerType =
   | "any"
@@ -219,7 +222,22 @@ export interface LeadReview {
     stale: boolean;
   } | null;
   review: Review | null;
+  /** An adopted model brief, kept apart from the human note. */
+  brief: SavedBrief | null;
   link: CustomerLink | null;
+}
+
+export interface SavedBrief {
+  body: string;
+  generation: AnswerGenerationMetadata;
+  evaluatedAt: string;
+  edited: boolean;
+  outdated: boolean;
+  updatedAt: string;
+}
+
+export interface LeadBriefPreview extends GeneratedAnswerPreview {
+  bodyDigest: string;
 }
 
 export interface CustomerDraft {
@@ -282,8 +300,25 @@ export async function generateLeadBrief(input: {
   candidateId: number;
   expectedEvaluatedAt: string;
   expectedSettings: AiSettings;
-}): Promise<GeneratedAnswerPreview> {
-  return invoke<GeneratedAnswerPreview>("generate_lead_brief", { input });
+}): Promise<LeadBriefPreview> {
+  return invoke<LeadBriefPreview>("generate_lead_brief", { input });
+}
+
+export async function saveLeadBrief(
+  candidateId: number,
+  input: {
+    body: string;
+    generation: AnswerGenerationMetadata;
+    evaluatedAt: string;
+    /** The adopted preview's digest; null keeps the stored one when saving edits. */
+    adoptedDigest: string | null;
+  },
+): Promise<LeadReview> {
+  return invoke<LeadReview>("save_lead_brief", { candidateId, input });
+}
+
+export async function clearLeadBrief(candidateId: number): Promise<LeadReview> {
+  return invoke<LeadReview>("clear_lead_brief", { candidateId });
 }
 
 export async function listLeadReviews(): Promise<LeadReview[]> {

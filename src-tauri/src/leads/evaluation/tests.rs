@@ -377,7 +377,7 @@ fn schema_eight_upgrades_to_nine_and_keeps_leads() {
     {
         let conn = Connection::open(&db).unwrap();
         conn.execute_batch(
-            "DROP TABLE lead_customer_links; DROP TABLE lead_reviews; DROP TABLE lead_evaluations;
+            "DROP TABLE lead_briefs; DROP TABLE lead_customer_links; DROP TABLE lead_reviews; DROP TABLE lead_evaluations;
              PRAGMA user_version = 8;",
         )
         .unwrap();
@@ -387,7 +387,7 @@ fn schema_eight_upgrades_to_nine_and_keeps_leads() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 9);
+    assert_eq!(version, 10);
     assert_eq!(count(dir.path(), "lead_candidates"), 1);
     assert_eq!(count(dir.path(), "lead_evaluations"), 0);
 }
@@ -664,4 +664,116 @@ fn brief_context_follows_the_current_evaluation_and_leaves_scores_and_review_out
             .unwrap_err()
             .contains("已变化")
     );
+}
+
+#[test]
+fn snippets_are_sent_as_plain_text() {
+    assert_eq!(
+        plain_text("We are a <strong>wholesale</strong> distributor of <b>vacuum flasks</b> &amp; jugs. It&#x27;s   fine"),
+        "We are a wholesale distributor of vacuum flasks & jugs. It's fine"
+    );
+}
+
+#[test]
+fn adopted_briefs_are_kept_apart_from_the_note_and_show_edits_and_outdated_evaluations() {
+    let dir = setup();
+    let id = saved_lead(
+        dir.path(),
+        vec![(
+            "Alpha Trading",
+            "https://alpha-trading.de/",
+            "Vacuum flask importer",
+        )],
+    );
+    let evaluated = evaluate(
+        dir.path().to_path_buf(),
+        id,
+        profile("DE", BuyerType::Importer),
+    )
+    .unwrap()
+    .evaluation
+    .unwrap();
+    let generation = crate::ai::generation::Metadata {
+        provider: crate::ai::Provider::Deepseek,
+        model: "synthetic-model".into(),
+        reported_model: None,
+        endpoint: "https://api.deepseek.com".into(),
+        generated_at: "2026-12-02T00:00:00Z".into(),
+        input_tokens: None,
+        output_tokens: None,
+    };
+    let body = "建议核实：\n- 确认是否进口真空保温瓶。";
+    let input = |text: &str| BriefInput {
+        body: text.into(),
+        generation: generation.clone(),
+        evaluated_at: evaluated.evaluated_at.clone(),
+        adopted_digest: Some(brief_digest(body)),
+    };
+    let saved = save_brief(dir.path().to_path_buf(), id, input(body)).unwrap();
+    let brief = saved.brief.unwrap();
+    assert_eq!(brief.body, body);
+    assert!(!brief.edited && !brief.outdated);
+    // The human note is untouched.
+    assert!(saved.review.is_none());
+
+    // Saving edits keeps the digest of what was adopted, so the edit shows.
+    let edited = save_brief(
+        dir.path().to_path_buf(),
+        id,
+        BriefInput {
+            adopted_digest: None,
+            ..input("人工改过的要点")
+        },
+    )
+    .unwrap();
+    assert!(edited.brief.unwrap().edited);
+
+    // Re-evaluating makes the brief outdated without changing it.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    evaluate(
+        dir.path().to_path_buf(),
+        id,
+        profile("DE", BuyerType::Importer),
+    )
+    .unwrap();
+    let listed = list_reviews(dir.path().to_path_buf()).unwrap();
+    let brief = listed[0].brief.as_ref().unwrap();
+    assert!(brief.outdated);
+    assert_eq!(brief.body, "人工改过的要点");
+
+    assert!(save_brief(dir.path().to_path_buf(), id, input(" ")).is_err());
+    assert!(save_brief(dir.path().to_path_buf(), id, input(&"长".repeat(3001))).is_err());
+    let cleared = clear_brief(dir.path().to_path_buf(), id).unwrap();
+    assert!(cleared.brief.is_none());
+}
+
+#[test]
+fn schema_nine_upgrades_to_ten_and_keeps_reviews() {
+    let dir = setup();
+    let id = saved_lead(dir.path(), vec![("Alpha", "https://alpha.de/", "x")]);
+    save_review(
+        dir.path().to_path_buf(),
+        id,
+        ReviewInput {
+            priority: Priority::Normal,
+            reason: String::new(),
+            note: "保留".into(),
+        },
+    )
+    .unwrap();
+    let db = dir.path().join("tradequill.sqlite3");
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch("DROP TABLE lead_briefs; PRAGMA user_version = 9;")
+            .unwrap();
+    }
+    storage::initialize(dir.path().to_path_buf()).unwrap();
+    storage::initialize(dir.path().to_path_buf()).unwrap();
+    let conn = Connection::open(&db).unwrap();
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 10);
+    assert_eq!(count(dir.path(), "lead_reviews"), 1);
+    assert_eq!(count(dir.path(), "lead_briefs"), 0);
 }

@@ -17,6 +17,8 @@ vi.mock("@/lib/leads", async (original) => ({
   previewLeadConversion: vi.fn(),
   convertLead: vi.fn(),
   generateLeadBrief: vi.fn(),
+  saveLeadBrief: vi.fn(),
+  clearLeadBrief: vi.fn(),
 }));
 vi.mock("@/lib/ai", async (original) => ({
   ...(await original<typeof import("@/lib/ai")>()),
@@ -35,7 +37,7 @@ const modelStatus: AiStatus = {
   testRunning: false,
 };
 const brief = {
-  body: "【模型核实要点 · synthetic-model · 2026-12-02T00:00:00Z · 待人工核对；不改变规则评分与人工优先级，未访问网站】\n建议核实：\n- 确认是否在德国进口真空保温瓶。",
+  body: "建议核实：\n- 确认是否在德国进口真空保温瓶。",
   generation: {
     provider: "deepseek" as const,
     model: "synthetic-model",
@@ -45,6 +47,7 @@ const brief = {
     inputTokens: 80,
     outputTokens: 30,
   },
+  bodyDigest: "d".repeat(64),
 };
 
 const candidate: leads.LeadCandidate = {
@@ -108,6 +111,7 @@ const evaluated: leads.LeadReview = {
     },
   },
   review: null,
+  brief: null,
   link: null,
 };
 
@@ -207,7 +211,20 @@ describe("LeadEvaluation", { timeout: 15_000 }, () => {
     expect(screen.getByText(/不是成交概率，也不是信用评分/)).toBeVisible();
   });
 
-  it("drafts a model brief for the current evaluation and appends it to the note only when adopted", async () => {
+  it("keeps the model brief in its own section, apart from the note, and saves it only on request", async () => {
+    const savedBrief: leads.LeadReview = {
+      ...evaluated,
+      brief: {
+        body: brief.body,
+        generation: brief.generation,
+        evaluatedAt: "2026-11-30T04:00:00Z",
+        edited: false,
+        outdated: false,
+        updatedAt: "2026-12-02T00:01:00Z",
+      },
+    };
+    vi.mocked(leads.saveLeadBrief).mockResolvedValue(savedBrief);
+    const onChanged = vi.fn();
     render(
       <LeadEvaluation
         candidate={candidate}
@@ -221,7 +238,7 @@ describe("LeadEvaluation", { timeout: 15_000 }, () => {
           },
         }}
         countries={[["DE", "Germany"]]}
-        onChanged={vi.fn()}
+        onChanged={onChanged}
       />,
     );
     expect(getAiStatus).not.toHaveBeenCalled();
@@ -229,7 +246,7 @@ describe("LeadEvaluation", { timeout: 15_000 }, () => {
       await screen.findByRole("button", { name: "查看模型与发送范围" }),
     );
     expect(
-      await screen.findByText(/所用的画像和已保存的搜索摘要/),
+      await screen.findByText(/已保存的 1 条搜索摘要中最新的/),
     ).toBeVisible();
     expect(leads.generateLeadBrief).not.toHaveBeenCalled();
     await userEvent.click(
@@ -240,27 +257,62 @@ describe("LeadEvaluation", { timeout: 15_000 }, () => {
       expectedEvaluatedAt: "2026-11-30T04:00:00Z",
       expectedSettings: modelStatus.settings,
     });
-    expect(
-      await screen.findByRole("heading", {
-        name: "生成预览（尚未写入人工备注）",
-      }),
-    ).toBeVisible();
-    const note = screen.getByLabelText("人工备注");
-    expect(note).toHaveValue("展会上见过");
-
     await userEvent.click(
-      screen.getByRole("button", { name: "追加到人工备注" }),
+      await screen.findByRole("button", { name: "采用为核实要点" }),
     );
-    expect(note).toHaveValue(`展会上见过\n\n${brief.body}`);
-    expect(screen.getByText(/原有备注保留/)).toBeVisible();
-    // The rule result is untouched.
+    expect(screen.getByLabelText("模型核实要点内容")).toHaveValue(brief.body);
+    expect(screen.getByText(/本次采用，尚未保存/)).toBeVisible();
+    // The human note and the rule result are untouched.
+    expect(screen.getByLabelText("人工备注")).toHaveValue("展会上见过");
     expect(screen.getByText("B 级")).toBeVisible();
-    await userEvent.click(screen.getByRole("button", { name: "保存人工复核" }));
-    expect(leads.saveLeadReview).toHaveBeenCalledWith(9, {
-      priority: "normal",
-      reason: "",
-      note: `展会上见过\n\n${brief.body}`,
+    expect(leads.saveLeadBrief).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: "保存核实要点" }));
+    expect(leads.saveLeadBrief).toHaveBeenCalledWith(9, {
+      body: brief.body,
+      generation: brief.generation,
+      evaluatedAt: "2026-11-30T04:00:00Z",
+      adoptedDigest: brief.bodyDigest,
     });
+    expect(onChanged).toHaveBeenCalledWith(savedBrief);
+    expect(leads.saveLeadReview).not.toHaveBeenCalled();
+  });
+
+  it("shows a saved brief's state, saves edits without a new digest, and can clear it", async () => {
+    const withBrief: leads.LeadReview = {
+      ...evaluated,
+      brief: {
+        body: brief.body,
+        generation: brief.generation,
+        evaluatedAt: "2026-11-29T04:00:00Z",
+        edited: true,
+        outdated: true,
+        updatedAt: "2026-12-02T00:01:00Z",
+      },
+    };
+    vi.mocked(leads.saveLeadBrief).mockResolvedValue(withBrief);
+    vi.mocked(leads.clearLeadBrief).mockResolvedValue({ ...evaluated });
+    render(
+      <LeadEvaluation
+        candidate={candidate}
+        review={withBrief}
+        countries={[["DE", "Germany"]]}
+        onChanged={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText(/采用后已经人工修改/)).toBeVisible();
+    expect(screen.getByText(/基于旧的评估/)).toBeVisible();
+    const text = screen.getByLabelText("模型核实要点内容");
+    await userEvent.type(text, "补充");
+    await userEvent.click(screen.getByRole("button", { name: "保存核实要点" }));
+    expect(leads.saveLeadBrief).toHaveBeenCalledWith(9, {
+      body: `${brief.body}补充`,
+      generation: brief.generation,
+      evaluatedAt: "2026-11-29T04:00:00Z",
+      adoptedDigest: null,
+    });
+    await userEvent.click(screen.getByRole("button", { name: "清除核实要点" }));
+    expect(leads.clearLeadBrief).toHaveBeenCalledWith(9);
   });
 
   it("offers no brief before evaluating or when the evaluation is stale", () => {

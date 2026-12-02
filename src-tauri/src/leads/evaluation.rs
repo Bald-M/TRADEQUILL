@@ -186,7 +186,41 @@ pub struct LeadReview {
     pub candidate_id: i64,
     pub evaluation: Option<StoredEvaluation>,
     pub review: Option<Review>,
+    /// A model-drafted verification brief the user adopted; kept apart from the
+    /// human note and never part of the rule score.
+    pub brief: Option<SavedBrief>,
     pub link: Option<CustomerLink>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedBrief {
+    pub body: String,
+    pub generation: crate::ai::generation::Metadata,
+    /// The evaluation the brief was generated from.
+    pub evaluated_at: String,
+    /// The text differs from the adopted preview.
+    pub edited: bool,
+    /// The lead was re-evaluated, or its evidence or rules changed, since generation.
+    pub outdated: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BriefInput {
+    pub body: String,
+    pub generation: crate::ai::generation::Metadata,
+    pub evaluated_at: String,
+    /// The digest of a newly adopted preview; `None` keeps the stored one when the
+    /// user saves edits to the brief already on record.
+    pub adopted_digest: Option<String>,
+}
+
+const MAX_BRIEF_BODY: usize = 3000;
+
+pub fn brief_digest(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
 #[derive(Debug, Serialize)]
@@ -231,6 +265,20 @@ pub(crate) fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
             mode TEXT NOT NULL CHECK (mode IN ('created','linked')),
             linked_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+         );",
+    )
+}
+
+/// schema 10: adopted model briefs, stored apart from the human review.
+pub(crate) fn migrate_briefs(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE lead_briefs (
+            candidate_id INTEGER PRIMARY KEY REFERENCES lead_candidates(id) ON DELETE CASCADE,
+            body TEXT NOT NULL,
+            generation TEXT NOT NULL,
+            evaluated_at TEXT NOT NULL,
+            adopted_digest TEXT NOT NULL,
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
          );",
     )
 }
@@ -723,10 +771,43 @@ fn review_view(conn: &Connection, candidate_id: i64) -> Result<LeadReview, Strin
         )
         .optional()
         .map_err(db_error)?;
+    let current = evaluation
+        .as_ref()
+        .filter(|e| !e.stale)
+        .map(|e| e.evaluated_at.clone());
+    let brief = conn
+        .query_row(
+            "SELECT body,generation,evaluated_at,adopted_digest,updated_at FROM lead_briefs
+             WHERE candidate_id=?1",
+            [candidate_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(db_error)?
+        // Like evaluations, an unreadable record shows as absent instead of failing.
+        .and_then(|(body, generation, evaluated_at, digest, updated_at)| {
+            Some(SavedBrief {
+                generation: serde_json::from_str(&generation).ok()?,
+                edited: brief_digest(&body) != digest,
+                outdated: current.as_deref() != Some(evaluated_at.as_str()),
+                body,
+                evaluated_at,
+                updated_at,
+            })
+        });
     Ok(LeadReview {
         candidate_id,
         evaluation,
         review,
+        brief,
         link: link_of(conn, candidate_id)?,
     })
 }
@@ -765,7 +846,8 @@ pub fn list_reviews(dir: PathBuf) -> Result<Vec<LeadReview>, String> {
         .prepare(
             "SELECT id FROM lead_candidates WHERE id IN
                (SELECT candidate_id FROM lead_evaluations UNION SELECT candidate_id FROM lead_reviews
-                UNION SELECT candidate_id FROM lead_customer_links)",
+                UNION SELECT candidate_id FROM lead_customer_links
+                UNION SELECT candidate_id FROM lead_briefs)",
         )
         .map_err(db_error)?
         .query_map([], |r| r.get::<_, i64>(0))
@@ -782,6 +864,8 @@ pub fn list_reviews(dir: PathBuf) -> Result<Vec<LeadReview>, String> {
 #[serde(rename_all = "camelCase")]
 pub struct BriefContext {
     pub lead: String,
+    /// All snippets kept for the lead; at most `MAX_BRIEF_SOURCES` newest are sent.
+    pub total_sources: usize,
     pub domain: String,
     pub product: String,
     pub country: String,
@@ -813,6 +897,30 @@ const MAX_BRIEF_CONTEXT_BYTES: usize = 48 * 1024;
 
 pub fn dimension_label(dimension: Dimension) -> &'static str {
     dimension.label()
+}
+
+/// Search snippets as plain text: markup such as Brave's `<strong>` around matched
+/// words is removed and common entities decoded, so a quote can match what is read.
+pub fn plain_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_tag = false;
+    for c in text.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    let decoded = out
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#x27;", "'")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&");
+    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Reads the current, non-stale evaluation the user is looking at.
@@ -854,15 +962,18 @@ pub fn prepare_brief(
                 status: f.status,
             })
             .collect(),
+        total_sources: evidence.len(),
+        // Newest first, so a long history drops its oldest snippets.
         sources: evidence
             .iter()
+            .rev()
             .take(MAX_BRIEF_SOURCES)
             .enumerate()
             .map(|(i, e)| BriefSource {
                 id: i + 1,
-                title: e.title.clone(),
+                title: plain_text(&e.title),
                 url: e.url.clone(),
-                description: e.description.clone(),
+                description: plain_text(&e.description),
                 retrieved_at: e.retrieved_at.clone(),
             })
             .collect(),
@@ -872,6 +983,70 @@ pub fn prepare_brief(
         return Err("这条线索的来源内容超过 48 KiB，无法发送给模型。".into());
     }
     Ok(context)
+}
+
+/// Stores the brief the user adopted and possibly edited; replaces any earlier one.
+pub fn save_brief(
+    dir: PathBuf,
+    candidate_id: i64,
+    input: BriefInput,
+) -> Result<LeadReview, String> {
+    let body = input.body.trim().replace("\r\n", "\n");
+    if body.is_empty() {
+        return Err("核实要点为空；不需要时请清除。".into());
+    }
+    if body.chars().count() > MAX_BRIEF_BODY {
+        return Err(format!("核实要点不能超过 {MAX_BRIEF_BODY} 字符。"));
+    }
+    input.generation.validate()?;
+    if chrono::DateTime::parse_from_rfc3339(&input.evaluated_at).is_err() {
+        return Err("核实要点的评估时间无效。".into());
+    }
+    let conn = open(dir)?;
+    require_saved(&conn, candidate_id)?;
+    let adopted_digest = match input.adopted_digest {
+        Some(digest) => digest,
+        None => conn
+            .query_row(
+                "SELECT adopted_digest FROM lead_briefs WHERE candidate_id=?1",
+                [candidate_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_error)?
+            .ok_or("没有已保存的核实要点可供修改，请重新生成。")?,
+    };
+    if adopted_digest.len() != 64 || !adopted_digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("核实要点记录无效，请重新生成。".into());
+    }
+    conn.execute(
+        "INSERT INTO lead_briefs(candidate_id,body,generation,evaluated_at,adopted_digest)
+         VALUES(?1,?2,?3,?4,?5)
+         ON CONFLICT(candidate_id) DO UPDATE SET body=excluded.body,
+           generation=excluded.generation, evaluated_at=excluded.evaluated_at,
+           adopted_digest=excluded.adopted_digest,
+           updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+        params![
+            candidate_id,
+            body,
+            serde_json::to_string(&input.generation).map_err(|_| "无法保存核实要点。")?,
+            input.evaluated_at,
+            adopted_digest.to_ascii_lowercase(),
+        ],
+    )
+    .map_err(db_error)?;
+    review_view(&conn, candidate_id)
+}
+
+pub fn clear_brief(dir: PathBuf, candidate_id: i64) -> Result<LeadReview, String> {
+    let conn = open(dir)?;
+    all_evidence(&conn, candidate_id)?;
+    conn.execute(
+        "DELETE FROM lead_briefs WHERE candidate_id=?1",
+        [candidate_id],
+    )
+    .map_err(db_error)?;
+    review_view(&conn, candidate_id)
 }
 
 /// Human priority and reason, kept apart from the rule grade and never overwritten by it.

@@ -152,7 +152,9 @@ fn strip_fence(text: &str) -> &str {
 fn is_whole_excerpt(source: &str, quote: &str) -> bool {
     // A neighbour joins the quote's edge when both are letters or digits, or when a
     // decimal point or separator sits between two digits ("12.50", "1,000").
+    // A quote that ends on the separator itself ("MOQ 1,", ".50") cuts the number too.
     let joins = |edge: char, neighbour: Option<char>, beyond: Option<char>| match neighbour {
+        Some(c) if c.is_ascii_digit() && matches!(edge, '.' | ',') => true,
         Some(c) if c.is_ascii_alphanumeric() => edge.is_ascii_alphanumeric(),
         Some('.' | ',') => edge.is_ascii_digit() && beyond.is_some_and(|b| b.is_ascii_digit()),
         _ => false,

@@ -121,6 +121,10 @@ fn quotes_may_not_cut_numbers_or_words_and_fenced_json_is_accepted() {
     assert!(is_whole_excerpt("Price 12.50, MOQ 1,000.", "MOQ 1,000"));
     assert!(!is_whole_excerpt("Price 12.50, MOQ 1,000.", "Price 12"));
     assert!(!is_whole_excerpt("MOQ 1,000 pcs", "MOQ 1"));
+    assert!(!is_whole_excerpt("Price 12.50, MOQ 1,000.", "Price 12."));
+    assert!(!is_whole_excerpt("Price 12.50", ".50"));
+    assert!(!is_whole_excerpt("MOQ 1,000 pcs", "MOQ 1,"));
+    assert!(!is_whole_excerpt("MOQ 1,000 pcs", ",000 pcs"));
 
     let plan = loopback_plan(Provider::Deepseek, "http://localhost:1/v1");
     let cut = serde_json::json!({"facts":[{"source":1,"quote":"MOQ：5"}],"explanation":"","missing":[],"conflicts":[]});
