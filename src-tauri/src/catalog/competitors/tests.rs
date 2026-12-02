@@ -410,7 +410,7 @@ fn schema_six_upgrades_to_seven_and_keeps_answers() {
     {
         let conn = rusqlite::Connection::open(&db).unwrap();
         conn.execute_batch(
-            "DROP TABLE lead_customer_links; DROP TABLE lead_reviews; DROP TABLE lead_evaluations; DROP TABLE lead_searches; DROP TABLE lead_candidates; DROP TABLE competitor_reports;
+            "DROP TABLE lead_briefs; DROP TABLE lead_customer_links; DROP TABLE lead_reviews; DROP TABLE lead_evaluations; DROP TABLE lead_searches; DROP TABLE lead_candidates; DROP TABLE competitor_reports;
              INSERT INTO knowledge_answers(request_key,payload_hash,data)
                 VALUES('legacy-answer-key-01','h','{}');
              PRAGMA user_version = 6;",
@@ -422,10 +422,10 @@ fn schema_six_upgrades_to_seven_and_keeps_answers() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 9);
+    assert_eq!(version, 10);
     assert!(serde_json::to_string(&status)
         .unwrap()
-        .contains("\"schemaVersion\":9"));
+        .contains("\"schemaVersion\":10"));
     let answers: i64 = conn
         .query_row("SELECT count(*) FROM knowledge_answers", [], |r| r.get(0))
         .unwrap();

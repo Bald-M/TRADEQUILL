@@ -291,7 +291,7 @@ fn schema_seven_upgrades_to_eight_and_keeps_competitor_reports() {
     {
         let conn = Connection::open(&db).unwrap();
         conn.execute_batch(
-            "DROP TABLE lead_customer_links; DROP TABLE lead_reviews; DROP TABLE lead_evaluations; DROP TABLE lead_searches; DROP TABLE lead_candidates;
+            "DROP TABLE lead_briefs; DROP TABLE lead_customer_links; DROP TABLE lead_reviews; DROP TABLE lead_evaluations; DROP TABLE lead_searches; DROP TABLE lead_candidates;
              INSERT INTO competitor_reports(request_key,payload_hash,data)
                 VALUES('legacy-report-key-01','h','{}');
              PRAGMA user_version = 7;",
@@ -303,7 +303,7 @@ fn schema_seven_upgrades_to_eight_and_keeps_competitor_reports() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 9);
+    assert_eq!(version, 10);
     let reports: i64 = conn
         .query_row("SELECT count(*) FROM competitor_reports", [], |r| r.get(0))
         .unwrap();

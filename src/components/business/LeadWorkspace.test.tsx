@@ -325,6 +325,7 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
       {
         candidateId: 9,
         review: null,
+        brief: null,
         link: null,
         evaluation: {
           profile: result.criteria,

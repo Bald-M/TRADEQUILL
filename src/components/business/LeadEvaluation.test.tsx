@@ -5,6 +5,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as leads from "@/lib/leads";
+import { cancelAiTest, getAiStatus, type AiStatus } from "@/lib/ai";
 import { LeadEvaluation } from "./LeadEvaluation";
 
 vi.mock("@/lib/leads", async (original) => ({
@@ -15,7 +16,39 @@ vi.mock("@/lib/leads", async (original) => ({
   saveLeadReview: vi.fn(),
   previewLeadConversion: vi.fn(),
   convertLead: vi.fn(),
+  generateLeadBrief: vi.fn(),
+  saveLeadBrief: vi.fn(),
+  clearLeadBrief: vi.fn(),
 }));
+vi.mock("@/lib/ai", async (original) => ({
+  ...(await original<typeof import("@/lib/ai")>()),
+  getAiStatus: vi.fn(),
+  cancelAiTest: vi.fn(),
+}));
+
+const modelStatus: AiStatus = {
+  settings: { enabled: true, provider: "deepseek", model: "synthetic-model" },
+  credentials: [
+    { provider: "deepseek", stored: true, error: null },
+    { provider: "openai", stored: false, error: null },
+    { provider: "anthropic", stored: false, error: null },
+  ],
+  settingsError: null,
+  testRunning: false,
+};
+const brief = {
+  body: "建议核实：\n- 确认是否在德国进口真空保温瓶。",
+  generation: {
+    provider: "deepseek" as const,
+    model: "synthetic-model",
+    reportedModel: null,
+    endpoint: "https://api.deepseek.com",
+    generatedAt: "2026-12-02T00:00:00Z",
+    inputTokens: 80,
+    outputTokens: 30,
+  },
+  bodyDigest: "d".repeat(64),
+};
 
 const candidate: leads.LeadCandidate = {
   id: 9,
@@ -78,6 +111,7 @@ const evaluated: leads.LeadReview = {
     },
   },
   review: null,
+  brief: null,
   link: null,
 };
 
@@ -133,6 +167,11 @@ beforeEach(() => {
     },
   });
 });
+beforeEach(() => {
+  vi.mocked(getAiStatus).mockResolvedValue(modelStatus);
+  vi.mocked(cancelAiTest).mockResolvedValue(true);
+  vi.mocked(leads.generateLeadBrief).mockResolvedValue(brief);
+});
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
@@ -170,6 +209,139 @@ describe("LeadEvaluation", { timeout: 15_000 }, () => {
     await userEvent.click(screen.getByRole("button", { name: "查看评估规则" }));
     expect(await screen.findByText(/规则版本：lead-rules-v1/)).toBeVisible();
     expect(screen.getByText(/不是成交概率，也不是信用评分/)).toBeVisible();
+  });
+
+  it("keeps the model brief in its own section, apart from the note, and saves it only on request", async () => {
+    const savedBrief: leads.LeadReview = {
+      ...evaluated,
+      brief: {
+        body: brief.body,
+        generation: brief.generation,
+        evaluatedAt: "2026-11-30T04:00:00Z",
+        edited: false,
+        outdated: false,
+        updatedAt: "2026-12-02T00:01:00Z",
+      },
+    };
+    vi.mocked(leads.saveLeadBrief).mockResolvedValue(savedBrief);
+    const onChanged = vi.fn();
+    render(
+      <LeadEvaluation
+        candidate={candidate}
+        review={{
+          ...evaluated,
+          review: {
+            priority: "normal",
+            reason: "",
+            note: "展会上见过",
+            updatedAt: "2026-11-30T05:00:00Z",
+          },
+        }}
+        countries={[["DE", "Germany"]]}
+        onChanged={onChanged}
+      />,
+    );
+    expect(getAiStatus).not.toHaveBeenCalled();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "查看模型与发送范围" }),
+    );
+    expect(
+      await screen.findByText(/已保存的 1 条搜索摘要中最新的/),
+    ).toBeVisible();
+    expect(leads.generateLeadBrief).not.toHaveBeenCalled();
+    await userEvent.click(
+      screen.getByRole("button", { name: "发送搜索摘要并生成核实要点" }),
+    );
+    expect(leads.generateLeadBrief).toHaveBeenCalledWith({
+      candidateId: 9,
+      expectedEvaluatedAt: "2026-11-30T04:00:00Z",
+      expectedSettings: modelStatus.settings,
+    });
+    await userEvent.click(
+      await screen.findByRole("button", { name: "采用为核实要点" }),
+    );
+    expect(screen.getByLabelText("模型核实要点内容")).toHaveValue(brief.body);
+    expect(screen.getByText(/本次采用，尚未保存/)).toBeVisible();
+    // The human note and the rule result are untouched.
+    expect(screen.getByLabelText("人工备注")).toHaveValue("展会上见过");
+    expect(screen.getByText("B 级")).toBeVisible();
+    expect(leads.saveLeadBrief).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: "保存核实要点" }));
+    expect(leads.saveLeadBrief).toHaveBeenCalledWith(9, {
+      body: brief.body,
+      generation: brief.generation,
+      evaluatedAt: "2026-11-30T04:00:00Z",
+      adoptedDigest: brief.bodyDigest,
+    });
+    expect(onChanged).toHaveBeenCalledWith(savedBrief);
+    expect(leads.saveLeadReview).not.toHaveBeenCalled();
+  });
+
+  it("shows a saved brief's state, saves edits without a new digest, and can clear it", async () => {
+    const withBrief: leads.LeadReview = {
+      ...evaluated,
+      brief: {
+        body: brief.body,
+        generation: brief.generation,
+        evaluatedAt: "2026-11-29T04:00:00Z",
+        edited: true,
+        outdated: true,
+        updatedAt: "2026-12-02T00:01:00Z",
+      },
+    };
+    vi.mocked(leads.saveLeadBrief).mockResolvedValue(withBrief);
+    vi.mocked(leads.clearLeadBrief).mockResolvedValue({ ...evaluated });
+    render(
+      <LeadEvaluation
+        candidate={candidate}
+        review={withBrief}
+        countries={[["DE", "Germany"]]}
+        onChanged={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText(/采用后已经人工修改/)).toBeVisible();
+    expect(screen.getByText(/基于旧的评估/)).toBeVisible();
+    const text = screen.getByLabelText("模型核实要点内容");
+    await userEvent.type(text, "补充");
+    await userEvent.click(screen.getByRole("button", { name: "保存核实要点" }));
+    expect(leads.saveLeadBrief).toHaveBeenCalledWith(9, {
+      body: `${brief.body}补充`,
+      generation: brief.generation,
+      evaluatedAt: "2026-11-29T04:00:00Z",
+      adoptedDigest: null,
+    });
+    await userEvent.click(screen.getByRole("button", { name: "清除核实要点" }));
+    expect(leads.clearLeadBrief).toHaveBeenCalledWith(9);
+  });
+
+  it("offers no brief before evaluating or when the evaluation is stale", () => {
+    const { rerender } = render(
+      <LeadEvaluation
+        candidate={candidate}
+        review={null}
+        countries={[["DE", "Germany"]]}
+        onChanged={vi.fn()}
+      />,
+    );
+    expect(
+      screen.queryByRole("button", { name: "查看模型与发送范围" }),
+    ).toBeNull();
+    rerender(
+      <LeadEvaluation
+        candidate={candidate}
+        review={{
+          ...evaluated,
+          evaluation: { ...evaluated.evaluation!, stale: true },
+        }}
+        countries={[["DE", "Germany"]]}
+        onChanged={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/请重新评估后再生成模型核实要点/)).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "查看模型与发送范围" }),
+    ).toBeNull();
   });
 
   it("saves the human decision apart from the rule result", async () => {
