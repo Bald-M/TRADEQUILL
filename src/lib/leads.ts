@@ -295,6 +295,20 @@ export async function evaluateLead(
   return invoke<LeadReview>("evaluate_lead", { candidateId, profile });
 }
 
+export interface LeadQueryPreview extends GeneratedAnswerPreview {
+  criteria: LeadCriteria;
+  /** Parts of the request the conditions cannot express. */
+  unresolved: string[];
+}
+
+/** Reads search conditions out of a plain-language request; sends and saves nothing else. */
+export async function parseLeadRequest(input: {
+  request: string;
+  expectedSettings: AiSettings;
+}): Promise<LeadQueryPreview> {
+  return invoke<LeadQueryPreview>("parse_lead_request", { input });
+}
+
 /** A model-drafted verification brief for the current evaluation; never saved by itself. */
 export async function generateLeadBrief(input: {
   candidateId: number;
