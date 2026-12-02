@@ -68,7 +68,9 @@ export function AnswerGeneration({
  * explicitly, cancel, and adopt the complete preview only on request. Changing
  * `contextKey` or `catalogVersion` invalidates the reviewed payload and cancels.
  */
-export function ModelPreview({
+export function ModelPreview<
+  P extends GeneratedAnswerPreview = GeneratedAnswerPreview,
+>({
   contextKey,
   catalogVersion,
   disabled,
@@ -97,12 +99,12 @@ export function ModelPreview({
   /** What adopting replaces, e.g. "草稿". */
   target: string;
   successMessage: string;
-  request: (expectedSettings: AiSettings) => Promise<GeneratedAnswerPreview>;
+  request: (expectedSettings: AiSettings) => Promise<P>;
   onBusy: (busy: boolean) => void;
-  onAdopt: (preview: GeneratedAnswerPreview) => void;
+  onAdopt: (preview: P) => void;
 }) {
   const [status, setStatus] = useState<AiStatus | null>(null);
-  const [preview, setPreview] = useState<GeneratedAnswerPreview | null>(null);
+  const [preview, setPreview] = useState<P | null>(null);
   const [phase, setPhase] = useState<
     "loading" | "sending" | "cancelling" | null
   >(null);
@@ -111,7 +113,7 @@ export function ModelPreview({
   const operation = useRef(0);
   const active = useRef(false);
   const sending = useRef(false);
-  const pending = useRef<Promise<GeneratedAnswerPreview> | null>(null);
+  const pending = useRef<Promise<P> | null>(null);
   const stopping = useRef<Promise<boolean> | null>(null);
 
   // A new question, source selection or catalog refresh invalidates the reviewed payload.

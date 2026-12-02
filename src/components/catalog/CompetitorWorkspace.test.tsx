@@ -46,6 +46,8 @@ const summaryPreview = {
     inputTokens: 100,
     outputTokens: 40,
   },
+  basis: "a".repeat(64),
+  bodyDigest: "b".repeat(64),
 };
 
 const products: ProductRecord[] = [
@@ -105,6 +107,7 @@ const saved: api.ReportView = {
       reasons: ["币种不同，平台不做汇率换算。"],
     },
   ],
+  summaryState: null,
   createdAt: "2026-11-30T01:00:00Z",
   updatedAt: "2026-11-30T01:00:00Z",
 };
@@ -319,17 +322,71 @@ describe("CompetitorWorkspace", { timeout: 15_000 }, () => {
         report: expect.objectContaining({
           summary: summaryPreview.body,
           summaryGeneration: summaryPreview.generation,
+          summaryBasis: summaryPreview.basis,
+          summaryDigest: summaryPreview.bodyDigest,
+        }),
+      }),
+    );
+  });
+
+  it("shows a saved model summary's state and lets the user clear the mark", async () => {
+    const withModel: api.ReportView = {
+      ...saved,
+      report: {
+        ...report,
+        summary: summaryPreview.body,
+        summaryGeneration: summaryPreview.generation,
+        summaryBasis: summaryPreview.basis,
+        summaryDigest: summaryPreview.bodyDigest,
+      },
+      summaryState: { edited: false, outdated: true },
+    };
+    vi.mocked(api.listCompetitorReports).mockResolvedValue([withModel]);
+    render(<CompetitorWorkspace products={products} onEditing={vi.fn()} />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "打开编辑" }),
+    );
+    expect(screen.getByText(/采用后未经人工修改/)).toBeVisible();
+    expect(screen.getByText(/生成总结后单元格已有改动/)).toBeVisible();
+    // Editing only the summary does not block regenerating from the saved cells.
+    await userEvent.type(
+      screen.getByLabelText("差异摘要（模型辅助起草，需人工核对）"),
+      "补充",
+    );
+    expect(
+      screen.getByRole("button", { name: "查看模型与发送范围" }),
+    ).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: /清除模型标记/ }));
+    expect(screen.getByLabelText("差异摘要（人工撰写）")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "保存报告" }));
+    expect(api.saveCompetitorReport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        report: expect.objectContaining({
+          summaryGeneration: null,
+          summaryBasis: null,
+          summaryDigest: null,
         }),
       }),
     );
   });
 
   it("marks model-assisted summaries in copied Markdown", () => {
-    const markdown = api.reportMarkdown({
+    const withModel = {
       ...saved,
       report: { ...report, summaryGeneration: summaryPreview.generation },
+    };
+    const untouched = api.reportMarkdown({
+      ...withModel,
+      summaryState: { edited: false, outdated: false },
     });
-    expect(markdown).toContain("差异摘要由模型辅助起草并经人工编辑");
+    expect(untouched).toContain("差异摘要由模型辅助起草，采用后未经人工修改");
+    const markdown = api.reportMarkdown({
+      ...withModel,
+      summaryState: { edited: true, outdated: true },
+    });
+    expect(markdown).toContain(
+      "差异摘要由模型辅助起草，已经人工修改，生成后单元格已有改动，需重新核对",
+    );
     expect(markdown).toContain(
       "## 差异摘要（模型辅助、人工核对：synthetic-model · 生成于 2026-12-01T00:00:00Z）",
     );

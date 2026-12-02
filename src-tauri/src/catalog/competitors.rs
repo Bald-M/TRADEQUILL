@@ -124,6 +124,21 @@ pub struct Report {
     /// Set when the summary started from an adopted model preview; later edits keep it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary_generation: Option<crate::ai::generation::Metadata>,
+    /// Fingerprint of the title, subjects, dimensions and cells the adopted summary
+    /// was generated from; a later change marks the summary as outdated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_basis: Option<String>,
+    /// Digest of the adopted preview text; a different summary counts as edited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_digest: Option<String>,
+}
+
+/// How a summary that started from a model preview relates to the report now.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryState {
+    pub edited: bool,
+    pub outdated: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -151,6 +166,7 @@ pub struct ReportView {
     pub report: Report,
     pub cell_flags: Vec<CellFlag>,
     pub price_checks: Vec<PriceCheck>,
+    pub summary_state: Option<SummaryState>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -234,8 +250,21 @@ fn normalize(mut report: Report) -> Result<Report, String> {
     }
     report.summary = text(&report.summary, "差异摘要", 8000, false)?;
     report.open_questions = text(&report.open_questions, "待核实问题", 4000, false)?;
-    if let Some(generation) = &report.summary_generation {
-        generation.validate()?;
+    match &report.summary_generation {
+        Some(generation) => generation.validate()?,
+        // Without a generation record there is nothing for these to describe.
+        None => {
+            report.summary_basis = None;
+            report.summary_digest = None;
+        }
+    }
+    for value in [&report.summary_basis, &report.summary_digest]
+        .into_iter()
+        .flatten()
+    {
+        if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("模型总结记录无效，请清除模型标记后再保存。".into());
+        }
     }
 
     let own = report
@@ -471,11 +500,16 @@ fn view(conn: &Connection, id: i64) -> Result<ReportView, String> {
         .ok_or("竞品报告不存在，请刷新。")?;
     let report: Report =
         serde_json::from_str(&data).map_err(|_| "竞品报告数据已损坏，无法读取。".to_string())?;
+    let summary_state = report.summary_generation.as_ref().map(|_| SummaryState {
+        edited: report.summary_digest.as_deref() != Some(summary_digest(&report.summary).as_str()),
+        outdated: report.summary_basis.as_deref() != Some(report_basis(&report).as_str()),
+    });
     Ok(ReportView {
         id,
         revision,
         cell_flags: cell_flags(conn, &report)?,
         price_checks: price_checks(&report),
+        summary_state,
         report,
         created_at,
         updated_at,
@@ -597,6 +631,9 @@ pub fn save_report(dir: PathBuf, input: SaveInput) -> Result<ReportView, String>
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SummaryContext {
+    /// Fingerprint of what was summarised; not sent.
+    #[serde(skip)]
+    pub basis: String,
     pub title: String,
     pub subjects: Vec<SummarySubject>,
     pub cells: Vec<SummaryCell>,
@@ -626,6 +663,40 @@ pub struct SummaryCell {
     /// Set by the platform for price cells whose dimension is not comparable.
     #[serde(skip)]
     pub price_not_comparable: bool,
+    #[serde(skip)]
+    pub is_price: bool,
+}
+
+impl SummaryCell {
+    /// A pseudo-cell holding only text, for checking gaps against unknown-cell names.
+    pub fn label_only(text: &str) -> Self {
+        Self {
+            id: 0,
+            subject: String::new(),
+            dimension: String::new(),
+            value: text.to_string(),
+            evidence: String::new(),
+            observed_on: String::new(),
+            flag: None,
+            price_not_comparable: false,
+            is_price: false,
+        }
+    }
+}
+
+pub fn summary_digest(text: &str) -> String {
+    digest(text)
+}
+
+/// Everything a summary is built from, except dates that only age.
+fn report_basis(report: &Report) -> String {
+    let basis = serde_json::json!([
+        report.title,
+        report.subjects,
+        report.dimensions,
+        report.cells
+    ]);
+    digest(&basis.to_string())
 }
 
 #[derive(Debug, Serialize)]
@@ -705,6 +776,7 @@ pub fn prepare_summary(
                 },
                 price_not_comparable: dimension.kind == DimensionKind::Price
                     && not_comparable.contains(&cell.dimension),
+                is_price: dimension.kind == DimensionKind::Price,
             }),
             (CellStatus::Unknown, _) => {
                 unknown_cells.push(format!("{subject} · {}", dimension.label))
@@ -716,6 +788,7 @@ pub fn prepare_summary(
         return Err("报告还没有已知单元格，无法生成差异总结。".into());
     }
     let context = SummaryContext {
+        basis: report_basis(report),
         title: report.title.clone(),
         subjects: report
             .subjects

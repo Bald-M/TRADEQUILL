@@ -102,6 +102,8 @@ fn report() -> Report {
         summary: "人工：容量一致。".into(),
         open_questions: "竞品 B 是否含税？".into(),
         summary_generation: None,
+        summary_basis: None,
+        summary_digest: None,
     }
 }
 
@@ -516,4 +518,70 @@ fn adopted_generation_metadata_is_saved_and_validated() {
     // Reports saved before this field existed still load.
     let old = serde_json::to_string(&report()).unwrap();
     assert!(!old.contains("summaryGeneration"));
+}
+
+#[test]
+fn adopted_summaries_report_edits_and_cell_changes_and_lose_marks_when_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let saved = save(dir.path(), "summary-key-000010", report()).unwrap();
+    let context = prepare_summary(dir.path().into(), saved.id, saved.revision).unwrap();
+    let body = "模型辅助差异总结\n\n相同点：\n- 容量一致。";
+    let mut adopted = saved.report.clone();
+    adopted.summary = body.into();
+    adopted.summary_generation = Some(crate::ai::generation::Metadata {
+        provider: crate::ai::Provider::Deepseek,
+        model: "synthetic-model".into(),
+        reported_model: None,
+        endpoint: "https://api.deepseek.com".into(),
+        generated_at: "2026-12-01T00:00:00Z".into(),
+        input_tokens: None,
+        output_tokens: None,
+    });
+    adopted.summary_basis = Some(context.basis.clone());
+    adopted.summary_digest = Some(summary_digest(body));
+    let update = |report: Report, revision: i64| {
+        save_report(
+            dir.path().into(),
+            SaveInput {
+                id: Some(saved.id),
+                expected_revision: Some(revision),
+                request_key: "summary-key-000010".into(),
+                report,
+            },
+        )
+        .unwrap()
+    };
+    let v2 = update(adopted.clone(), 1);
+    assert_eq!(
+        v2.summary_state,
+        Some(SummaryState {
+            edited: false,
+            outdated: false
+        })
+    );
+
+    let mut edited = v2.report.clone();
+    edited.summary.push_str("\n人工补充。");
+    let v3 = update(edited, 2);
+    assert_eq!(
+        v3.summary_state,
+        Some(SummaryState {
+            edited: true,
+            outdated: false
+        })
+    );
+
+    let mut changed = v3.report.clone();
+    changed.cells[0].value = "550 mL".into();
+    changed.cells[0].evidence.as_mut().unwrap().excerpt = "550 mL".into();
+    let v4 = update(changed, 3);
+    assert!(v4.summary_state.unwrap().outdated);
+
+    // Clearing the model mark drops the records it described.
+    let mut cleared = v4.report.clone();
+    cleared.summary_generation = None;
+    let v5 = update(cleared, 4);
+    assert_eq!(v5.summary_state, None);
+    assert_eq!(v5.report.summary_basis, None);
+    assert_eq!(v5.report.summary_digest, None);
 }

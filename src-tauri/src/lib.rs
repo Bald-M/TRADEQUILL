@@ -519,7 +519,7 @@ async fn generate_competitor_summary(
     app: tauri::AppHandle,
     runtime: tauri::State<'_, ai::AiRuntime>,
     input: CompetitorSummaryInput,
-) -> Result<ai::generation::Preview, String> {
+) -> Result<ai::generation::competitor::SummaryPreview, String> {
     let (id, revision) = (input.id, input.expected_revision);
     let handle = app.clone();
     let preview = ai::generation::competitor::run(&runtime, async move {

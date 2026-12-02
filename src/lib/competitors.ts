@@ -59,6 +59,20 @@ export interface Report {
   openQuestions: string;
   /** Present when the summary started from an adopted model preview. */
   summaryGeneration?: AnswerGenerationMetadata | null;
+  /** Fingerprint of the cells the adopted summary was generated from. */
+  summaryBasis?: string | null;
+  /** Fingerprint of the adopted preview text. */
+  summaryDigest?: string | null;
+}
+
+export interface SummaryState {
+  edited: boolean;
+  outdated: boolean;
+}
+
+export interface CompetitorSummaryPreview extends GeneratedAnswerPreview {
+  basis: string;
+  bodyDigest: string;
 }
 
 export interface PriceCheck {
@@ -73,6 +87,8 @@ export interface ReportView {
   report: Report;
   cellFlags: CellFlag[];
   priceChecks: PriceCheck[];
+  /** Present when the saved summary started from an adopted model preview. */
+  summaryState: SummaryState | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -187,6 +203,14 @@ function escapeCell(text: string): string {
 }
 
 /** Plain Markdown for copying. Copies saved text only; it adds no conclusions. */
+/** How an adopted model summary relates to the saved report, in words. */
+export function summaryProvenance(state: SummaryState | null | undefined) {
+  if (!state) return "状态未知，需人工核对";
+  const parts = [state.edited ? "已经人工修改" : "采用后未经人工修改"];
+  if (state.outdated) parts.push("生成后单元格已有改动，需重新核对");
+  return parts.join("，");
+}
+
 export function reportMarkdown(view: ReportView): string {
   const { report } = view;
   const notes: string[] = [];
@@ -225,7 +249,7 @@ export function reportMarkdown(view: ReportView): string {
     `# ${report.title}`,
     "",
     report.summaryGeneration
-      ? "人工整理的竞品对比；差异摘要由模型辅助起草并经人工编辑。每个已知单元格附来源。"
+      ? `人工整理的竞品对比；差异摘要由模型辅助起草，${summaryProvenance(view.summaryState)}。每个已知单元格附来源。`
       : "人工整理的竞品对比，未经 AI 生成；每个已知单元格附来源。",
     "",
     "## 对象",
@@ -274,8 +298,8 @@ export async function generateCompetitorSummary(input: {
   id: number;
   expectedRevision: number;
   expectedSettings: AiSettings;
-}): Promise<GeneratedAnswerPreview> {
-  return invoke<GeneratedAnswerPreview>("generate_competitor_summary", {
+}): Promise<CompetitorSummaryPreview> {
+  return invoke<CompetitorSummaryPreview>("generate_competitor_summary", {
     input,
   });
 }

@@ -26,6 +26,7 @@ import {
   generateCompetitorSummary,
   saveCompetitorReport,
   statusLabels,
+  summaryProvenance,
   subjectLabel,
   type Cell,
   type CellStatus,
@@ -34,8 +35,9 @@ import {
   type ProductFact,
   type Report,
   type ReportView,
+  type CompetitorSummaryPreview,
+  type SummaryState,
 } from "@/lib/competitors";
-import type { GeneratedAnswerPreview } from "@/lib/knowledge-answers";
 import { ErrorNotice, Field } from "./CatalogForms";
 import { ModelPreview } from "./AnswerGeneration";
 
@@ -44,6 +46,19 @@ interface Editor {
   revision: number | null;
   requestKey: string;
   report: Report;
+  /** The saved summary's state; describes `report.summaryDigest` as opened. */
+  summaryState: SummaryState | null;
+  savedSummaryDigest: string | null;
+}
+
+/** What the model reads; changes here make a saved summary's basis unsaved. */
+function summaryInput(report: Report) {
+  return JSON.stringify([
+    report.title,
+    report.subjects,
+    report.dimensions,
+    report.cells,
+  ]);
 }
 
 type Position = { subject: number; dimension: number };
@@ -92,12 +107,16 @@ export function CompetitorWorkspace({
   const [modelBusy, setModelBusy] = useState(false);
   const factsRequest = useRef(0);
   const editorInitial = useRef("");
+  const editorInitialInput = useRef("");
 
   useEffect(() => {
     onEditing(editor !== null);
   }, [editor, onEditing]);
   const dirty =
     editor !== null && JSON.stringify(editor.report) !== editorInitial.current;
+  const inputDirty =
+    editor !== null &&
+    summaryInput(editor.report) !== editorInitialInput.current;
   useUnsavedChanges({
     dirty,
     busy: editor !== null && (busy || modelBusy),
@@ -142,6 +161,7 @@ export function CompetitorWorkspace({
     setSelected(null);
     const report = view ? structuredClone(view.report) : newReport();
     editorInitial.current = JSON.stringify(report);
+    editorInitialInput.current = summaryInput(report);
     setEditor(
       view
         ? {
@@ -149,12 +169,16 @@ export function CompetitorWorkspace({
             revision: view.revision,
             requestKey: crypto.randomUUID(),
             report,
+            summaryState: view.summaryState,
+            savedSummaryDigest: view.report.summaryDigest ?? null,
           }
         : {
             id: null,
             revision: null,
             requestKey: crypto.randomUUID(),
             report,
+            summaryState: null,
+            savedSummaryDigest: null,
           },
     );
   };
@@ -231,7 +255,7 @@ export function CompetitorWorkspace({
     return (
       <ReportEditor
         editor={editor}
-        dirty={dirty}
+        inputDirty={inputDirty}
         onModelBusy={setModelBusy}
         products={products}
         facts={facts}
@@ -368,7 +392,7 @@ export function CompetitorWorkspace({
 
 function ReportEditor({
   editor,
-  dirty,
+  inputDirty,
   onModelBusy,
   products,
   facts,
@@ -381,7 +405,7 @@ function ReportEditor({
   onCancel,
 }: {
   editor: Editor;
-  dirty: boolean;
+  inputDirty: boolean;
   onModelBusy: (busy: boolean) => void;
   products: ProductRecord[];
   facts: ProductFact[];
@@ -743,15 +767,41 @@ function ReportEditor({
         />
       </Field>
       {report.summaryGeneration && (
-        <p className="break-words text-xs text-muted-foreground">
-          模型 {report.summaryGeneration.model}（服务返回{" "}
-          {report.summaryGeneration.reportedModel ?? "未提供"}）· 生成于{" "}
-          {report.summaryGeneration.generatedAt} · 后续编辑仍需核对依据
-        </p>
+        <div className="space-y-2 text-xs text-muted-foreground">
+          <p className="break-words">
+            模型 {report.summaryGeneration.model}（服务返回{" "}
+            {report.summaryGeneration.reportedModel ?? "未提供"}）· 生成于{" "}
+            {report.summaryGeneration.generatedAt} ·{" "}
+            {report.summaryDigest === editor.savedSummaryDigest
+              ? summaryProvenance(editor.summaryState)
+              : "本次采用，保存后显示是否经人工修改"}
+          </p>
+          {report.summaryDigest === editor.savedSummaryDigest &&
+            editor.summaryState?.outdated && (
+              <p role="status" className="text-foreground">
+                生成总结后单元格已有改动，摘要中的结论可能已不成立。请核对，或保存后重新生成。
+              </p>
+            )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() =>
+              update((r) => ({
+                ...r,
+                summaryGeneration: null,
+                summaryBasis: null,
+                summaryDigest: null,
+              }))
+            }
+          >
+            清除模型标记（摘要改为人工撰写）
+          </Button>
+        </div>
       )}
       <SummaryGeneration
         editor={editor}
-        dirty={dirty}
+        inputDirty={inputDirty}
         busy={busy}
         onBusy={onModelBusy}
         onAdopt={(preview) =>
@@ -759,6 +809,8 @@ function ReportEditor({
             ...r,
             summary: preview.body,
             summaryGeneration: preview.generation,
+            summaryBasis: preview.basis,
+            summaryDigest: preview.bodyDigest,
           }))
         }
       />
@@ -793,16 +845,16 @@ const noCatalogVersion = {};
 /** Optional model summary of the saved revision; offered only when nothing is unsaved. */
 function SummaryGeneration({
   editor,
-  dirty,
+  inputDirty,
   busy,
   onBusy,
   onAdopt,
 }: {
   editor: Editor;
-  dirty: boolean;
+  inputDirty: boolean;
   busy: boolean;
   onBusy: (busy: boolean) => void;
-  onAdopt: (preview: GeneratedAnswerPreview) => void;
+  onAdopt: (preview: CompetitorSummaryPreview) => void;
 }) {
   const { id, revision } = editor;
   if (id === null || revision === null) {
@@ -816,14 +868,14 @@ function SummaryGeneration({
   return (
     <ModelPreview
       // Editing the report changes the key, which cancels a running request.
-      contextKey={`${id}:${revision}:${dirty}`}
+      contextKey={`${id}:${revision}:${inputDirty}`}
       catalogVersion={noCatalogVersion}
-      disabled={busy || dirty}
-      canReview={!dirty && known > 0}
+      disabled={busy || inputDirty}
+      canReview={!inputDirty && known > 0}
       intro={
-        dirty
-          ? "有未保存的修改。模型只总结已保存的报告，请先保存再生成。"
-          : "可选：让已配置的模型根据已保存的单元格起草差异总结。只发送报告标题、对象名称与企业、已知单元格的内容、证据类型和日期，以及平台的价格可比性判断；不发送网址、来源摘录、产品档案编号或其他业务资料，不调用搜索。"
+        inputDirty
+          ? "标题、对象、对比项或单元格有未保存的修改。模型只总结已保存的报告，请先保存再生成。"
+          : "可选：让已配置的模型根据已保存的单元格起草差异总结。发送：报告标题；对象名称、型号、企业与角色；已知单元格的内容、证据类型、日期及过期/档案变化标记；未知单元格的名称；平台的价格可比性结论与原因。不发送网址、来源名称与摘录、产品档案编号、差异摘要或其他业务资料，不调用搜索。"
       }
       scope={
         <p>
@@ -831,7 +883,7 @@ function SummaryGeneration({
           个已知单元格及未知项列表。
         </p>
       }
-      limits="最多 48 KiB 上下文、8192 输出 token（含推理模型的推理部分）、90 秒，不自动重试。每条结论须引用单元格，数字须出自所引单元格，否则整个结果被拒绝。"
+      limits="最多 48 KiB 上下文、8192 输出 token（含推理模型的推理部分）、90 秒，不自动重试。每条结论和矛盾须引用单元格，数字须出自所引单元格；提到份额、销量、客户、排名，或对平台未判定可比的价格分高低的，整个结果被拒绝。"
       sendLabel="发送已保存报告并生成总结预览"
       kept="报告未更改"
       target="差异摘要"
