@@ -48,9 +48,9 @@ it("shows the team space as not connected only on operations pages", async () =>
   const header = screen.getByRole("banner");
   expect(header).toHaveTextContent("个人空间工作台本地模式");
 
-  await user.tab(); // 跳到主要内容
   const entry = screen.getByRole("button", { name: "运营总览" });
-  entry.focus();
+  for (let index = 0; index < 6; index += 1) await user.tab(); // 跳转链接与工作空间 4 项
+  expect(entry).toHaveFocus();
   await user.keyboard("{Enter}");
   expect(entry).toHaveAttribute("aria-current", "page");
   expect(header).toHaveTextContent("团队空间亚马逊运营运营总览未连接团队");
@@ -66,7 +66,28 @@ it("explains the six-step split and hard thresholds on the overview", async () =
   render(<App />);
   await user.click(screen.getByRole("button", { name: "运营总览" }));
   const table = screen.getByRole("table");
-  expect(within(table).getAllByRole("columnheader")).toHaveLength(7);
+  expect(
+    within(table)
+      .getAllByRole("columnheader")
+      .map((header) => header.textContent),
+  ).toEqual([
+    "角色",
+    "① 建任务",
+    "② 撒网初筛",
+    "③ 选品简化表",
+    "④ 选品报告",
+    "⑤ 团队评审",
+    "⑥ 定款前排雷",
+  ]);
+  const cell = (role: RegExp, step: number) =>
+    within(within(table).getByRole("row", { name: role })).getAllByRole("cell")[
+      step - 1
+    ];
+  expect(cell(/^人/, 5)).toHaveTextContent("负责人定「留 / 砍 / 待定」");
+  expect(cell(/^Agent/, 2)).toHaveTextContent("领任务");
+  expect(cell(/^平台/, 5)).not.toHaveTextContent("定款交接");
+  expect(cell(/^平台/, 6)).toHaveTextContent("定款交接");
+  expect(cell(/^数据源/, 4)).toHaveTextContent("商标人工查 USPTO");
   for (const role of [/^人/, /^Agent/, /^平台/, /^数据源/])
     expect(
       within(table).getByRole("rowheader", { name: role }),
