@@ -28,6 +28,7 @@
 
 ## 技能与需求记录
 
+- 创建或改名 Issue 必须按 [Issue 格式](docs/agents/issue-tracker.md#格式必须遵守)：标题 `[类型][优先级] 领域：简述`。
 - 用户调用 ask-matt 时读取 `~/.codex/skills/ask-matt/SKILL.md`，按任务选择其中的流程；修改本文件时读取 `~/.codex/skills/writing-for-agents/SKILL.md`。
 - 需求来源优先使用当次用户指令及明确关联的规格。需要引入 issue tracker、`CONTEXT.md` 或 ADR 布局时，按 `setup-matt-pocock-skills` 完成配置；配置前不假定这些文件或服务存在。
 - 交付说明包含变更、实际验证结果和未完成项；远端交付适用时附 PR 与合并结果。
