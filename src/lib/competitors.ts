@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { localDateValue } from "@/lib/business";
 import type { AiSettings } from "@/lib/ai";
 import type {
   AnswerGenerationMetadata,
@@ -9,7 +10,11 @@ export type SubjectRole = "own" | "direct" | "reference";
 export type DimensionKind = "text" | "price";
 export type CellStatus = "known" | "unknown" | "not-applicable";
 export type EvidenceKind =
-  "verified" | "marketing" | "user-material" | "product-archive";
+  | "verified"
+  | "marketing"
+  | "user-material"
+  | "product-archive"
+  | "search-snippet";
 export type CellFlag = "ok" | "stale" | "archive-changed";
 
 export interface Subject {
@@ -31,6 +36,8 @@ export interface Evidence {
   source: string;
   excerpt: string;
   observedOn: string;
+  /** The saved search a "search-snippet" excerpt was quoted from. */
+  searchId?: number | null;
 }
 
 export interface Price {
@@ -117,6 +124,7 @@ export const evidenceLabels: Record<EvidenceKind, string> = {
   marketing: "营销自述",
   "user-material": "用户材料",
   "product-archive": "本方产品档案",
+  "search-snippet": "搜索摘要（未读取网站）",
 };
 
 export const flagLabels: Record<Exclude<CellFlag, "ok">, string> = {
@@ -302,6 +310,46 @@ export async function generateCompetitorSummary(input: {
   return invoke<CompetitorSummaryPreview>("generate_competitor_summary", {
     input,
   });
+}
+
+/** One saved public search; results are plain text and never opened. */
+export interface CompetitorSearch {
+  id: number;
+  subject: string;
+  query: string;
+  retrievedAt: string;
+  results: { title: string; url: string; description: string }[];
+  omittedResults: number;
+}
+
+export interface SearchSubject {
+  name: string;
+  model: string;
+  company: string;
+}
+
+/** The query the platform would send for a subject; shown before sending. */
+export async function previewCompetitorQuery(
+  subject: SearchSubject,
+): Promise<string> {
+  return invoke<string>("preview_competitor_query", { subject });
+}
+
+/** Sends the reviewed query to the configured public search and saves the results. */
+export async function searchCompetitor(input: {
+  subject: SearchSubject;
+  query: string;
+}): Promise<CompetitorSearch> {
+  return invoke<CompetitorSearch>("search_competitor", { input });
+}
+
+export async function listCompetitorSearches(): Promise<CompetitorSearch[]> {
+  return invoke<CompetitorSearch[]>("list_competitor_searches");
+}
+
+/** Local calendar date of a search, used as the date of evidence quoted from it. */
+export function searchDate(retrievedAt: string) {
+  return localDateValue(new Date(retrievedAt));
 }
 
 export async function getCompetitorProductFacts(

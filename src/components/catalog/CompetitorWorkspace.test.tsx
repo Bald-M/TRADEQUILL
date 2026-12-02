@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import * as api from "@/lib/competitors";
 import { cancelAiTest, getAiStatus, type AiStatus } from "@/lib/ai";
+import { cancelSearchTest } from "@/lib/search";
 import type { ProductRecord } from "@/lib/catalog";
 import { chooseSelectOption } from "@/test/select";
 import { CompetitorWorkspace } from "./CompetitorWorkspace";
@@ -18,6 +19,13 @@ vi.mock("@/lib/competitors", async (original) => ({
   deleteCompetitorReport: vi.fn(),
   getCompetitorProductFacts: vi.fn(),
   generateCompetitorSummary: vi.fn(),
+  previewCompetitorQuery: vi.fn(),
+  searchCompetitor: vi.fn(),
+  listCompetitorSearches: vi.fn(),
+}));
+vi.mock("@/lib/search", async (original) => ({
+  ...(await original<typeof import("@/lib/search")>()),
+  cancelSearchTest: vi.fn(),
 }));
 vi.mock("@/lib/ai", async (original) => ({
   ...(await original<typeof import("@/lib/ai")>()),
@@ -123,6 +131,10 @@ beforeEach(() => {
   vi.mocked(getAiStatus).mockResolvedValue(modelStatus);
   vi.mocked(cancelAiTest).mockResolvedValue(true);
   vi.mocked(api.generateCompetitorSummary).mockReset();
+  vi.mocked(api.previewCompetitorQuery).mockResolvedValue('"竞品 A" "A-500"');
+  vi.mocked(api.listCompetitorSearches).mockResolvedValue([]);
+  vi.mocked(api.searchCompetitor).mockReset();
+  vi.mocked(cancelSearchTest).mockResolvedValue(true);
 });
 afterEach(() => {
   cleanup();
@@ -391,6 +403,93 @@ describe("CompetitorWorkspace", { timeout: 15_000 }, () => {
       "## 差异摘要（模型辅助、人工核对：synthetic-model · 生成于 2026-12-01T00:00:00Z）",
     );
     expect(markdown).not.toContain("未经 AI 生成");
+  });
+
+  it("searches with a reviewed query, confirms the website and quotes a snippet as evidence", async () => {
+    const snapshot: api.CompetitorSearch = {
+      id: 5,
+      subject: "竞品 A A-500",
+      query: '"竞品 A" "A-500" flask',
+      retrievedAt: "2026-11-30T04:00:00Z",
+      results: [
+        {
+          title: "Competitor A flask",
+          url: "https://competitor-a.example/flask",
+          description: "Capacity 500 mL, MOQ 1,000 pcs.",
+        },
+      ],
+      omittedResults: 1,
+    };
+    vi.mocked(api.listCompetitorReports).mockResolvedValue([saved]);
+    vi.mocked(api.searchCompetitor).mockResolvedValue(snapshot);
+    render(<CompetitorWorkspace products={products} onEditing={vi.fn()} />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "打开编辑" }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: /500 mL/ }));
+    await userEvent.click(screen.getByText("从公开搜索引用"));
+    const query = await screen.findByLabelText("搜索语句");
+    expect(query).toHaveValue('"竞品 A" "A-500"');
+    // Nothing is sent until the user sends the reviewed query.
+    expect(api.searchCompetitor).not.toHaveBeenCalled();
+    await userEvent.type(query, " flask");
+    await userEvent.click(screen.getByRole("button", { name: "发送搜索" }));
+    expect(api.searchCompetitor).toHaveBeenCalledWith({
+      subject: { name: "竞品 A", model: "A-500", company: "" },
+      query: '"竞品 A" "A-500" flask',
+    });
+    expect(await screen.findByText("Competitor A flask")).toBeVisible();
+    expect(screen.getByText(/已省略 1 条非公开网页/)).toBeVisible();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "设为该对象网址" }),
+    );
+    expect(screen.getByLabelText("公开网址（仅记录）")).toHaveValue(
+      "https://competitor-a.example/flask",
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "引用到此单元格" }),
+    );
+    expect(
+      screen.getByRole("combobox", { name: "证据类型" }),
+    ).toHaveTextContent("搜索摘要（未读取网站）");
+    expect(screen.getByLabelText("来源摘录")).toHaveValue(
+      "Capacity 500 mL, MOQ 1,000 pcs.",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "保存报告" }));
+    const sent = vi.mocked(api.saveCompetitorReport).mock.calls[0][0].report;
+    expect(sent.cells[0].evidence).toEqual({
+      kind: "search-snippet",
+      source: "https://competitor-a.example/flask",
+      excerpt: "Capacity 500 mL, MOQ 1,000 pcs.",
+      observedOn: api.searchDate("2026-11-30T04:00:00Z"),
+      searchId: 5,
+    });
+    expect(sent.subjects[1].website).toBe("https://competitor-a.example/flask");
+  });
+
+  it("keeps the query when a search fails and can be cancelled", async () => {
+    vi.mocked(api.listCompetitorReports).mockResolvedValue([saved]);
+    let reject: (reason: unknown) => void = () => undefined;
+    vi.mocked(api.searchCompetitor).mockReturnValue(
+      new Promise((_, fail) => {
+        reject = fail;
+      }),
+    );
+    render(<CompetitorWorkspace products={products} onEditing={vi.fn()} />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "打开编辑" }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: /500 mL/ }));
+    await userEvent.click(screen.getByText("从公开搜索引用"));
+    await screen.findByDisplayValue('"竞品 A" "A-500"');
+    await userEvent.click(screen.getByRole("button", { name: "发送搜索" }));
+    await userEvent.click(screen.getByRole("button", { name: "取消搜索" }));
+    expect(cancelSearchTest).toHaveBeenCalled();
+    reject("已取消搜索。已发送的查询无法撤回，应用不再处理其响应。");
+    expect(await screen.findByText(/已取消搜索/)).toBeVisible();
+    expect(screen.getByLabelText("搜索语句")).toHaveValue('"竞品 A" "A-500"');
+    expect(screen.getByRole("button", { name: "发送搜索" })).toBeEnabled();
   });
 
   it("removing a competitor renumbers the remaining cells", () => {

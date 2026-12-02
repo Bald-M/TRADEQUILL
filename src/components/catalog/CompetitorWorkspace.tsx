@@ -25,6 +25,7 @@ import {
   roleLabels,
   generateCompetitorSummary,
   saveCompetitorReport,
+  searchDate,
   statusLabels,
   summaryProvenance,
   subjectLabel,
@@ -40,6 +41,7 @@ import {
 } from "@/lib/competitors";
 import { ErrorNotice, Field } from "./CatalogForms";
 import { ModelPreview } from "./AnswerGeneration";
+import { CompetitorSearch } from "./CompetitorSearch";
 
 interface Editor {
   id: number | null;
@@ -740,6 +742,10 @@ function ReportEditor({
           report.dimensions[selected.dimension] && (
             <CellEditor
               key={`${selected.subject}-${selected.dimension}`}
+              disabled={busy}
+              onSetWebsite={(website) =>
+                setSubject(selected.subject, { website })
+              }
               report={report}
               position={selected}
               cell={report.cells[cellAt(selected)] ?? null}
@@ -902,6 +908,8 @@ function SummaryGeneration({
 }
 
 function CellEditor({
+  disabled,
+  onSetWebsite,
   report,
   position,
   cell,
@@ -909,6 +917,8 @@ function CellEditor({
   onChange,
   onClose,
 }: {
+  disabled: boolean;
+  onSetWebsite: (url: string) => void;
   report: Report;
   position: Position;
   cell: Cell | null;
@@ -924,8 +934,11 @@ function CellEditor({
   const evidenceOptions = (Object.keys(evidenceLabels) as EvidenceKind[])
     .filter(
       (kind) =>
-        kind !== "product-archive" ||
-        (archiveAllowed && dimension.kind === "text"),
+        (kind !== "product-archive" ||
+          (archiveAllowed && dimension.kind === "text")) &&
+        // Snippets come from a saved search, so they cannot be chosen by hand.
+        (kind !== "search-snippet" ||
+          cell?.evidence?.kind === "search-snippet"),
     )
     .map((value) => ({ value, label: evidenceLabels[value] }));
 
@@ -969,6 +982,33 @@ function CellEditor({
           }}
         />
       </div>
+      {cell?.status === "known" && subject.role !== "own" && (
+        <details className="space-y-2">
+          <summary className="cursor-pointer text-sm font-medium">
+            从公开搜索引用
+          </summary>
+          <CompetitorSearch
+            subject={{
+              name: subject.name,
+              model: subject.model,
+              company: subject.company,
+            }}
+            disabled={disabled}
+            onSetWebsite={onSetWebsite}
+            onCite={(result, snapshot) =>
+              set({
+                evidence: {
+                  kind: "search-snippet",
+                  source: result.url,
+                  excerpt: result.description || result.title,
+                  observedOn: searchDate(snapshot.retrievedAt),
+                  searchId: snapshot.id,
+                },
+              })
+            }
+          />
+        </details>
+      )}
       {cell?.status === "known" && (
         <>
           {archiveAllowed && dimension.kind === "text" && facts.length > 0 && (

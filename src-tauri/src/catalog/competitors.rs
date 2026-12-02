@@ -6,6 +6,8 @@
 //! web pages; an optional model summary is built from a saved report (see
 //! `ai::generation::competitor`) and only ever adopted into the summary by the user.
 
+pub mod search;
+
 use super::{answers::product_fields, db_error, open_catalog, read_product};
 use chrono::{Datelike, NaiveDate};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
@@ -76,6 +78,8 @@ pub enum EvidenceKind {
     UserMaterial,
     /// Copied from our own product archive; checked against it on every read.
     ProductArchive,
+    /// Quoted from a saved web search result; the website itself was not opened.
+    SearchSnippet,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -85,6 +89,9 @@ pub struct Evidence {
     pub source: String,
     pub excerpt: String,
     pub observed_on: String,
+    /// The saved search this excerpt was quoted from; only for `SearchSnippet`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -342,7 +349,25 @@ fn normalize(mut report: Report) -> Result<Report, String> {
             .evidence
             .as_mut()
             .ok_or(format!("{place}已知内容必须填写来源、摘录和日期。"))?;
-        evidence.source = text(&evidence.source, &format!("{place}来源"), 300, true)?;
+        let snippet = evidence.kind == EvidenceKind::SearchSnippet;
+        if snippet {
+            if evidence.search_id.is_none() {
+                return Err(format!(
+                    "{place}的搜索摘要缺少对应的搜索记录，请从搜索结果中引用。"
+                ));
+            }
+        } else {
+            // Only a search citation refers to a saved search.
+            evidence.search_id = None;
+        }
+        // A search result's link may be longer than a hand-typed source.
+        let source_limit = if snippet { 2048 } else { 300 };
+        evidence.source = text(
+            &evidence.source,
+            &format!("{place}来源"),
+            source_limit,
+            true,
+        )?;
         evidence.excerpt = text(&evidence.excerpt, &format!("{place}来源摘录"), 1000, true)?;
         let date = NaiveDate::parse_from_str(evidence.observed_on.trim(), "%Y-%m-%d")
             .ok()
@@ -562,6 +587,11 @@ pub fn save_report(dir: PathBuf, input: SaveInput) -> Result<ReportView, String>
             return view(&tx, id);
         }
     }
+    let previous = match input.id {
+        Some(id) => view(&tx, id).ok().map(|v| v.report),
+        None => None,
+    };
+    search::verify_citations(&tx, &report, previous.as_ref())?;
     // Archive facts must match the archive at save time; later drift is flagged on read.
     if let Some(product_id) = report.subjects.iter().find_map(|s| s.product_id) {
         let facts = archive_facts(&tx, product_id)?;
@@ -715,6 +745,7 @@ fn evidence_label(kind: EvidenceKind) -> &'static str {
         EvidenceKind::Marketing => "营销自述",
         EvidenceKind::UserMaterial => "用户材料",
         EvidenceKind::ProductArchive => "本方产品档案",
+        EvidenceKind::SearchSnippet => "搜索摘要（未读取网站）",
     }
 }
 
