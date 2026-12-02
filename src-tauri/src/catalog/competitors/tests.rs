@@ -101,6 +101,9 @@ fn report() -> Report {
         ],
         summary: "人工：容量一致。".into(),
         open_questions: "竞品 B 是否含税？".into(),
+        summary_generation: None,
+        summary_basis: None,
+        summary_digest: None,
     }
 }
 
@@ -431,4 +434,154 @@ fn schema_six_upgrades_to_seven_and_keeps_answers() {
         .query_row("SELECT count(*) FROM competitor_reports", [], |r| r.get(0))
         .unwrap();
     assert_eq!(reports, 0);
+}
+
+#[test]
+fn summary_context_sends_known_cells_only_and_follows_the_saved_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut input = report();
+    input.subjects[1].company = "A 公司".into();
+    input.subjects[1].website = "https://competitor.example/secret-path".into();
+    input.cells.push(Cell {
+        subject: 2,
+        dimension: 0,
+        status: CellStatus::Unknown,
+        value: String::new(),
+        price: None,
+        evidence: None,
+    });
+    let saved = save(dir.path(), "summary-key-000001", input).unwrap();
+
+    let context = prepare_summary(dir.path().into(), saved.id, saved.revision).unwrap();
+    assert_eq!(context.cells.len(), 3);
+    assert_eq!(context.cells[0].subject, "竞品 A A-500");
+    assert_eq!(context.cells[0].evidence, "用户材料");
+    assert_eq!(
+        context.cells[1].value,
+        "3.2 USD / pcs，起订 500，FOB Ningbo"
+    );
+    // "USD/pcs" and "usd/PCS" are the same, so these prices are comparable.
+    assert!(!context.cells[1].price_not_comparable);
+    assert_eq!(context.unknown_cells, ["竞品 B · 容量"]);
+    assert_eq!(context.subjects[1].company, "A 公司");
+    let sent = serde_json::to_string(&context).unwrap();
+    assert!(!sent.contains("competitor.example"));
+    assert!(!sent.contains("合成报价单"));
+    assert!(!sent.contains("priceNotComparable"));
+
+    assert!(
+        prepare_summary(dir.path().into(), saved.id, saved.revision + 1)
+            .unwrap_err()
+            .contains("已在别处修改")
+    );
+
+    let mut terms = report();
+    terms.cells[2] = priced(2, "3.50", "USD", "pcs", "CIF Hamburg");
+    let other = save(dir.path(), "summary-key-000002", terms).unwrap();
+    let context = prepare_summary(dir.path().into(), other.id, other.revision).unwrap();
+    assert!(context
+        .cells
+        .iter()
+        .filter(|c| c.dimension == "FOB 单价")
+        .all(|c| c.price_not_comparable));
+    assert!(!context.price_checks[0].comparable);
+
+    let mut empty = report();
+    empty.cells.clear();
+    let blank = save(dir.path(), "summary-key-000003", empty).unwrap();
+    assert!(prepare_summary(dir.path().into(), blank.id, blank.revision)
+        .unwrap_err()
+        .contains("没有已知单元格"));
+}
+
+#[test]
+fn adopted_generation_metadata_is_saved_and_validated() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut input = report();
+    input.summary_generation = Some(crate::ai::generation::Metadata {
+        provider: crate::ai::Provider::Deepseek,
+        model: "synthetic-model".into(),
+        reported_model: None,
+        endpoint: "https://api.deepseek.com".into(),
+        generated_at: "2026-12-01T00:00:00Z".into(),
+        input_tokens: Some(1),
+        output_tokens: Some(2),
+    });
+    let saved = save(dir.path(), "summary-key-000004", input.clone()).unwrap();
+    let reopened = list_reports(dir.path().into()).unwrap();
+    assert_eq!(
+        reopened[0].report.summary_generation,
+        saved.report.summary_generation
+    );
+    input.summary_generation.as_mut().unwrap().generated_at = "yesterday".into();
+    assert!(save(dir.path(), "summary-key-000005", input).is_err());
+    // Reports saved before this field existed still load.
+    let old = serde_json::to_string(&report()).unwrap();
+    assert!(!old.contains("summaryGeneration"));
+}
+
+#[test]
+fn adopted_summaries_report_edits_and_cell_changes_and_lose_marks_when_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let saved = save(dir.path(), "summary-key-000010", report()).unwrap();
+    let context = prepare_summary(dir.path().into(), saved.id, saved.revision).unwrap();
+    let body = "模型辅助差异总结\n\n相同点：\n- 容量一致。";
+    let mut adopted = saved.report.clone();
+    adopted.summary = body.into();
+    adopted.summary_generation = Some(crate::ai::generation::Metadata {
+        provider: crate::ai::Provider::Deepseek,
+        model: "synthetic-model".into(),
+        reported_model: None,
+        endpoint: "https://api.deepseek.com".into(),
+        generated_at: "2026-12-01T00:00:00Z".into(),
+        input_tokens: None,
+        output_tokens: None,
+    });
+    adopted.summary_basis = Some(context.basis.clone());
+    adopted.summary_digest = Some(summary_digest(body));
+    let update = |report: Report, revision: i64| {
+        save_report(
+            dir.path().into(),
+            SaveInput {
+                id: Some(saved.id),
+                expected_revision: Some(revision),
+                request_key: "summary-key-000010".into(),
+                report,
+            },
+        )
+        .unwrap()
+    };
+    let v2 = update(adopted.clone(), 1);
+    assert_eq!(
+        v2.summary_state,
+        Some(SummaryState {
+            edited: false,
+            outdated: false
+        })
+    );
+
+    let mut edited = v2.report.clone();
+    edited.summary.push_str("\n人工补充。");
+    let v3 = update(edited, 2);
+    assert_eq!(
+        v3.summary_state,
+        Some(SummaryState {
+            edited: true,
+            outdated: false
+        })
+    );
+
+    let mut changed = v3.report.clone();
+    changed.cells[0].value = "550 mL".into();
+    changed.cells[0].evidence.as_mut().unwrap().excerpt = "550 mL".into();
+    let v4 = update(changed, 3);
+    assert!(v4.summary_state.unwrap().outdated);
+
+    // Clearing the model mark drops the records it described.
+    let mut cleared = v4.report.clone();
+    cleared.summary_generation = None;
+    let v5 = update(cleared, 4);
+    assert_eq!(v5.summary_state, None);
+    assert_eq!(v5.report.summary_basis, None);
+    assert_eq!(v5.report.summary_digest, None);
 }

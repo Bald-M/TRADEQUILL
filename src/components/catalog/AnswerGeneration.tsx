@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
   cancelAiTest,
@@ -6,6 +6,7 @@ import {
   getAiStatus,
   providerEndpoints,
   providerLabels,
+  type AiSettings,
   type AiStatus,
 } from "@/lib/ai";
 import {
@@ -30,8 +31,80 @@ export function AnswerGeneration({
   onBusy: (busy: boolean) => void;
   onAdopt: (preview: GeneratedAnswerPreview) => void;
 }) {
+  return (
+    <ModelPreview
+      contextKey={JSON.stringify(context)}
+      catalogVersion={catalogVersion}
+      disabled={disabled}
+      canReview={context.question.trim() !== "" && context.citations.length > 0}
+      intro="先在设置中配置模型，再审阅下方已选引用。只发送问题、已选片段及其标题、来源说明、版本和待核对说明；不发送现有草稿或其他业务资料，不调用搜索。"
+      scope={
+        <>
+          <p className="whitespace-pre-wrap break-words">
+            将发送问题：{context.question}
+          </p>
+          <p>
+            仅发送已选的 {context.citations.length}{" "}
+            个引用，原文可在本区域前查看和缩短。
+          </p>
+        </>
+      }
+      limits="最多 24 KiB 上下文、8192 输出 token（含推理模型的推理部分）、90 秒，不自动重试。"
+      sendLabel="发送所选片段并生成预览"
+      kept="草稿与来源保留"
+      target="草稿"
+      successMessage="已校验引用原文。模型解释仍需人工核对，现有草稿未更改。"
+      request={(expectedSettings) =>
+        generateKnowledgeAnswer({ ...context, expectedSettings })
+      }
+      onBusy={onBusy}
+      onAdopt={onAdopt}
+    />
+  );
+}
+
+/**
+ * Shared flow for optional model previews: review the provider and send scope, send
+ * explicitly, cancel, and adopt the complete preview only on request. Changing
+ * `contextKey` or `catalogVersion` invalidates the reviewed payload and cancels.
+ */
+export function ModelPreview<
+  P extends GeneratedAnswerPreview = GeneratedAnswerPreview,
+>({
+  contextKey,
+  catalogVersion,
+  disabled,
+  canReview,
+  intro,
+  scope,
+  limits,
+  sendLabel,
+  kept,
+  target,
+  successMessage,
+  request: send,
+  onBusy,
+  onAdopt,
+}: {
+  contextKey: string;
+  catalogVersion: object;
+  disabled: boolean;
+  canReview: boolean;
+  intro: string;
+  scope: ReactNode;
+  limits: string;
+  sendLabel: string;
+  /** What stays untouched on failure, e.g. "草稿与来源保留". */
+  kept: string;
+  /** What adopting replaces, e.g. "草稿". */
+  target: string;
+  successMessage: string;
+  request: (expectedSettings: AiSettings) => Promise<P>;
+  onBusy: (busy: boolean) => void;
+  onAdopt: (preview: P) => void;
+}) {
   const [status, setStatus] = useState<AiStatus | null>(null);
-  const [preview, setPreview] = useState<GeneratedAnswerPreview | null>(null);
+  const [preview, setPreview] = useState<P | null>(null);
   const [phase, setPhase] = useState<
     "loading" | "sending" | "cancelling" | null
   >(null);
@@ -40,9 +113,8 @@ export function AnswerGeneration({
   const operation = useRef(0);
   const active = useRef(false);
   const sending = useRef(false);
-  const pending = useRef<Promise<GeneratedAnswerPreview> | null>(null);
+  const pending = useRef<Promise<P> | null>(null);
   const stopping = useRef<Promise<boolean> | null>(null);
-  const contextKey = JSON.stringify(context);
 
   // A new question, source selection or catalog refresh invalidates the reviewed payload.
   useEffect(() => {
@@ -118,19 +190,16 @@ export function AnswerGeneration({
     setError("");
     setMessage("");
     try {
-      const request = generateKnowledgeAnswer({
-        ...context,
-        expectedSettings: status.settings,
-      });
+      const request = send(status.settings);
       pending.current = request;
       const result = await request;
       if (id === operation.current) {
         setPreview(result);
-        setMessage("已校验引用原文。模型解释仍需人工核对，现有草稿未更改。");
+        setMessage(successMessage);
       }
     } catch (failure) {
       if (id === operation.current)
-        setError(`模型生成失败，草稿与来源保留：${errorText(failure)}`);
+        setError(`模型生成失败，${kept}：${errorText(failure)}`);
     } finally {
       finish(id);
     }
@@ -147,7 +216,7 @@ export function AnswerGeneration({
       if (id !== operation.current) return;
       setPreview(null);
       setError("");
-      setMessage("已取消，草稿与来源保留。已发送的内容无法撤回。");
+      setMessage(`已取消，${kept}。已发送的内容无法撤回。`);
       finish(id);
     } catch (failure) {
       if (id !== operation.current) return;
@@ -181,18 +250,11 @@ export function AnswerGeneration({
       className="space-y-3 rounded-md border p-3"
     >
       <h3 className="text-sm font-medium">可选模型生成</h3>
-      <p className="text-xs leading-6 text-muted-foreground">
-        先在设置中配置模型，再审阅下方已选引用。只发送问题、已选片段及其标题、来源说明、版本和待核对说明；不发送现有草稿或其他业务资料，不调用搜索。
-      </p>
+      <p className="text-xs leading-6 text-muted-foreground">{intro}</p>
       <Button
         type="button"
         variant="outline"
-        disabled={
-          disabled ||
-          active.current ||
-          !context.question.trim() ||
-          context.citations.length === 0
-        }
+        disabled={disabled || active.current || !canReview}
         onClick={() => void review()}
       >
         {phase === "loading" ? "读取模型配置…" : "查看模型与发送范围"}
@@ -206,20 +268,14 @@ export function AnswerGeneration({
           <p className="break-all text-xs text-muted-foreground">
             {providerEndpoints[status.settings.provider]}
           </p>
-          <p className="whitespace-pre-wrap break-words">
-            将发送问题：{context.question}
-          </p>
-          <p>
-            仅发送已选的 {context.citations.length}{" "}
-            个引用，原文可在本区域前查看和缩短。
-          </p>
+          {scope}
           <p className="text-xs leading-6 text-muted-foreground">
-            最多 24 KiB 上下文、8192 输出 token（含推理模型的推理部分）、90
-            秒，不自动重试。可能消耗模型额度；服务用量不是账单，费用及留存以服务商为准。
+            {limits}
+            可能消耗模型额度；服务用量不是账单，费用及留存以服务商为准。
           </p>
           {!ready && (
             <p>
-              模型尚未就绪或已有模型请求。请在设置中启用服务、检查配置与凭据，或等待请求结束后重新查看；本地查找仍可使用。
+              模型尚未就绪或已有模型请求。请在设置中启用服务、检查配置与凭据，或等待请求结束后重新查看；本地功能仍可使用。
             </p>
           )}
           {status.settingsError && <p>{status.settingsError}</p>}
@@ -231,7 +287,7 @@ export function AnswerGeneration({
           >
             {phase === "sending" || phase === "cancelling"
               ? "正在生成预览…"
-              : "发送所选片段并生成预览"}
+              : sendLabel}
           </Button>
         </div>
       )}
@@ -258,7 +314,7 @@ export function AnswerGeneration({
       )}
       {preview && (
         <div className="space-y-3">
-          <h4 className="text-sm font-medium">生成预览（尚未写入草稿）</h4>
+          <h4 className="text-sm font-medium">生成预览（尚未写入{target}）</h4>
           <p className="whitespace-pre-wrap break-words text-sm leading-7">
             {preview.body}
           </p>
@@ -276,10 +332,10 @@ export function AnswerGeneration({
             onClick={() => {
               onAdopt(preview);
               setPreview(null);
-              setMessage("已采用为草稿，请编辑核对后再保存到本机。");
+              setMessage(`已采用为${target}，请编辑核对后再保存到本机。`);
             }}
           >
-            采用预览并替换当前正文
+            采用预览并替换当前{target === "草稿" ? "正文" : target}
           </Button>
           <Button
             type="button"
@@ -287,7 +343,7 @@ export function AnswerGeneration({
             disabled={disabled}
             onClick={() => {
               setPreview(null);
-              setMessage("预览已丢弃，当前草稿保留。");
+              setMessage(`预览已丢弃，当前${target}保留。`);
             }}
           >
             丢弃预览

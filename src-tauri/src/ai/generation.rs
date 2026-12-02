@@ -23,7 +23,7 @@ Do not silently prefer a newer document or resolve contradictions. Report confli
 If the sources cannot answer the question, facts must be empty, explanation empty, and missing nonempty.
 At most 8 missing items and 8 conflicts, each at most 400 characters; explanation at most 4000 characters."#;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Metadata {
     pub provider: Provider,
@@ -101,12 +101,17 @@ pub fn plan(
 
 fn request(plan: &TestPlan, context: &GenerationContext) -> serde_json::Value {
     let payload = serde_json::to_string(context).expect("serializable answer context");
+    chat_body(plan, SYSTEM, payload)
+}
+
+/// One non-streaming chat request with fixed instructions and a JSON data payload.
+fn chat_body(plan: &TestPlan, system: &str, payload: String) -> serde_json::Value {
     match plan.provider {
         Provider::Anthropic => serde_json::json!({
             "model": plan.model,
             "max_tokens": MAX_OUTPUT_TOKENS,
             "stream": false,
-            "system": SYSTEM,
+            "system": system,
             "messages": [{"role":"user", "content":payload}]
         }),
         Provider::Openai | Provider::Deepseek => {
@@ -114,7 +119,7 @@ fn request(plan: &TestPlan, context: &GenerationContext) -> serde_json::Value {
                 "model": plan.model,
                 "stream": false,
                 "messages": [
-                    {"role":"system", "content":SYSTEM},
+                    {"role":"system", "content":system},
                     {"role":"user", "content":payload}
                 ]
             });
@@ -161,59 +166,8 @@ fn is_whole_excerpt(source: &str, quote: &str) -> bool {
 
 fn parse(plan: &TestPlan, context: &GenerationContext, raw: &str) -> Result<Preview, String> {
     let error = "模型未返回完整、可校验的问答格式，草稿未更改。请调整片段或显式重试。";
-    let truncated = "模型输出达到上限被截断（推理模型可能把额度用在了推理上），草稿未更改。请缩短所选片段，或在设置中换用非推理模型后重试。";
-    let value: serde_json::Value = serde_json::from_str(raw).map_err(|_| error)?;
-    let text = match plan.provider {
-        Provider::Anthropic => {
-            if value["stop_reason"] == "max_tokens" {
-                return Err(truncated.into());
-            }
-            if value["stop_reason"] != "end_turn" {
-                return Err(error.into());
-            }
-            // Models that always think add thinking blocks; only the text is the answer.
-            let blocks = value["content"].as_array().ok_or(error)?;
-            if blocks.iter().any(|b| {
-                !matches!(
-                    b["type"].as_str(),
-                    Some("text" | "thinking" | "redacted_thinking")
-                )
-            }) {
-                return Err(error.into());
-            }
-            let mut texts = blocks.iter().filter(|b| b["type"] == "text");
-            let text = texts.next().ok_or(error)?;
-            if texts.next().is_some() {
-                return Err(error.into());
-            }
-            text["text"].as_str().ok_or(error)?
-        }
-        Provider::Openai | Provider::Deepseek => {
-            let choice = &value["choices"][0];
-            if choice["finish_reason"] == "length" {
-                return Err(truncated.into());
-            }
-            if choice["finish_reason"] != "stop"
-                || choice["message"]
-                    .get("tool_calls")
-                    .is_some_and(|v| !v.is_null())
-                || choice["message"]
-                    .get("refusal")
-                    .is_some_and(|v| !v.is_null())
-            {
-                return Err(error.into());
-            }
-            choice["message"]["content"].as_str().ok_or(error)?
-        }
-    };
-    let safe = |text: &str| {
-        if plan.key.is_empty() {
-            text.to_string()
-        } else {
-            text.replace(&plan.key, "[已隐藏]")
-        }
-    };
-    let output: Output = serde_json::from_str(&safe(strip_fence(text))).map_err(|_| error)?;
+    let text = reply_text(plan, raw, error)?;
+    let output: Output = serde_json::from_str(&text).map_err(|_| error)?;
     if output.facts.len() > 12
         || output.explanation.chars().count() > 4000
         || output.missing.len() > 8
@@ -271,21 +225,89 @@ fn parse(plan: &TestPlan, context: &GenerationContext, raw: &str) -> Result<Prev
     if body.chars().count() > 12000 {
         return Err("模型草稿超过 12000 字符，未采用。请缩短所选片段后重试。".into());
     }
+    Ok(Preview {
+        body,
+        generation: metadata(plan, raw)?,
+    })
+}
+
+fn redact(plan: &TestPlan, text: &str) -> String {
+    if plan.key.is_empty() {
+        text.to_string()
+    } else {
+        text.replace(&plan.key, "[已隐藏]")
+    }
+}
+
+/// The model's complete text reply, with the key redacted and one code fence removed.
+/// Truncated, tool-calling, refused or multi-part replies are rejected.
+fn reply_text(plan: &TestPlan, raw: &str, error: &str) -> Result<String, String> {
+    let truncated = "模型输出达到上限被截断（推理模型可能把额度用在了推理上），草稿未更改。请缩短所选内容，或在设置中换用非推理模型后重试。";
+    let value: serde_json::Value = serde_json::from_str(raw).map_err(|_| error.to_string())?;
+    let text = match plan.provider {
+        Provider::Anthropic => {
+            if value["stop_reason"] == "max_tokens" {
+                return Err(truncated.into());
+            }
+            if value["stop_reason"] != "end_turn" {
+                return Err(error.to_string());
+            }
+            // Models that always think add thinking blocks; only the text is the answer.
+            let blocks = value["content"]
+                .as_array()
+                .ok_or_else(|| error.to_string())?;
+            if blocks.iter().any(|b| {
+                !matches!(
+                    b["type"].as_str(),
+                    Some("text" | "thinking" | "redacted_thinking")
+                )
+            }) {
+                return Err(error.to_string());
+            }
+            let mut texts = blocks.iter().filter(|b| b["type"] == "text");
+            let text = texts.next().ok_or_else(|| error.to_string())?;
+            if texts.next().is_some() {
+                return Err(error.to_string());
+            }
+            text["text"].as_str().ok_or_else(|| error.to_string())?
+        }
+        Provider::Openai | Provider::Deepseek => {
+            let choice = &value["choices"][0];
+            if choice["finish_reason"] == "length" {
+                return Err(truncated.into());
+            }
+            if choice["finish_reason"] != "stop"
+                || choice["message"]
+                    .get("tool_calls")
+                    .is_some_and(|v| !v.is_null())
+                || choice["message"]
+                    .get("refusal")
+                    .is_some_and(|v| !v.is_null())
+            {
+                return Err(error.to_string());
+            }
+            choice["message"]["content"]
+                .as_str()
+                .ok_or_else(|| error.to_string())?
+        }
+    };
+    Ok(redact(plan, strip_fence(text)))
+}
+
+/// What was used to generate a preview; recorded with whatever the user saves.
+fn metadata(plan: &TestPlan, raw: &str) -> Result<Metadata, String> {
     let report = parse_success(plan, raw, 0)?;
     let metadata = Metadata {
         provider: plan.provider,
         model: plan.model.clone(),
-        reported_model: report.reported_model.map(|m| safe(&m)),
+        reported_model: report.reported_model.map(|m| redact(plan, &m)),
         endpoint: plan.endpoint.clone(),
         generated_at: chrono::Utc::now().to_rfc3339(),
         input_tokens: report.input_tokens,
         output_tokens: report.output_tokens,
     };
     metadata.validate()?;
-    Ok(Preview {
-        body,
-        generation: metadata,
-    })
+    Ok(metadata)
 }
 
 /// Claims the shared slot before reading configuration or business excerpts.
@@ -293,14 +315,24 @@ pub async fn run(
     runtime: &AiRuntime,
     prepare: impl std::future::Future<Output = Result<(TestPlan, GenerationContext), String>>,
 ) -> Result<Preview, String> {
+    run_with(runtime, prepare, request, parse).await
+}
+
+/// Runs one cancellable generation through the shared request slot.
+async fn run_with<C, T>(
+    runtime: &AiRuntime,
+    prepare: impl std::future::Future<Output = Result<(TestPlan, C), String>>,
+    build: fn(&TestPlan, &C) -> serde_json::Value,
+    check: fn(&TestPlan, &C, &str) -> Result<T, String>,
+) -> Result<T, String> {
     let (id, cancelled) = runtime.begin()?;
     let result = tokio::select! {
         biased;
         _ = cancelled => Err("模型请求已取消。已发出的内容无法撤回；草稿与来源保留。".into()),
         result = async {
             let (plan, context) = prepare.await?;
-            let (raw, _) = send_body(&plan, request(&plan, &context), GENERATION_TIMEOUT).await?;
-            parse(&plan, &context, &raw)
+            let (raw, _) = send_body(&plan, build(&plan, &context), GENERATION_TIMEOUT).await?;
+            check(&plan, &context, &raw)
         } => result,
     };
     let current = runtime
@@ -314,6 +346,8 @@ pub async fn run(
     }
     result
 }
+
+pub mod competitor;
 
 #[cfg(test)]
 mod tests;
