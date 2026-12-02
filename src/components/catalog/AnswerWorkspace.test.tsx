@@ -742,6 +742,10 @@ it("waits for catalog invalidation cancellation before allowing a new model send
       screen.getByRole("button", { name: "查看模型与发送范围" }),
     ).not.toHaveAttribute("aria-disabled"),
   );
+  expect(
+    screen.getByRole("button", { name: "查看模型与发送范围" }),
+  ).toBeEnabled();
+  expect(screen.getByLabelText("问题或取材关键词")).toBeEnabled();
   await act(async () => resolve(modelPreview));
   expect(
     screen.queryByRole("heading", { name: "生成预览（尚未写入草稿）" }),
@@ -874,6 +878,10 @@ it("keeps repeated catalog refreshes locked until the same cancellation settles"
   expect(
     screen.getByRole("button", { name: "查看模型与发送范围" }),
   ).not.toHaveAttribute("aria-disabled");
+  expect(
+    screen.getByRole("button", { name: "查看模型与发送范围" }),
+  ).toBeEnabled();
+  expect(screen.getByLabelText("问题或取材关键词")).toBeEnabled();
   expect(
     screen.queryByRole("heading", { name: "生成预览（尚未写入草稿）" }),
   ).toBeNull();
