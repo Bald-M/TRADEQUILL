@@ -1,4 +1,5 @@
-//! Optional public search: the connection test and user-started lead searches share one runtime.
+//! Optional public search: the connection test and user-started lead and competitor
+//! searches share one runtime.
 //! Never reads business data or fetches result URLs.
 
 use std::{fs, path::Path, sync::Mutex, time::Duration};
@@ -114,7 +115,9 @@ impl SearchRuntime {
     pub fn prepare(&self, dir: &Path, store: &dyn SecretStore) -> Result<PreparedTest, String> {
         let mut state = self.0.lock().map_err(|_| "搜索测试状态不可用。")?;
         if state.active.is_some() {
-            return Err("已有搜索在进行（连接测试或线索智搜），请等待完成或先取消。".into());
+            return Err(
+                "已有搜索在进行（连接测试、线索智搜或竞品搜索），请等待完成或先取消。".into(),
+            );
         }
         if !load_settings(dir)?.enabled {
             return Err("公开搜索未启用，未发送任何请求。".into());

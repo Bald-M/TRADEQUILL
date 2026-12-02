@@ -415,6 +415,11 @@ fn registrable(host: &str) -> String {
     labels[labels.len().saturating_sub(suffix_len)..].join(".")
 }
 
+/// Whether a result link belongs to a platform or directory rather than one company.
+pub(crate) fn is_directory(url: &str) -> bool {
+    domain_of(url).is_some_and(|domain| DIRECTORIES.contains(&domain.as_str()))
+}
+
 /// One company site is one candidate, whichever subdomain the result came from.
 fn domain_of(url: &str) -> Option<String> {
     Some(registrable(url::Url::parse(url).ok()?.host_str()?))

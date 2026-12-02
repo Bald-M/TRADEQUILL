@@ -149,7 +149,7 @@ fn strip_fence(text: &str) -> &str {
 
 /// A quoted fact must be a contiguous part of the source that does not cut a number or
 /// word in half: "MOQ：100" must not pass as an excerpt of "MOQ：1000 件".
-fn is_whole_excerpt(source: &str, quote: &str) -> bool {
+pub(crate) fn is_whole_excerpt(source: &str, quote: &str) -> bool {
     // A neighbour joins the quote's edge when both are letters or digits, or when a
     // decimal point or separator sits between two digits ("12.50", "1,000").
     // A quote that ends on the separator itself ("MOQ 1,", ".50") cuts the number too.

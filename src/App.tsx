@@ -423,7 +423,7 @@ function Workspace() {
                   : page === "business"
                     ? "维护产品、供应商、报价、订单与经营测算，安排后续跟进。"
                     : page === "catalog"
-                      ? "维护产品档案、确认资料并在本机检索。无需联网或 AI 服务。"
+                      ? "维护产品档案、确认资料并在本机检索，整理竞品对比。公开搜索和 AI 均为可选，默认关闭。"
                       : amazonPage
                         ? page === "ops-overview"
                           ? "每一步里，人、Agent、平台和数据源各自负责什么。"
