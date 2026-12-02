@@ -23,7 +23,7 @@ buyerTypeQuote: "the words of the request that name that buyer type, or an empty
 exclusions: ["words to exclude, each copied exactly from the request, without commas"],
 unresolved: ["parts of the request these fields cannot express, each copied exactly"].
 If the request names several countries, a region, or a country not in countries, leave country empty and put those words in unresolved. Do the same for several or other buyer types with buyerType any.
-At most 10 exclusions and 8 unresolved parts. If the request states no product, product is an empty string."#;
+If the request names several products, use the first and put the others in unresolved. At most 10 exclusions and 8 unresolved parts. If the request states no product, product is an empty string."#;
 
 /// What is sent: the request and the choices the form offers.
 #[derive(Debug, Serialize)]
@@ -50,18 +50,24 @@ struct Output {
 pub struct QueryPreview {
     pub body: String,
     pub generation: Metadata,
-    /// Checked by the same rules as the form; adopting copies these into it.
+    /// Checked by the same rules as the form; adopting copies the stated ones into it.
     pub criteria: Criteria,
+    /// Parts of the request the conditions cannot express; shown beside the form.
+    pub unresolved: Vec<String>,
+}
+
+/// Line breaks, tabs and special spaces become single spaces, so pasted text can be
+/// matched word for word.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub fn prepare(request: &str) -> Result<QueryContext, String> {
-    let request = request.trim().replace("\r\n", "\n");
+    let request = one_line(request);
     if request.is_empty() {
         return Err("请先写下要找的客户。".into());
     }
-    if request.chars().count() > MAX_REQUEST_CHARS
-        || request.chars().any(|c| c.is_control() && c != '\n')
-    {
+    if request.chars().count() > MAX_REQUEST_CHARS || request.chars().any(char::is_control) {
         return Err(format!(
             "需求描述不能超过 {MAX_REQUEST_CHARS} 字符或包含无效字符。"
         ));
@@ -93,9 +99,9 @@ fn parse(plan: &TestPlan, context: &QueryContext, raw: &str) -> Result<QueryPrev
     let text = reply_text(plan, raw, error)?;
     let output: Output = serde_json::from_str(&text).map_err(|_| error.to_string())?;
     let verbatim = |part: &str| -> Result<String, String> {
-        let part = part.trim();
-        if is_whole_excerpt(&context.request, part) {
-            Ok(part.to_string())
+        let part = one_line(part);
+        if is_whole_excerpt(&context.request, &part) {
+            Ok(part)
         } else {
             Err(format!(
                 "模型写的「{part}」不是你原话中的内容，已拒绝整个结果；表单未更改。"
@@ -148,7 +154,7 @@ fn parse(plan: &TestPlan, context: &QueryContext, raw: &str) -> Result<QueryPrev
 
     let basis = |value: &str, quote: &Option<String>| match quote {
         Some(quote) => format!("{value}（依据原话「{quote}」）"),
-        None => format!("{value}（未从原话读出）"),
+        None => format!("{value}（原话未提到，填入时保留表单现有选择）"),
     };
     let country_label = country_name(&criteria.country).map_or_else(
         || "不限国家".to_string(),
@@ -168,7 +174,11 @@ fn parse(plan: &TestPlan, context: &QueryContext, raw: &str) -> Result<QueryPrev
             "买家类型：{}",
             basis(buyer_label(criteria.buyer_type), &buyer_quote)
         ),
-        format!("排除词：{}", list(&criteria.exclusions)),
+        if criteria.exclusions.is_empty() {
+            "排除词：无（填入时保留表单现有排除词）".to_string()
+        } else {
+            format!("排除词：{}", list(&criteria.exclusions))
+        },
         format!("未能放进条件的内容：{}", list(&unresolved)),
     ]
     .join("\n");
@@ -176,6 +186,7 @@ fn parse(plan: &TestPlan, context: &QueryContext, raw: &str) -> Result<QueryPrev
         body,
         generation: metadata(plan, raw)?,
         criteria,
+        unresolved,
     })
 }
 

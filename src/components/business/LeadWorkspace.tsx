@@ -27,6 +27,7 @@ import {
   type CustomerMatch,
   type LeadCandidate,
   type LeadCriteria,
+  type LeadQueryPreview,
   type LeadSearch,
   type LeadSearchSummary,
   type ResultGroup,
@@ -50,6 +51,8 @@ export function LeadWorkspace() {
   const [countries, setCountries] = useState<[string, string][]>([]);
   const [criteria, setCriteria] = useState<LeadCriteria>(emptyCriteria);
   const [exclusionText, setExclusionText] = useState("");
+  // Parts of an adopted request that no condition covers.
+  const [unresolved, setUnresolved] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [queryFor, setQueryFor] = useState<string | null>(null);
   // The conditions the shown query was generated from; these are what a search sends.
@@ -299,9 +302,19 @@ export function LeadWorkspace() {
       )}
 
       <LeadRequest
-        onAdopt={(next) => {
-          setCriteria(next);
-          setExclusionText(next.exclusions.join(", "));
+        onEdit={() => setUnresolved([])}
+        onAdopt={({ criteria: next, unresolved: rest }) => {
+          // Conditions the request does not state keep what the user already chose.
+          setCriteria((current) => ({
+            ...current,
+            product: next.product,
+            country: next.country || current.country,
+            buyerType:
+              next.buyerType === "any" ? current.buyerType : next.buyerType,
+          }));
+          if (next.exclusions.length)
+            setExclusionText(next.exclusions.join(", "));
+          setUnresolved(rest);
         }}
       />
 
@@ -364,6 +377,12 @@ export function LeadWorkspace() {
               />
             </Field>
           </div>
+          {unresolved.length > 0 && (
+            <p role="status" className="break-words text-sm">
+              描述中未放进条件的内容：{unresolved.join("、")}
+              。搜索不会包含这些要求，可自行修改条件或语句。
+            </p>
+          )}
           <Button variant="outline" onClick={() => void generate()}>
             生成搜索语句
           </Button>
@@ -772,9 +791,11 @@ const ignoreBusy = () => undefined;
 
 /** Optional: let the model read the search conditions out of a plain-language request. */
 function LeadRequest({
+  onEdit,
   onAdopt,
 }: {
-  onAdopt: (criteria: LeadCriteria) => void;
+  onEdit: () => void;
+  onAdopt: (preview: LeadQueryPreview) => void;
 }) {
   const [request, setRequest] = useState("");
   return (
@@ -792,7 +813,10 @@ function LeadRequest({
             id="lead-request"
             rows={3}
             value={request}
-            onChange={(e) => setRequest(e.target.value)}
+            onChange={(e) => {
+              setRequest(e.target.value);
+              onEdit();
+            }}
           />
         </Field>
         <ModelPreview
@@ -812,13 +836,13 @@ function LeadRequest({
           kept="表单未更改"
           target="搜索条件"
           adoptLabel="填入搜索条件"
-          adoptedMessage="已填入下方搜索条件，可继续修改。尚未生成语句或发起搜索。"
+          adoptedMessage="已填入下方搜索条件，原话未提到的保留原有选择，可继续修改。尚未生成语句或发起搜索。"
           successMessage="已核对产品、排除词和依据都来自你的原话。请检查国家、买家类型和未能放进条件的内容。"
           request={(expectedSettings) =>
             parseLeadRequest({ request, expectedSettings })
           }
           onBusy={ignoreBusy}
-          onAdopt={(preview) => onAdopt(preview.criteria)}
+          onAdopt={onAdopt}
         />
       </div>
     </details>

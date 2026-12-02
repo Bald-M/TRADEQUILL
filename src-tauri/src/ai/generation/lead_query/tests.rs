@@ -113,8 +113,20 @@ fn unstated_conditions_stay_open_and_requests_are_bounded() {
     let preview = parse(&p, &context, &reply(&output)).unwrap();
     assert_eq!(preview.criteria.country, "");
     assert_eq!(preview.criteria.buyer_type, BuyerType::Any);
-    assert!(preview.body.contains("目标国家：不限国家（未从原话读出）"));
+    assert!(preview
+        .body
+        .contains("目标国家：不限国家（原话未提到，填入时保留表单现有选择）"));
     assert!(preview.body.contains("未能放进条件的内容：德国和法国"));
+    assert_eq!(preview.unresolved, ["德国和法国"]);
+    // Pasted tabs, line breaks and special spaces still match word for word.
+    let context = prepare("vacuum\u{a0}flask\t500ml\r\n进口商").unwrap();
+    assert_eq!(context.request, "vacuum flask 500ml 进口商");
+    let output = serde_json::json!({
+        "product":"vacuum\u{3000}flask 500ml","country":"","countryQuote":"",
+        "buyerType":"importer","buyerTypeQuote":"进口商","exclusions":[],"unresolved":[]
+    });
+    let preview = parse(&p, &context, &reply(&output)).unwrap();
+    assert_eq!(preview.criteria.product, "vacuum flask 500ml");
 
     assert!(prepare(" \n ").is_err());
     assert!(prepare(&"长".repeat(501)).is_err());

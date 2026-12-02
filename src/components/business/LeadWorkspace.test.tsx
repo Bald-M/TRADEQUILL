@@ -55,6 +55,7 @@ const parsed: leads.LeadQueryPreview = {
     buyerType: "distributor",
     exclusions: ["amazon", "alibaba"],
   },
+  unresolved: ["员工 50 人以上"],
 };
 vi.mock("@/lib/search", async (original) => ({
   ...(await original<typeof import("@/lib/search")>()),
@@ -216,6 +217,51 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     expect(screen.getByLabelText("排除词")).toHaveValue("amazon, alibaba");
     expect(leads.previewLeadQuery).not.toHaveBeenCalled();
     expect(leads.searchLeads).not.toHaveBeenCalled();
+  });
+
+  it("keeps conditions the request does not state and what it could not cover", async () => {
+    vi.mocked(getAiStatus).mockResolvedValue(modelStatus);
+    vi.mocked(leads.parseLeadRequest).mockResolvedValue({
+      ...parsed,
+      criteria: {
+        product: "LED",
+        country: "",
+        buyerType: "any",
+        exclusions: [],
+      },
+      unresolved: ["德国和法国"],
+    });
+    render(<LeadWorkspace />);
+    await userEvent.type(
+      await screen.findByLabelText("产品或服务"),
+      "原有产品",
+    );
+    await userEvent.type(screen.getByLabelText("排除词"), "amazon");
+    await userEvent.click(
+      screen.getByText(/用一句话描述要找的客户/, { selector: "summary" }),
+    );
+    const request = screen.getByLabelText("需求描述");
+    await userEvent.type(request, "德国和法国的 LED 买家");
+    await userEvent.click(
+      screen.getByRole("button", { name: "查看模型与发送范围" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "发送描述并整理条件" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "填入搜索条件" }),
+    );
+    expect(screen.getByLabelText("产品或服务")).toHaveValue("LED");
+    expect(
+      screen.getByRole("combobox", { name: "买家类型" }),
+    ).toHaveTextContent("进口商");
+    expect(screen.getByLabelText("排除词")).toHaveValue("amazon");
+    expect(
+      screen.getByText(/描述中未放进条件的内容：德国和法国/),
+    ).toBeVisible();
+    // A new description starts over.
+    await userEvent.type(request, "。");
+    expect(screen.queryByText(/描述中未放进条件的内容/)).toBeNull();
   });
 
   it("drops a running reading when the request changes and keeps the form on failure", async () => {

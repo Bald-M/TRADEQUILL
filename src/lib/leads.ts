@@ -297,6 +297,8 @@ export async function evaluateLead(
 
 export interface LeadQueryPreview extends GeneratedAnswerPreview {
   criteria: LeadCriteria;
+  /** Parts of the request the conditions cannot express. */
+  unresolved: string[];
 }
 
 /** Reads search conditions out of a plain-language request; sends and saves nothing else. */
