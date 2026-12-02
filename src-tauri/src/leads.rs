@@ -2,7 +2,8 @@
 //! duplicate checks against existing customers.
 //!
 //! Search results are search-engine summaries only. Result pages are never fetched,
-//! candidates never become customers automatically, and no model is involved.
+//! candidates never become customers automatically. An optional model may only fill the
+//! search conditions (see `ai::generation::lead_query`); the query is always built here.
 
 pub mod evaluation;
 
@@ -330,14 +331,14 @@ fn clean(value: &str, label: &str, max: usize, required: bool) -> Result<String,
     Ok(value.to_string())
 }
 
-fn country_name(code: &str) -> Option<&'static str> {
+pub(crate) fn country_name(code: &str) -> Option<&'static str> {
     COUNTRIES
         .iter()
         .find(|(c, _)| *c == code)
         .map(|(_, name)| *name)
 }
 
-fn normalize_criteria(mut criteria: Criteria) -> Result<Criteria, String> {
+pub(crate) fn normalize_criteria(mut criteria: Criteria) -> Result<Criteria, String> {
     criteria.product = clean(&criteria.product, "产品或服务", 120, true)?;
     criteria.country = criteria.country.trim().to_uppercase();
     if !criteria.country.is_empty() && country_name(&criteria.country).is_none() {

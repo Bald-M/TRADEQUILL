@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as leads from "@/lib/leads";
 import * as search from "@/lib/search";
+import { cancelAiTest, getAiStatus, type AiStatus } from "@/lib/ai";
 import { chooseSelectOption } from "@/test/select";
 import { LeadWorkspace } from "./LeadWorkspace";
 
@@ -19,7 +20,42 @@ vi.mock("@/lib/leads", async (original) => ({
   setLeadCandidateStatus: vi.fn(),
   listLeadCandidates: vi.fn(),
   listLeadReviews: vi.fn(),
+  parseLeadRequest: vi.fn(),
 }));
+vi.mock("@/lib/ai", async (original) => ({
+  ...(await original<typeof import("@/lib/ai")>()),
+  getAiStatus: vi.fn(),
+  cancelAiTest: vi.fn(),
+}));
+
+const modelStatus: AiStatus = {
+  settings: { enabled: true, provider: "deepseek", model: "synthetic-model" },
+  credentials: [
+    { provider: "deepseek", stored: true, error: null },
+    { provider: "openai", stored: false, error: null },
+    { provider: "anthropic", stored: false, error: null },
+  ],
+  settingsError: null,
+  testRunning: false,
+};
+const parsed: leads.LeadQueryPreview = {
+  body: "产品或服务：vacuum flask\n目标国家：Germany（DE）（依据原话「德国」）\n未能放进条件的内容：员工 50 人以上",
+  generation: {
+    provider: "deepseek",
+    model: "synthetic-model",
+    reportedModel: null,
+    endpoint: "https://api.deepseek.com",
+    generatedAt: "2026-12-02T00:00:00Z",
+    inputTokens: 70,
+    outputTokens: 30,
+  },
+  criteria: {
+    product: "vacuum flask",
+    country: "DE",
+    buyerType: "distributor",
+    exclusions: ["amazon", "alibaba"],
+  },
+};
 vi.mock("@/lib/search", async (original) => ({
   ...(await original<typeof import("@/lib/search")>()),
   getSearchStatus: vi.fn(),
@@ -141,6 +177,87 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
       "客户邮箱域名 alpha-trading.de 与网站一致",
     );
     expect(screen.getByText(/另有 1 条结果/)).toBeVisible();
+  });
+
+  it("fills the form from a described request only when adopted, and never searches", async () => {
+    vi.mocked(getAiStatus).mockResolvedValue(modelStatus);
+    vi.mocked(leads.parseLeadRequest).mockResolvedValue(parsed);
+    render(<LeadWorkspace />);
+    await userEvent.type(
+      await screen.findByLabelText("需求描述"),
+      "找德国的 vacuum flask 分销商",
+    );
+    expect(getAiStatus).not.toHaveBeenCalled();
+    await userEvent.click(
+      screen.getByText(/用一句话描述要找的客户/, { selector: "summary" }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "查看模型与发送范围" }),
+    );
+    expect(
+      await screen.findByText("将发送描述：找德国的 vacuum flask 分销商"),
+    ).toBeVisible();
+    expect(leads.parseLeadRequest).not.toHaveBeenCalled();
+    await userEvent.click(
+      screen.getByRole("button", { name: "发送描述并整理条件" }),
+    );
+    expect(leads.parseLeadRequest).toHaveBeenCalledWith({
+      request: "找德国的 vacuum flask 分销商",
+      expectedSettings: modelStatus.settings,
+    });
+    expect(await screen.findByText(/依据原话「德国」/)).toBeVisible();
+    expect(screen.getByLabelText("产品或服务")).toHaveValue("");
+
+    await userEvent.click(screen.getByRole("button", { name: "填入搜索条件" }));
+    expect(screen.getByLabelText("产品或服务")).toHaveValue("vacuum flask");
+    expect(
+      screen.getByRole("combobox", { name: "买家类型" }),
+    ).toHaveTextContent("分销商");
+    expect(screen.getByLabelText("排除词")).toHaveValue("amazon, alibaba");
+    expect(leads.previewLeadQuery).not.toHaveBeenCalled();
+    expect(leads.searchLeads).not.toHaveBeenCalled();
+  });
+
+  it("drops a running reading when the request changes and keeps the form on failure", async () => {
+    vi.mocked(getAiStatus).mockResolvedValue(modelStatus);
+    vi.mocked(cancelAiTest).mockResolvedValue(true);
+    let finish: (value: leads.LeadQueryPreview) => void = () => undefined;
+    vi.mocked(leads.parseLeadRequest).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    render(<LeadWorkspace />);
+    await userEvent.type(
+      await screen.findByLabelText("产品或服务"),
+      "原有产品",
+    );
+    await userEvent.click(
+      screen.getByText(/用一句话描述要找的客户/, { selector: "summary" }),
+    );
+    const request = screen.getByLabelText("需求描述");
+    await userEvent.type(request, "flask");
+    const send = async () => {
+      await userEvent.click(
+        screen.getByRole("button", { name: "查看模型与发送范围" }),
+      );
+      await userEvent.click(
+        await screen.findByRole("button", { name: "发送描述并整理条件" }),
+      );
+    };
+    await send();
+    await userEvent.type(request, "s");
+    expect(cancelAiTest).toHaveBeenCalledTimes(1);
+    finish(parsed);
+    expect(screen.queryByRole("button", { name: "填入搜索条件" })).toBeNull();
+
+    vi.mocked(leads.parseLeadRequest).mockRejectedValueOnce(
+      "模型写的「保温杯」不是你原话中的内容，已拒绝整个结果；表单未更改。",
+    );
+    await send();
+    expect(await screen.findByText(/不是你原话中的内容/)).toBeVisible();
+    expect(screen.getByLabelText("产品或服务")).toHaveValue("原有产品");
+    expect(request).toHaveValue("flasks");
   });
 
   it("blocks searching until search is enabled but keeps the pool readable", async () => {
