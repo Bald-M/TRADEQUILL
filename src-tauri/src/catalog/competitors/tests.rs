@@ -45,6 +45,7 @@ fn evidence(kind: EvidenceKind, excerpt: &str, observed_on: &str) -> Option<Evid
         source: "合成报价单 2026-11".into(),
         excerpt: excerpt.into(),
         observed_on: observed_on.into(),
+        search_id: None,
     })
 }
 
@@ -410,7 +411,7 @@ fn schema_six_upgrades_to_seven_and_keeps_answers() {
     {
         let conn = rusqlite::Connection::open(&db).unwrap();
         conn.execute_batch(
-            "DROP TABLE lead_briefs; DROP TABLE lead_customer_links; DROP TABLE lead_reviews; DROP TABLE lead_evaluations; DROP TABLE lead_searches; DROP TABLE lead_candidates; DROP TABLE competitor_reports;
+            "DROP TABLE competitor_searches; DROP TABLE lead_briefs; DROP TABLE lead_customer_links; DROP TABLE lead_reviews; DROP TABLE lead_evaluations; DROP TABLE lead_searches; DROP TABLE lead_candidates; DROP TABLE competitor_reports;
              INSERT INTO knowledge_answers(request_key,payload_hash,data)
                 VALUES('legacy-answer-key-01','h','{}');
              PRAGMA user_version = 6;",
@@ -422,10 +423,10 @@ fn schema_six_upgrades_to_seven_and_keeps_answers() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 10);
+    assert_eq!(version, 11);
     assert!(serde_json::to_string(&status)
         .unwrap()
-        .contains("\"schemaVersion\":10"));
+        .contains("\"schemaVersion\":11"));
     let answers: i64 = conn
         .query_row("SELECT count(*) FROM knowledge_answers", [], |r| r.get(0))
         .unwrap();
@@ -584,4 +585,366 @@ fn adopted_summaries_report_edits_and_cell_changes_and_lose_marks_when_cleared()
     assert_eq!(v5.summary_state, None);
     assert_eq!(v5.report.summary_basis, None);
     assert_eq!(v5.report.summary_digest, None);
+}
+
+fn subject_input(name: &str, model: &str, company: &str) -> search::SubjectInput {
+    search::SubjectInput {
+        name: name.into(),
+        model: model.into(),
+        company: company.into(),
+    }
+}
+
+fn search_report(results: Vec<(&str, &str, &str)>) -> crate::search::SearchReport {
+    crate::search::SearchReport {
+        results: results
+            .into_iter()
+            .map(|(title, url, description)| crate::search::SearchResult {
+                title: title.into(),
+                url: url.into(),
+                description: description.into(),
+            })
+            .collect(),
+        omitted_results: 0,
+        retrieved_at: chrono::Utc::now().to_rfc3339(),
+    }
+}
+
+fn snippet_report(search_id: Option<i64>, source: &str, excerpt: &str, day: &str) -> Report {
+    let mut r = report();
+    r.cells = vec![Cell {
+        subject: 1,
+        dimension: 0,
+        status: CellStatus::Known,
+        value: "500 mL".into(),
+        price: None,
+        evidence: Some(Evidence {
+            kind: EvidenceKind::SearchSnippet,
+            source: source.into(),
+            excerpt: excerpt.into(),
+            observed_on: day.into(),
+            search_id,
+        }),
+    }];
+    r
+}
+
+#[test]
+fn queries_quote_names_and_never_contain_operators() {
+    let query = search::build_query(&search::SubjectInput {
+        name: "Acme \"Pro\" -bottle".into(),
+        model: "A-500".into(),
+        company: "".into(),
+    })
+    .unwrap();
+    assert_eq!(query, "\"Acme Pro -bottle\" \"A-500\"");
+    assert!(search::build_query(&search::SubjectInput {
+        name: " \" ".into(),
+        model: "".into(),
+        company: "".into(),
+    })
+    .is_err());
+    assert!(search::build_query(&search::SubjectInput {
+        name: "a ".repeat(51),
+        model: "".into(),
+        company: "".into(),
+    })
+    .is_err());
+    let (subject, web) = search::web_query(&search::CompetitorSearchInput {
+        subject: search::SubjectInput {
+            name: "Acme".into(),
+            model: "A-500".into(),
+            company: "".into(),
+        },
+        query: "\"Acme\" bottle".into(),
+    })
+    .unwrap();
+    assert_eq!(
+        (subject.name.as_str(), subject.model.as_str()),
+        ("Acme", "A-500")
+    );
+    assert_eq!(
+        (web.q.as_str(), web.count, web.country, web.web_only),
+        ("\"Acme\" bottle", 10, None, true)
+    );
+    assert!(search::web_query(&search::CompetitorSearchInput {
+        subject: search::SubjectInput {
+            name: "Acme".into(),
+            model: "".into(),
+            company: "".into(),
+        },
+        query: "x".repeat(301),
+    })
+    .is_err());
+}
+
+#[test]
+fn snapshots_are_plain_text_bounded_and_listed_newest_first() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::storage::initialize(dir.path().to_path_buf()).unwrap();
+    for i in 0..102 {
+        search::record(
+            dir.path().into(),
+            subject_input("Acme", "", ""),
+            format!("q{i}"),
+            search_report(vec![(
+                "<strong>Acme</strong> bottle",
+                "https://acme.example/b",
+                "MOQ <b>1,000</b> &amp; more",
+            )]),
+        )
+        .unwrap();
+    }
+    let listed = search::list(dir.path().into()).unwrap();
+    assert_eq!(listed.len(), 20);
+    assert_eq!(listed[0].query, "q101");
+    assert_eq!(listed[0].results[0].title, "Acme bottle");
+    assert_eq!(listed[0].results[0].description, "MOQ 1,000 & more");
+    let kept: i64 = rusqlite::Connection::open(dir.path().join("tradequill.sqlite3"))
+        .unwrap()
+        .query_row("SELECT count(*) FROM competitor_searches", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, 100);
+}
+
+#[test]
+fn cells_may_cite_only_exact_excerpts_of_a_saved_search_on_its_date() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::storage::initialize(dir.path().to_path_buf()).unwrap();
+    let snapshot = search::record(
+        dir.path().into(),
+        subject_input("竞品 A", "A-500", ""),
+        "\"竞品 A\"".into(),
+        search_report(vec![(
+            "Competitor A 500 mL flask",
+            "https://competitor-a.example/flask",
+            "Capacity 500 mL, MOQ 1,000 pcs.",
+        )]),
+    )
+    .unwrap();
+    let day = search::local_date(&snapshot.retrieved_at).unwrap();
+    let ok = |excerpt: &str| {
+        save(
+            dir.path(),
+            "search-key-0000001",
+            snippet_report(
+                Some(snapshot.id),
+                "https://competitor-a.example/flask",
+                excerpt,
+                &day,
+            ),
+        )
+    };
+    let saved = ok("Capacity 500 mL").unwrap();
+    assert_eq!(
+        saved.report.cells[0].evidence.as_ref().unwrap().search_id,
+        Some(snapshot.id)
+    );
+
+    // Changed, cut-off and invented excerpts, another link, another date and a missing search.
+    let attempt = |key: &str, report: Report| save(dir.path(), key, report);
+    for (key, report) in [
+        (
+            "search-key-0000002",
+            snippet_report(
+                Some(snapshot.id),
+                "https://competitor-a.example/flask",
+                "Capacity 750 mL",
+                &day,
+            ),
+        ),
+        (
+            "search-key-0000003",
+            snippet_report(
+                Some(snapshot.id),
+                "https://competitor-a.example/flask",
+                "MOQ 1",
+                &day,
+            ),
+        ),
+        (
+            "search-key-0000004",
+            snippet_report(
+                Some(snapshot.id),
+                "https://other.example/flask",
+                "Capacity 500 mL",
+                &day,
+            ),
+        ),
+        (
+            "search-key-0000005",
+            snippet_report(
+                Some(snapshot.id),
+                "https://competitor-a.example/flask",
+                "Capacity 500 mL",
+                "2020-01-01",
+            ),
+        ),
+        (
+            "search-key-0000006",
+            snippet_report(
+                Some(9999),
+                "https://competitor-a.example/flask",
+                "Capacity 500 mL",
+                &day,
+            ),
+        ),
+        (
+            "search-key-0000007",
+            snippet_report(
+                None,
+                "https://competitor-a.example/flask",
+                "Capacity 500 mL",
+                &day,
+            ),
+        ),
+    ] {
+        assert!(attempt(key, report).is_err(), "{key}");
+    }
+    // A search id means nothing for other evidence kinds and is dropped.
+    let mut other = snippet_report(Some(snapshot.id), "手册", "Capacity 500 mL", &day);
+    other.cells[0].evidence.as_mut().unwrap().kind = EvidenceKind::UserMaterial;
+    let view = save(dir.path(), "search-key-0000008", other).unwrap();
+    assert_eq!(
+        view.report.cells[0].evidence.as_ref().unwrap().search_id,
+        None
+    );
+}
+
+#[test]
+fn a_saved_citation_survives_its_search_being_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::storage::initialize(dir.path().to_path_buf()).unwrap();
+    let snapshot = search::record(
+        dir.path().into(),
+        subject_input("竞品 A", "A-500", ""),
+        "q".into(),
+        search_report(vec![(
+            "Flask",
+            "https://competitor-a.example/flask",
+            "Capacity 500 mL.",
+        )]),
+    )
+    .unwrap();
+    let day = search::local_date(&snapshot.retrieved_at).unwrap();
+    let report = snippet_report(
+        Some(snapshot.id),
+        "https://competitor-a.example/flask",
+        "Capacity 500 mL",
+        &day,
+    );
+    let saved = save(dir.path(), "search-key-0000009", report.clone()).unwrap();
+    rusqlite::Connection::open(dir.path().join("tradequill.sqlite3"))
+        .unwrap()
+        .execute("DELETE FROM competitor_searches", [])
+        .unwrap();
+    let again = save_report(
+        dir.path().to_path_buf(),
+        SaveInput {
+            id: Some(saved.id),
+            expected_revision: Some(saved.revision),
+            request_key: "search-key-0000009".into(),
+            report: Report {
+                summary: "只改摘要".into(),
+                ..report
+            },
+        },
+    );
+    assert!(again.is_ok(), "{again:?}");
+}
+
+#[test]
+fn a_citation_belongs_to_the_searched_subject_and_follows_it_through_renames() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::storage::initialize(dir.path().to_path_buf()).unwrap();
+    // Two objects that differ only by company, as the report allows.
+    let snapshot = search::record(
+        dir.path().into(),
+        subject_input("竞品 A", "A-500", "X 公司"),
+        "q".into(),
+        search_report(vec![
+            (
+                "Flask",
+                "https://competitor-a.example/flask",
+                "Capacity 500 mL.",
+            ),
+            (
+                "Flask again",
+                "https://competitor-a.example/flask",
+                "Made of steel.",
+            ),
+            ("Alibaba", "https://www.alibaba.com/x", "Flask 500 mL"),
+        ]),
+    )
+    .unwrap();
+    assert!(!snapshot.results[0].directory);
+    assert!(snapshot.results[2].directory);
+    let day = search::local_date(&snapshot.retrieved_at).unwrap();
+    let with_company = |company: &str, excerpt: &str| {
+        let mut r = snippet_report(
+            Some(snapshot.id),
+            "https://competitor-a.example/flask",
+            excerpt,
+            &day,
+        );
+        r.subjects[1].company = company.into();
+        r
+    };
+    assert!(save(
+        dir.path(),
+        "identity-key-00001",
+        with_company("Y 公司", "Capacity 500 mL")
+    )
+    .unwrap_err()
+    .contains("不是针对这个对象"));
+    // The second result with the same link is also accepted.
+    let saved = save(
+        dir.path(),
+        "identity-key-00002",
+        with_company("X 公司", "Made of steel"),
+    )
+    .unwrap();
+
+    let edit = |report: Report, revision: i64| {
+        save_report(
+            dir.path().to_path_buf(),
+            SaveInput {
+                id: Some(saved.id),
+                expected_revision: Some(revision),
+                request_key: "identity-key-00002".into(),
+                report,
+            },
+        )
+    };
+    let mut renamed = saved.report.clone();
+    renamed.subjects[1].name = "竞品甲".into();
+    let view = edit(renamed, saved.revision).unwrap();
+    // A stale revision reports the conflict, not a citation problem.
+    let mut changed = view.report.clone();
+    changed.cells[0].evidence.as_mut().unwrap().excerpt = "invented".into();
+    assert!(edit(changed, saved.revision)
+        .unwrap_err()
+        .contains("别处修改"));
+}
+
+#[test]
+fn schema_ten_upgrades_to_eleven_and_keeps_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::storage::initialize(dir.path().to_path_buf()).unwrap();
+    save(dir.path(), "upgrade-key-000001", report()).unwrap();
+    let db = dir.path().join("tradequill.sqlite3");
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch("DROP TABLE competitor_searches; PRAGMA user_version = 10;")
+            .unwrap();
+    }
+    crate::storage::initialize(dir.path().to_path_buf()).unwrap();
+    crate::storage::initialize(dir.path().to_path_buf()).unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 11);
+    assert_eq!(list_reports(dir.path().into()).unwrap().len(), 1);
+    assert!(search::list(dir.path().into()).unwrap().is_empty());
 }

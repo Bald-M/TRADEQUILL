@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Copy, Plus, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -25,6 +31,7 @@ import {
   roleLabels,
   generateCompetitorSummary,
   saveCompetitorReport,
+  searchDate,
   statusLabels,
   summaryProvenance,
   subjectLabel,
@@ -40,6 +47,7 @@ import {
 } from "@/lib/competitors";
 import { ErrorNotice, Field } from "./CatalogForms";
 import { ModelPreview } from "./AnswerGeneration";
+import { CompetitorSearch } from "./CompetitorSearch";
 
 interface Editor {
   id: number | null;
@@ -278,8 +286,7 @@ export function CompetitorWorkspace({
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <p className="max-w-2xl text-sm leading-6 text-muted-foreground">
-          手动整理本方产品与竞品的同口径对比，每个已知内容都附来源、摘录和日期。本页不联网、不调用
-          AI，网址只作记录不会打开。
+          手动整理本方产品与竞品的同口径对比，每个已知内容都附来源、摘录和日期。公开搜索和模型总结都由你单独发起，发送前显示内容；网址只作记录，不会打开。
         </p>
         <Button onClick={() => open(null)}>
           <Plus aria-hidden="true" />
@@ -579,6 +586,15 @@ function ReportEditor({
                 </Field>
               )}
             </div>
+            {subject.role !== "own" && (
+              <SearchDetails label="公开搜索：确认企业和网址">
+                <CompetitorSearch
+                  subject={subject}
+                  disabled={busy}
+                  onSetWebsite={(website) => setSubject(index, { website })}
+                />
+              </SearchDetails>
+            )}
             {subject.role !== "own" && competitors > 1 && (
               <Button
                 variant="ghost"
@@ -740,6 +756,10 @@ function ReportEditor({
           report.dimensions[selected.dimension] && (
             <CellEditor
               key={`${selected.subject}-${selected.dimension}`}
+              disabled={busy}
+              onSetWebsite={(website) =>
+                setSubject(selected.subject, { website })
+              }
               report={report}
               position={selected}
               cell={report.cells[cellAt(selected)] ?? null}
@@ -901,7 +921,29 @@ function SummaryGeneration({
   );
 }
 
+/** Mounts its content only while open, so nothing is read for closed panels. */
+function SearchDetails({
+  label,
+  children,
+}: {
+  label: string;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details
+      className="space-y-2"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary className="cursor-pointer text-sm font-medium">{label}</summary>
+      {open && children}
+    </details>
+  );
+}
+
 function CellEditor({
+  disabled,
+  onSetWebsite,
   report,
   position,
   cell,
@@ -909,6 +951,8 @@ function CellEditor({
   onChange,
   onClose,
 }: {
+  disabled: boolean;
+  onSetWebsite: (url: string) => void;
   report: Report;
   position: Position;
   cell: Cell | null;
@@ -924,8 +968,11 @@ function CellEditor({
   const evidenceOptions = (Object.keys(evidenceLabels) as EvidenceKind[])
     .filter(
       (kind) =>
-        kind !== "product-archive" ||
-        (archiveAllowed && dimension.kind === "text"),
+        (kind !== "product-archive" ||
+          (archiveAllowed && dimension.kind === "text")) &&
+        // Snippets come from a saved search, so they cannot be chosen by hand.
+        (kind !== "search-snippet" ||
+          cell?.evidence?.kind === "search-snippet"),
     )
     .map((value) => ({ value, label: evidenceLabels[value] }));
 
@@ -969,6 +1016,30 @@ function CellEditor({
           }}
         />
       </div>
+      {cell?.status === "known" && subject.role !== "own" && (
+        <SearchDetails label="从公开搜索引用">
+          <CompetitorSearch
+            subject={subject}
+            disabled={disabled}
+            replacesSource={
+              cell.evidence?.kind !== "search-snippet" &&
+              (cell.evidence?.source.trim() ?? "") !== ""
+            }
+            onSetWebsite={onSetWebsite}
+            onCite={(result, snapshot) =>
+              set({
+                evidence: {
+                  kind: "search-snippet",
+                  source: result.url,
+                  excerpt: result.description || result.title,
+                  observedOn: searchDate(snapshot.retrievedAt),
+                  searchId: snapshot.id,
+                },
+              })
+            }
+          />
+        </SearchDetails>
+      )}
       {cell?.status === "known" && (
         <>
           {archiveAllowed && dimension.kind === "text" && facts.length > 0 && (

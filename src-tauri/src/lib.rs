@@ -886,6 +886,42 @@ struct LeadBriefInput {
 }
 
 #[tauri::command]
+fn preview_competitor_query(
+    subject: catalog::competitors::search::SubjectInput,
+) -> Result<String, String> {
+    catalog::competitors::search::build_query(&subject)
+}
+
+#[tauri::command]
+async fn search_competitor(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, search::SearchRuntime>,
+    input: catalog::competitors::search::CompetitorSearchInput,
+) -> Result<catalog::competitors::search::Snapshot, String> {
+    let (subject, query) = catalog::competitors::search::web_query(&input)?;
+    let handle = app.clone();
+    let prepared = settings_blocking(&app, move |dir| {
+        handle
+            .state::<search::SearchRuntime>()
+            .prepare(&dir, &ai::KeyringStore)
+    })
+    .await?;
+    let text = query.q.clone();
+    let report = search::run_query(&runtime, prepared, query).await?;
+    catalog_task(app, move |dir| {
+        catalog::competitors::search::record(dir, subject, text, report)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn list_competitor_searches(
+    app: tauri::AppHandle,
+) -> Result<Vec<catalog::competitors::search::Snapshot>, String> {
+    catalog_task(app, catalog::competitors::search::list).await
+}
+
+#[tauri::command]
 async fn generate_lead_brief(
     app: tauri::AppHandle,
     runtime: tauri::State<'_, ai::AiRuntime>,
@@ -1073,6 +1109,9 @@ pub fn run() {
             lead_default_profile,
             evaluate_lead,
             list_lead_reviews,
+            preview_competitor_query,
+            search_competitor,
+            list_competitor_searches,
             generate_lead_brief,
             save_lead_brief,
             clear_lead_brief,
