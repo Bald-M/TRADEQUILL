@@ -609,7 +609,7 @@ export function LeadWorkspace() {
                         <p className="break-all text-xs text-muted-foreground">
                           {candidate.domain} · {candidate.evidenceCount} 条来源
                           {candidate.manualSources.length > 0 &&
-                            ` + ${candidate.manualSources.length} 条人工补充`}
+                            ` + ${candidate.manualSources.length} 条人工补充`}{" "}
                           · 更新于 {formatTime(candidate.updatedAt)}
                         </p>
                       </div>

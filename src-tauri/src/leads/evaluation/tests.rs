@@ -821,7 +821,8 @@ fn manual_sources_support_findings_expire_evaluations_and_can_be_removed() {
         id,
         manual("Fair list", "Importer of vacuum flasks, Germany"),
     )
-    .is_err());
+    .unwrap_err()
+    .contains("已经补充过"));
 
     let after = evaluate(path.clone(), id, conditions.clone())
         .unwrap()
@@ -911,7 +912,11 @@ fn manual_sources_are_validated_limited_and_kept_by_new_searches() {
         .unwrap_err()
         .contains("最多补充 20 条"));
     crate::leads::set_candidate_status(path.clone(), id, CandidateStatus::Ignored).unwrap();
-    assert!(add_source(path, id, manual("ignored", "x"))
+    assert!(add_source(path.clone(), id, manual("ignored", "x"))
+        .unwrap_err()
+        .contains("已忽略"));
+    let source = candidate.manual_sources[0].clone();
+    assert!(delete_source(path, id, source)
         .unwrap_err()
         .contains("已忽略"));
 }
@@ -922,4 +927,48 @@ fn evidence_stored_before_manual_sources_keeps_its_fingerprint() {
     let evidence: Vec<Evidence> = serde_json::from_str(old).unwrap();
     assert!(!evidence[0].manual);
     assert_eq!(serde_json::to_string(&evidence).unwrap(), old);
+}
+
+#[test]
+fn the_name_of_a_manual_source_is_not_evidence() {
+    let conditions = profile("DE", BuyerType::Importer);
+    let label = Evidence {
+        manual: true,
+        ..evidence(
+            "Germany Importers Directory: vacuum flask",
+            "Alpha BV, Rotterdam",
+        )
+    };
+    // Manual first, as after older search sources were dropped.
+    let a = assess(
+        &conditions,
+        "alpha.nl",
+        &[label.clone(), evidence("Alpha", "")],
+    );
+    assert_eq!(status_of(&a, Dimension::Product), FindingStatus::Unknown);
+    assert_eq!(status_of(&a, Dimension::BuyerType), FindingStatus::Unknown);
+    assert_eq!(status_of(&a, Dimension::Market), FindingStatus::Conflict);
+    let site = &a.findings[1].citations[0];
+    assert_eq!((site.evidence_index, site.manual), (1, false));
+    // Only a search finds the company's own site.
+    assert_eq!(status_of(&a, Dimension::Verifiable), FindingStatus::Unknown);
+}
+
+#[test]
+fn manual_source_names_do_not_suggest_duplicate_customers() {
+    let dir = setup();
+    let path = dir.path().to_path_buf();
+    let id = saved_lead(&path, vec![("Alpha", "https://alpha.com/", "x")]);
+    {
+        let conn = storage::open(path.clone()).unwrap();
+        conn.execute(
+            "INSERT INTO customers(name,company,email,phone,country,source,notes)
+             VALUES('Jan','Beta Trading House','','','','','')",
+            [],
+        )
+        .unwrap();
+    }
+    let change = add_source(path.clone(), id, manual("Beta Trading House list", "x")).unwrap();
+    assert!(change.candidate.customer_matches.is_empty());
+    assert!(preview_conversion(path, id).unwrap().duplicates.is_empty());
 }

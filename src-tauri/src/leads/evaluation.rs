@@ -335,8 +335,17 @@ const BUYER_WORDS: [(BuyerType, &[&str]); 5] = [
 
 const STOP_WORDS: [&str; 8] = ["and", "for", "the", "with", "of", "pro", "new", "set"];
 
+/// What the source itself says. The name of a manual source is the user's own label.
+fn source_words(evidence: &Evidence) -> String {
+    if evidence.manual {
+        evidence.description.clone()
+    } else {
+        format!("{} {}", evidence.title, evidence.description)
+    }
+}
+
 fn text_of(evidence: &Evidence) -> String {
-    format!(" {} {} ", evidence.title, evidence.description).to_lowercase()
+    format!(" {} ", source_words(evidence)).to_lowercase()
 }
 
 /// Singular form for matching: "bottles" and "bottle" compare equal.
@@ -374,7 +383,7 @@ fn contains_phrase(text: &str, phrase: &str) -> bool {
 }
 
 fn cite(index: usize, evidence: &Evidence, needle: &str) -> Citation {
-    let haystack = format!("{} {}", evidence.title, evidence.description);
+    let haystack = source_words(evidence);
     let lower = haystack.to_lowercase();
     // Byte offsets only line up when lowercasing kept every character's length.
     let found = (lower.len() == haystack.len())
@@ -1090,7 +1099,7 @@ pub struct ManualSourceInput {
     pub observed_on: String,
 }
 
-/// The lead and its review after its sources changed; an evaluation is now stale.
+/// The lead and its review after its sources changed.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceChange {

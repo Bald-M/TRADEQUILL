@@ -6,6 +6,7 @@ import { DateTimeField } from "@/components/ui/date-time-field";
 import { SelectField } from "@/components/ui/select";
 import { ErrorNotice, Field } from "@/components/catalog/CatalogForms";
 import { ModelPreview } from "@/components/catalog/AnswerGeneration";
+import { useUnsavedChanges } from "@/components/ui/unsaved-changes";
 import { catalogError } from "@/lib/catalog";
 import {
   addLeadSource,
@@ -527,65 +528,95 @@ function ManualSources({
   ) => Promise<void>;
 }) {
   const [draft, setDraft] = useState(emptySource);
-  const [deleting, setDeleting] = useState<number | null>(null);
+  const [deleting, setDeleting] = useState("");
+  const [kept, setKept] = useState("");
+  const [saving, setSaving] = useState(false);
+  const summary = useRef<HTMLElement>(null);
   const id = `source-${candidate.id}`;
+
+  const save = async () => {
+    let saved = false;
+    setSaving(true);
+    await change("补充来源已保存，请重新评估。", async () => {
+      const next = await addLeadSource(candidate.id, draft);
+      saved = true;
+      // Keep anything typed while the save was running.
+      setDraft((current) => (current === draft ? emptySource : current));
+      summary.current?.focus();
+      return next;
+    });
+    setSaving(false);
+    return saved;
+  };
+  useUnsavedChanges({
+    dirty: JSON.stringify(draft) !== JSON.stringify(emptySource),
+    busy: saving,
+    save,
+  });
   return (
     <section aria-label="人工补充来源" className="space-y-2">
       <p className="font-medium">人工补充来源</p>
       <p className="text-xs leading-5 text-muted-foreground">
         补充你自己查到的资料（展会名录、名片、官网等），参与规则评估并标明出处。规则按整词匹配，摘录请照抄原文。平台不打开网址，也不会发送给模型。
       </p>
-      {candidate.manualSources.map((s, index) => (
-        <div
-          key={`${s.title}|${s.url}|${s.retrievedAt}|${s.description}`}
-          className="space-y-1 border-l-2 pl-3"
-        >
-          <p className="break-words">{s.title}</p>
-          <p className="break-all text-xs text-muted-foreground">
-            {s.url || "无网址"} · {s.retrievedAt}
-          </p>
-          <p className="whitespace-pre-wrap break-words text-xs leading-5 text-muted-foreground">
-            摘录：{s.description}
-          </p>
-          {deleting === index ? (
-            <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                variant="destructive"
-                disabled={busy}
-                onClick={() =>
-                  void change("补充来源已删除，请重新评估。", async () => {
-                    const next = await deleteLeadSource(candidate.id, s);
-                    setDeleting(null);
-                    return next;
-                  })
-                }
-              >
-                确认删除这条来源
-              </Button>
+      {candidate.manualSources.map((s) => {
+        const key = JSON.stringify(s);
+        return (
+          <div key={key} className="space-y-1 border-l-2 pl-3">
+            <p className="break-words">{s.title}</p>
+            <p className="break-all text-xs text-muted-foreground">
+              {s.url || "无网址"} · {s.retrievedAt}
+            </p>
+            <p className="whitespace-pre-wrap break-words text-xs leading-5 text-muted-foreground">
+              摘录：{s.description}
+            </p>
+            {deleting === key ? (
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  disabled={busy}
+                  onClick={() =>
+                    void change("补充来源已删除。", async () => {
+                      const next = await deleteLeadSource(candidate.id, s);
+                      setDeleting("");
+                      summary.current?.focus();
+                      return next;
+                    })
+                  }
+                >
+                  确认删除这条来源
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  autoFocus
+                  onClick={() => {
+                    setDeleting("");
+                    setKept(key);
+                  }}
+                >
+                  保留
+                </Button>
+              </div>
+            ) : (
               <Button
                 size="sm"
                 variant="ghost"
-                onClick={() => setDeleting(null)}
+                disabled={busy}
+                // Back from the confirmation, focus returns here.
+                autoFocus={kept === key}
+                aria-label={`删除补充来源：${s.title}`}
+                onClick={() => setDeleting(key)}
               >
-                保留
+                删除
               </Button>
-            </div>
-          ) : (
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={busy}
-              aria-label={`删除补充来源：${s.title}`}
-              onClick={() => setDeleting(index)}
-            >
-              删除
-            </Button>
-          )}
-        </div>
-      ))}
+            )}
+          </div>
+        );
+      })}
       <details className="rounded-md border p-3">
-        <summary className="cursor-pointer text-sm font-medium">
+        <summary ref={summary} className="cursor-pointer text-sm font-medium">
           补充一条来源
         </summary>
         <div className="mt-3 space-y-3">
@@ -634,13 +665,7 @@ function ManualSources({
               !draft.excerpt.trim() ||
               !draft.observedOn
             }
-            onClick={() =>
-              void change("补充来源已保存，请重新评估。", async () => {
-                const next = await addLeadSource(candidate.id, draft);
-                setDraft(emptySource);
-                return next;
-              })
-            }
+            onClick={() => void save()}
           >
             保存补充来源
           </Button>

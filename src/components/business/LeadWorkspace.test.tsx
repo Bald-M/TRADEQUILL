@@ -21,6 +21,7 @@ vi.mock("@/lib/leads", async (original) => ({
   listLeadCandidates: vi.fn(),
   listLeadReviews: vi.fn(),
   parseLeadRequest: vi.fn(),
+  addLeadSource: vi.fn(),
 }));
 vi.mock("@/lib/ai", async (original) => ({
   ...(await original<typeof import("@/lib/ai")>()),
@@ -578,5 +579,44 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     await userEvent.click(screen.getByRole("button", { name: "忽略" }));
     await userEvent.click(screen.getByRole("button", { name: /已忽略/ }));
     expect(screen.queryByLabelText("调整理由")).toBeNull();
+  });
+
+  it("counts the user's own sources apart and shows a change at once", async () => {
+    vi.mocked(leads.listLeadCandidates).mockResolvedValue([candidate]);
+    const source = {
+      title: "名片",
+      url: "",
+      description: "Importer",
+      retrievedAt: "2026-11-29",
+      query: "",
+      manual: true,
+    };
+    vi.mocked(leads.addLeadSource).mockResolvedValue({
+      candidate: { ...candidate, manualSources: [source] },
+      review: {
+        candidateId: 9,
+        evaluation: null,
+        review: null,
+        brief: null,
+        link: null,
+      },
+    });
+    render(<LeadWorkspace />);
+    expect(
+      await screen.findByText(/alpha-trading\.de · 1 条来源 · 更新于/),
+    ).toBeVisible();
+    await userEvent.click(
+      screen.getByRole("button", { name: "评估与转为客户" }),
+    );
+    await userEvent.click(
+      screen.getByText("补充一条来源", { selector: "summary" }),
+    );
+    await userEvent.type(screen.getByLabelText("来源名称"), "名片");
+    await userEvent.type(screen.getByLabelText("原文摘录"), "Importer");
+    await userEvent.type(screen.getByLabelText("看到的日期"), "2026-11-29");
+    await userEvent.click(screen.getByRole("button", { name: "保存补充来源" }));
+    expect(
+      await screen.findByText(/1 条来源 \+ 1 条人工补充 · 更新于/),
+    ).toBeVisible();
   });
 });

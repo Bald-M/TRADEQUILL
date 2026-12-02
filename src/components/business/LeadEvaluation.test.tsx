@@ -499,13 +499,37 @@ describe("LeadEvaluation", { timeout: 15_000 }, () => {
     expect(screen.getByText(/评估已过期/)).toBeVisible();
     expect(screen.getByLabelText("来源名称")).toHaveValue("");
 
+    expect(
+      screen.getByText("补充一条来源", { selector: "summary" }),
+    ).toHaveFocus();
+
+    // A source added while the confirmation is open does not take it over.
+    const remove = () =>
+      screen.getByRole("button", { name: "删除补充来源：展会名录" });
+    await userEvent.click(remove());
+    expect(screen.getByRole("button", { name: "保留" })).toHaveFocus();
+    await userEvent.click(screen.getByRole("button", { name: "保留" }));
+    expect(remove()).toHaveFocus();
+    await userEvent.click(remove());
+    vi.mocked(leads.addLeadSource).mockResolvedValueOnce({
+      candidate: {
+        ...candidate,
+        manualSources: [{ ...source, title: "名片" }, source],
+      },
+      review: stale,
+    });
+    await userEvent.type(screen.getByLabelText("来源名称"), "名片");
+    await userEvent.type(screen.getByLabelText("原文摘录"), "x");
+    await userEvent.type(screen.getByLabelText("看到的日期"), "2026-11-29");
+    await userEvent.click(save);
+    expect(
+      await screen.findByRole("button", { name: "删除补充来源：名片" }),
+    ).toBeVisible();
+
     vi.mocked(leads.deleteLeadSource).mockResolvedValueOnce({
       candidate,
       review: stale,
     });
-    await userEvent.click(
-      screen.getByRole("button", { name: "删除补充来源：展会名录" }),
-    );
     expect(leads.deleteLeadSource).not.toHaveBeenCalled();
     await userEvent.click(
       screen.getByRole("button", { name: "确认删除这条来源" }),
