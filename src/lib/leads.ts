@@ -65,6 +65,15 @@ export interface LeadSearchSummary {
 export interface LeadEvidence extends LeadResult {
   retrievedAt: string;
   query: string;
+  /** Added by the user; `retrievedAt` is the day they saw it. */
+  manual?: boolean;
+}
+
+export interface LeadSourceInput {
+  title: string;
+  url: string;
+  excerpt: string;
+  observedOn: string;
 }
 
 export interface LeadCandidate {
@@ -72,9 +81,11 @@ export interface LeadCandidate {
   domain: string;
   name: string;
   status: CandidateStatus;
-  /** Newest few sources, newest first. */
+  /** Newest few search sources, newest first. */
   evidence: LeadEvidence[];
   evidenceCount: number;
+  /** Every source the user added, newest first. */
+  manualSources: LeadEvidence[];
   customerMatches: CustomerMatch[];
   createdAt: string;
   updatedAt: string;
@@ -171,6 +182,7 @@ export interface Citation {
   url: string;
   retrievedAt: string;
   excerpt: string;
+  manual?: boolean;
 }
 
 export interface Finding {
@@ -337,6 +349,28 @@ export async function clearLeadBrief(candidateId: number): Promise<LeadReview> {
 
 export async function listLeadReviews(): Promise<LeadReview[]> {
   return invoke<LeadReview[]>("list_lead_reviews");
+}
+
+export interface LeadSourceChange {
+  candidate: LeadCandidate;
+  review: LeadReview;
+}
+
+export async function addLeadSource(
+  candidateId: number,
+  input: LeadSourceInput,
+): Promise<LeadSourceChange> {
+  return invoke<LeadSourceChange>("add_lead_source", { candidateId, input });
+}
+
+export async function deleteLeadSource(
+  candidateId: number,
+  source: LeadEvidence,
+): Promise<LeadSourceChange> {
+  return invoke<LeadSourceChange>("delete_lead_source", {
+    candidateId,
+    source,
+  });
 }
 
 export async function saveLeadReview(
