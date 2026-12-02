@@ -735,13 +735,17 @@ it("waits for catalog invalidation cancellation before allowing a new model send
   await waitFor(() => expect(cancelAiTest).toHaveBeenCalledTimes(1));
   expect(
     screen.getByRole("button", { name: "查看模型与发送范围" }),
-  ).toBeDisabled();
+  ).toHaveAttribute("aria-disabled", "true");
   await act(async () => cancel(true));
   await waitFor(() =>
     expect(
       screen.getByRole("button", { name: "查看模型与发送范围" }),
-    ).toBeEnabled(),
+    ).not.toHaveAttribute("aria-disabled"),
   );
+  expect(
+    screen.getByRole("button", { name: "查看模型与发送范围" }),
+  ).toBeEnabled();
+  expect(screen.getByLabelText("问题或取材关键词")).toBeEnabled();
   await act(async () => resolve(modelPreview));
   expect(
     screen.queryByRole("heading", { name: "生成预览（尚未写入草稿）" }),
@@ -789,7 +793,14 @@ it("keeps the form locked when generation finishes before a delayed cancel IPC",
   expect(
     screen.queryByRole("heading", { name: "生成预览（尚未写入草稿）" }),
   ).toBeNull();
-  expect(screen.getByRole("button", { name: "正在生成预览…" })).toBeDisabled();
+  const send = screen.getByRole("button", { name: "正在生成预览…" });
+  expect(send).toBeEnabled();
+  expect(send).toHaveAttribute("aria-disabled", "true");
+  const cancelButton = screen.getByRole("button", { name: "正在取消…" });
+  expect(cancelButton).toHaveFocus();
+  expect(cancelButton).toBeEnabled();
+  await userEvent.keyboard("{Enter}");
+  expect(cancelAiTest).toHaveBeenCalledTimes(1);
   expect(screen.getByLabelText("问题或取材关键词")).toBeDisabled();
   await act(async () => cancel(true));
   expect(screen.getByLabelText("问题或取材关键词")).toBeEnabled();
@@ -858,15 +869,19 @@ it("keeps repeated catalog refreshes locked until the same cancellation settles"
   expect(cancelAiTest).toHaveBeenCalledTimes(1);
   expect(
     screen.getByRole("button", { name: "查看模型与发送范围" }),
-  ).toBeDisabled();
+  ).toHaveAttribute("aria-disabled", "true");
   await act(async () => resolve(modelPreview));
   expect(
     screen.getByRole("button", { name: "查看模型与发送范围" }),
-  ).toBeDisabled();
+  ).toHaveAttribute("aria-disabled", "true");
   await act(async () => cancel(true));
   expect(
     screen.getByRole("button", { name: "查看模型与发送范围" }),
+  ).not.toHaveAttribute("aria-disabled");
+  expect(
+    screen.getByRole("button", { name: "查看模型与发送范围" }),
   ).toBeEnabled();
+  expect(screen.getByLabelText("问题或取材关键词")).toBeEnabled();
   expect(
     screen.queryByRole("heading", { name: "生成预览（尚未写入草稿）" }),
   ).toBeNull();

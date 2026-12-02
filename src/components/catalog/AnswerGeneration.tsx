@@ -63,6 +63,10 @@ export function AnswerGeneration({
   );
 }
 
+// Disabling the focused button drops focus, and WebKit then restarts Tab at the top of
+// the page. Busy buttons stay focusable instead; their handlers ignore repeated presses.
+const busyClass = "aria-disabled:pointer-events-none aria-disabled:opacity-50";
+
 /**
  * Shared flow for optional model previews: review the provider and send scope, send
  * explicitly, cancel, and adopt the complete preview only on request. Changing
@@ -259,7 +263,9 @@ export function ModelPreview<
       <Button
         type="button"
         variant="outline"
-        disabled={disabled || active.current || !canReview}
+        className={busyClass}
+        disabled={disabled || !canReview}
+        aria-disabled={active.current || undefined}
         onClick={() => void review()}
       >
         {phase === "loading" ? "读取模型配置…" : "查看模型与发送范围"}
@@ -287,7 +293,9 @@ export function ModelPreview<
           {credential?.error && <p>{credential.error}</p>}
           <Button
             type="button"
-            disabled={!ready || disabled || active.current}
+            className={busyClass}
+            disabled={!ready || disabled}
+            aria-disabled={active.current || undefined}
             onClick={() => void generate()}
           >
             {phase === "sending" || phase === "cancelling"
@@ -300,7 +308,8 @@ export function ModelPreview<
         <Button
           type="button"
           variant="outline"
-          disabled={phase === "cancelling"}
+          className={busyClass}
+          aria-disabled={phase === "cancelling" || undefined}
           onClick={() => void cancel()}
         >
           {phase === "cancelling" ? "正在取消…" : "取消模型生成"}
