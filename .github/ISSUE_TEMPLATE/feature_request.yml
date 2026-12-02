@@ -1,12 +1,14 @@
 name: 功能建议
 description: 提议一个符合 TradeQuill 本地优先桌面产品边界的改进
-title: "[Feature]: "
+title: "[Enhancement][P2] 领域：简述"
 labels:
   - enhancement
 body:
   - type: markdown
     attributes:
       value: |
+        标题必须写成 `[类型][优先级] 领域：简述`：请把默认标题里的优先级（P0–P3）、领域和简述改成实际内容，规则见 [Issue 格式](https://github.com/Bald-M/TRADEQUILL/blob/main/docs/agents/issue-tracker.md#格式必须遵守)。
+
         请先搜索已有 Issue。TradeQuill 是 Windows/macOS 本地优先的外贸桌面应用，数据边界、云同步和 AI 接入范围以 `AGENTS.md` 为准；较大的业务模型或架构调整需要先明确范围和验收条件。
 
   - type: textarea
