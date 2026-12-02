@@ -370,6 +370,7 @@ export function LeadEvaluation({
           sourceCount={candidate.evidenceCount}
           review={review}
           busy={busy}
+          modelBusy={modelBusy}
           onBusy={setModelBusy}
           act={act}
         />
@@ -502,6 +503,7 @@ function LeadBrief({
   sourceCount,
   review,
   busy,
+  modelBusy,
   onBusy,
   act,
 }: {
@@ -509,6 +511,8 @@ function LeadBrief({
   sourceCount: number;
   review: LeadReview;
   busy: boolean;
+  /** A brief is being generated; saving or clearing waits for it. */
+  modelBusy: boolean;
   onBusy: (busy: boolean) => void;
   act: (label: string, work: () => Promise<LeadReview>) => Promise<void>;
 }) {
@@ -559,7 +563,7 @@ function LeadBrief({
             <Button
               size="sm"
               variant="outline"
-              disabled={busy || !changed || !text.trim()}
+              disabled={busy || modelBusy || !changed || !text.trim()}
               onClick={() =>
                 void act("模型核实要点已保存。", () =>
                   saveLeadBrief(candidateId, {
@@ -590,7 +594,7 @@ function LeadBrief({
               <Button
                 size="sm"
                 variant="ghost"
-                disabled={busy}
+                disabled={busy || modelBusy}
                 onClick={() =>
                   void act("模型核实要点已清除。", () =>
                     clearLeadBrief(candidateId),

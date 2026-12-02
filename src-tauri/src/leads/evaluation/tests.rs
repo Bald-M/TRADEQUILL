@@ -672,6 +672,11 @@ fn snippets_are_sent_as_plain_text() {
         plain_text("We are a <strong>wholesale</strong> distributor of <b>vacuum flasks</b> &amp; jugs. It&#x27;s   fine"),
         "We are a wholesale distributor of vacuum flasks & jugs. It's fine"
     );
+    assert_eq!(
+        plain_text("MOQ <100 pcs, importer of LED"),
+        "MOQ <100 pcs, importer of LED"
+    );
+    assert_eq!(plain_text("&amp;lt;b&amp;gt;"), "&lt;b&gt;");
 }
 
 #[test]

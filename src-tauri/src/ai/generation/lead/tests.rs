@@ -139,6 +139,9 @@ fn rejects_invented_quotes_numbers_contacts_and_scores() {
         serde_json::json!({"observations":[],"questions":["不值得跟进。"]}),
         // Links not among the sources.
         serde_json::json!({"observations":[],"questions":["访问 https://evil.example/login 核实。"]}),
+        // An invented bare domain, or a different page on a real site.
+        serde_json::json!({"observations":[],"questions":["查看 acme-trading.cn/contact 的联系人。"]}),
+        serde_json::json!({"observations":[],"questions":["查看 https://acme-kitchen.de/contact 的联系人。"]}),
         // A conflict citing the same source twice.
         serde_json::json!({"observations":[],"conflicts":[{"text":"x","sources":[1,1]}],"questions":["x"]}),
         // Digits from a link or time are not facts.
@@ -155,6 +158,10 @@ fn rejects_invented_quotes_numbers_contacts_and_scores() {
         "确认对方是否接受信用证付款。",
         "需确认其进口该产品的可能性。",
         "核实 https://acme-kitchen.de/impressum 上的公司信息。",
+        // Links next to Chinese text, the bare site, and a source link's own digits.
+        "官网：https://acme-kitchen.de/bottles，核实产品线。",
+        "可访问www.acme-kitchen.de核实。",
+        "网站未启用https，需另行核实。",
     ] {
         let output = serde_json::json!({"observations":[],"questions":[fine]});
         assert!(parse(&p, &context(), &reply(output)).is_ok(), "{fine}");

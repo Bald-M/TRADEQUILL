@@ -904,9 +904,15 @@ pub fn dimension_label(dimension: Dimension) -> &'static str {
 pub fn plain_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut in_tag = false;
-    for c in text.chars() {
+    let chars: Vec<char> = text.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        // Only "<b", "</b" and the like open a tag; "MOQ <100" stays text.
+        let opens = c == '<'
+            && chars
+                .get(i + 1)
+                .is_some_and(|n| n.is_ascii_alphabetic() || *n == '/');
         match c {
-            '<' => in_tag = true,
+            '<' if opens && !in_tag => in_tag = true,
             '>' if in_tag => in_tag = false,
             _ if !in_tag => out.push(c),
             _ => {}
@@ -947,7 +953,7 @@ pub fn prepare_brief(
         )
         .map_err(db_error)?;
     let context = BriefContext {
-        lead,
+        lead: plain_text(&lead),
         domain,
         product: evaluation.profile.product,
         country: evaluation.profile.country,

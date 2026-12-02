@@ -120,7 +120,51 @@ fn source_text(context: &BriefContext, ids: &[usize]) -> Result<String, String> 
 
 /// Rejects numbers, quantities, contacts, links, score and decision wording the
 /// sources do not support.
-fn check(text: &str, allowed: &str, urls: &str) -> Result<(), String> {
+/// A link or bare domain without scheme, "www." or a trailing slash, lowercased.
+fn normalize_link(link: &str) -> String {
+    let lower = link.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+        .unwrap_or(&lower);
+    rest.strip_prefix("www.")
+        .unwrap_or(rest)
+        .trim_end_matches('/')
+        .to_string()
+}
+
+/// Link-like runs of ASCII in `text`: anything with a scheme or "www.", and bare
+/// domains such as "acme-trading.cn/contact". Chinese text and punctuation end a run.
+fn links(text: &str) -> Vec<&str> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || "-._~:/?#[]@!$&'*+,;=%".contains(c)))
+        .map(|t| t.trim_end_matches(|c: char| ".,;:!?'".contains(c)))
+        .filter(|t| {
+            if t.contains("://") || t.starts_with("www.") {
+                return true;
+            }
+            // A bare domain: a dotted host whose last label is letters, e.g. "acme.cn".
+            let host = t.split('/').next().unwrap_or("");
+            let last = host.rsplit('.').next().unwrap_or("");
+            host.contains('.')
+                && !host.contains('@')
+                && last.len() >= 2
+                && last.chars().all(|c| c.is_ascii_alphabetic())
+        })
+        .collect()
+}
+
+fn check(text: &str, allowed: &str, sites: &BTreeSet<String>) -> Result<(), String> {
+    // Links must be exactly a source link or its site; their digits are not facts.
+    let mut plain = text.to_string();
+    for link in links(text) {
+        if !sites.contains(&normalize_link(link)) {
+            return Err(format!(
+                "模型写了来源里没有的链接「{link}」，已拒绝整个结果；核实要点未更改。"
+            ));
+        }
+        plain = plain.replace(link, " ");
+    }
+    let text = plain.as_str();
     let known = numbers(allowed);
     if let Some(number) = numbers(text).into_iter().find(|n| !known.contains(n)) {
         return Err(format!(
@@ -137,12 +181,6 @@ fn check(text: &str, allowed: &str, urls: &str) -> Result<(), String> {
     }
     if text.contains('@') && !allowed.contains('@') {
         return Err("模型写了来源里没有的联系方式，已拒绝整个结果；核实要点未更改。".into());
-    }
-    let unknown_link = text
-        .split(|c: char| c.is_whitespace() || "（）()「」，。；、".contains(c))
-        .any(|t| (t.contains("http") || t.contains("www.")) && !urls.contains(t));
-    if unknown_link {
-        return Err("模型写了来源里没有的链接，已拒绝整个结果；核实要点未更改。".into());
     }
     let ordinary = SCORE_HARMLESS
         .iter()
@@ -175,13 +213,17 @@ fn parse(plan: &TestPlan, context: &BriefContext, raw: &str) -> Result<BriefPrev
         "{} {} {} {}",
         context.lead, context.domain, context.product, context.country
     );
-    let urls = context
+    // Each source link and its site, plus the lead's domain.
+    let urls: BTreeSet<String> = context
         .sources
         .iter()
-        .map(|s| s.url.as_str())
-        .chain([context.domain.as_str()])
-        .collect::<Vec<_>>()
-        .join("\n");
+        .flat_map(|s| {
+            let link = normalize_link(&s.url);
+            let site = link.split('/').next().unwrap_or("").to_string();
+            [link, site]
+        })
+        .chain([normalize_link(&context.domain)])
+        .collect();
     let mut cited = BTreeSet::new();
     let mut observations = Vec::new();
     for o in &output.observations {
@@ -281,7 +323,8 @@ fn parse(plan: &TestPlan, context: &BriefContext, raw: &str) -> Result<BriefPrev
             .collect();
         parts.push(format!("来源：\n{}", sources.join("\n")));
     }
-    let body = parts.join("\n\n");
+    // Stored text uses "\n"; normalise first so an unedited brief is not seen as edited.
+    let body = parts.join("\n\n").replace("\r\n", "\n");
     if body.chars().count() > MAX_BODY {
         return Err(format!(
             "核实要点超过 {MAX_BODY} 字符，未采用。可显式重试。"
