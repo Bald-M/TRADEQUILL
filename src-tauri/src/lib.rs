@@ -1007,6 +1007,30 @@ async fn list_lead_reviews(
 }
 
 #[tauri::command]
+async fn add_lead_source(
+    app: tauri::AppHandle,
+    candidate_id: i64,
+    input: leads::evaluation::ManualSourceInput,
+) -> Result<leads::evaluation::SourceChange, String> {
+    catalog_task(app, move |dir| {
+        leads::evaluation::add_source(dir, candidate_id, input)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn delete_lead_source(
+    app: tauri::AppHandle,
+    candidate_id: i64,
+    source: leads::Evidence,
+) -> Result<leads::evaluation::SourceChange, String> {
+    catalog_task(app, move |dir| {
+        leads::evaluation::delete_source(dir, candidate_id, source)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn save_lead_review(
     app: tauri::AppHandle,
     candidate_id: i64,
@@ -1141,6 +1165,8 @@ pub fn run() {
             generate_lead_brief,
             save_lead_brief,
             clear_lead_brief,
+            add_lead_source,
+            delete_lead_source,
             save_lead_review,
             preview_lead_conversion,
             convert_lead,

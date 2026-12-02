@@ -2,16 +2,19 @@ import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
+import { DateTimeField } from "@/components/ui/date-time-field";
 import { SelectField } from "@/components/ui/select";
 import { ErrorNotice, Field } from "@/components/catalog/CatalogForms";
 import { ModelPreview } from "@/components/catalog/AnswerGeneration";
 import { catalogError } from "@/lib/catalog";
 import {
+  addLeadSource,
   buyerTypeLabels,
   convertLead,
   evaluateLead,
   formatTime,
   clearLeadBrief,
+  deleteLeadSource,
   generateLeadBrief,
   getLeadDefaultProfile,
   getLeadRules,
@@ -28,6 +31,8 @@ import {
   type LeadCriteria,
   type LeadBriefPreview,
   type LeadReview,
+  type LeadSourceChange,
+  type LeadSourceInput,
   type Priority,
   type RuleSet,
 } from "@/lib/leads";
@@ -37,11 +42,13 @@ export function LeadEvaluation({
   candidate,
   review,
   countries,
+  onCandidate,
   onChanged,
 }: {
   candidate: LeadCandidate;
   review: LeadReview | null;
   countries: [string, string][];
+  onCandidate: (candidate: LeadCandidate) => void;
   onChanged: (review: LeadReview) => void;
 }) {
   const [profile, setProfile] = useState<LeadCriteria | null>(
@@ -239,6 +246,18 @@ export function LeadEvaluation({
         )}
       </section>
 
+      <ManualSources
+        candidate={candidate}
+        busy={busy || modelBusy}
+        change={(label, work) =>
+          act(label, async () => {
+            const next = await work();
+            onCandidate(next.candidate);
+            return next.review;
+          })
+        }
+      />
+
       {assessment && evaluation && (
         <section aria-label="评估结果" className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -278,8 +297,9 @@ export function LeadEvaluation({
                     key={index}
                     className="break-words text-xs text-muted-foreground"
                   >
-                    来源：{c.title}｜<span className="break-all">{c.url}</span>
-                    ｜{formatTime(c.retrievedAt)}｜摘录：{c.excerpt}
+                    {c.manual ? "人工补充来源" : "来源"}：{c.title}｜
+                    <span className="break-all">{c.url || "无网址"}</span>｜
+                    {formatTime(c.retrievedAt)}｜摘录：{c.excerpt}
                   </p>
                 ))}
               </li>
@@ -486,6 +506,150 @@ export function LeadEvaluation({
   );
 }
 
+const emptySource: LeadSourceInput = {
+  title: "",
+  url: "",
+  excerpt: "",
+  observedOn: "",
+};
+
+/** Sources the user found elsewhere; the rules read them, models never do. */
+function ManualSources({
+  candidate,
+  busy,
+  change,
+}: {
+  candidate: LeadCandidate;
+  busy: boolean;
+  change: (
+    label: string,
+    work: () => Promise<LeadSourceChange>,
+  ) => Promise<void>;
+}) {
+  const [draft, setDraft] = useState(emptySource);
+  const [deleting, setDeleting] = useState<number | null>(null);
+  const id = `source-${candidate.id}`;
+  return (
+    <section aria-label="人工补充来源" className="space-y-2">
+      <p className="font-medium">人工补充来源</p>
+      <p className="text-xs leading-5 text-muted-foreground">
+        补充你自己查到的资料（展会名录、名片、官网等），参与规则评估并标明出处。规则按整词匹配，摘录请照抄原文。平台不打开网址，也不会发送给模型。
+      </p>
+      {candidate.manualSources.map((s, index) => (
+        <div
+          key={`${s.title}|${s.url}|${s.retrievedAt}|${s.description}`}
+          className="space-y-1 border-l-2 pl-3"
+        >
+          <p className="break-words">{s.title}</p>
+          <p className="break-all text-xs text-muted-foreground">
+            {s.url || "无网址"} · {s.retrievedAt}
+          </p>
+          <p className="whitespace-pre-wrap break-words text-xs leading-5 text-muted-foreground">
+            摘录：{s.description}
+          </p>
+          {deleting === index ? (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={busy}
+                onClick={() =>
+                  void change("补充来源已删除，请重新评估。", async () => {
+                    const next = await deleteLeadSource(candidate.id, s);
+                    setDeleting(null);
+                    return next;
+                  })
+                }
+              >
+                确认删除这条来源
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setDeleting(null)}
+              >
+                保留
+              </Button>
+            </div>
+          ) : (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              aria-label={`删除补充来源：${s.title}`}
+              onClick={() => setDeleting(index)}
+            >
+              删除
+            </Button>
+          )}
+        </div>
+      ))}
+      <details className="rounded-md border p-3">
+        <summary className="cursor-pointer text-sm font-medium">
+          补充一条来源
+        </summary>
+        <div className="mt-3 space-y-3">
+          <div className="grid gap-3 lg:grid-cols-3">
+            <Field id={`${id}-title`} label="来源名称">
+              <Input
+                id={`${id}-title`}
+                value={draft.title}
+                onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+              />
+            </Field>
+            <Field id={`${id}-url`} label="来源网址（可选）">
+              <Input
+                id={`${id}-url`}
+                value={draft.url}
+                onChange={(e) => setDraft({ ...draft, url: e.target.value })}
+              />
+            </Field>
+            <Field id={`${id}-date`} label="看到的日期">
+              <DateTimeField
+                id={`${id}-date`}
+                label="看到的日期"
+                value={draft.observedOn}
+                onChange={(observedOn) => setDraft({ ...draft, observedOn })}
+              />
+            </Field>
+          </div>
+          <Field
+            id={`${id}-excerpt`}
+            label="原文摘录"
+            hint="最多 1000 字符；请勿填写客户隐私。"
+          >
+            <Textarea
+              id={`${id}-excerpt`}
+              rows={3}
+              value={draft.excerpt}
+              onChange={(e) => setDraft({ ...draft, excerpt: e.target.value })}
+            />
+          </Field>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={
+              busy ||
+              !draft.title.trim() ||
+              !draft.excerpt.trim() ||
+              !draft.observedOn
+            }
+            onClick={() =>
+              void change("补充来源已保存，请重新评估。", async () => {
+                const next = await addLeadSource(candidate.id, draft);
+                setDraft(emptySource);
+                return next;
+              })
+            }
+          >
+            保存补充来源
+          </Button>
+        </div>
+      </details>
+    </section>
+  );
+}
+
 const noCatalogVersion = {};
 
 type Adopted = {
@@ -617,7 +781,7 @@ function LeadBrief({
           catalogVersion={noCatalogVersion}
           disabled={busy}
           canReview
-          intro="可选：让已配置的模型根据这条线索已保存的搜索摘要，列出摘要提到的内容、来源之间的不一致和下一步核实事项。发送：线索名称与网站域名、评估用的产品/国家/买家类型、各维度的规则结论（不含分数、分级和权重）、最新 40 条以内已保存搜索结果的标题、链接、摘要和检索时间。不发送人工优先级、理由、备注、客户资料或其他线索，不访问网站，不调用搜索。模型不打分，也不替你决定是否跟进。"
+          intro="可选：让已配置的模型根据这条线索已保存的搜索摘要，列出摘要提到的内容、来源之间的不一致和下一步核实事项。发送：线索名称与网站域名、评估用的产品/国家/买家类型、各维度的规则结论（不含分数、分级和权重）、最新 40 条以内已保存搜索结果的标题、链接、摘要和检索时间。不发送人工补充的来源、人工优先级、理由、备注、客户资料或其他线索，不访问网站，不调用搜索。模型不打分，也不替你决定是否跟进。"
           scope={
             <p>
               将发送这条线索最近一次评估（{formatTime(evaluation.evaluatedAt)}

@@ -608,6 +608,8 @@ export function LeadWorkspace() {
                         </p>
                         <p className="break-all text-xs text-muted-foreground">
                           {candidate.domain} · {candidate.evidenceCount} 条来源
+                          {candidate.manualSources.length > 0 &&
+                            ` + ${candidate.manualSources.length} 条人工补充`}
                           · 更新于 {formatTime(candidate.updatedAt)}
                         </p>
                       </div>
@@ -662,6 +664,14 @@ export function LeadWorkspace() {
                           candidate={candidate}
                           review={reviews.get(candidate.id) ?? null}
                           countries={countries}
+                          onCandidate={(next) =>
+                            setPool(
+                              (current) =>
+                                current?.map((c) =>
+                                  c.id === next.id ? next : c,
+                                ) ?? null,
+                            )
+                          }
                           onChanged={(next) =>
                             setReviews((current) =>
                               new Map(current).set(next.candidateId, next),

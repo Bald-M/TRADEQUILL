@@ -16,6 +16,8 @@ vi.mock("@/lib/leads", async (original) => ({
   saveLeadReview: vi.fn(),
   previewLeadConversion: vi.fn(),
   convertLead: vi.fn(),
+  addLeadSource: vi.fn(),
+  deleteLeadSource: vi.fn(),
   generateLeadBrief: vi.fn(),
   saveLeadBrief: vi.fn(),
   clearLeadBrief: vi.fn(),
@@ -57,6 +59,7 @@ const candidate: leads.LeadCandidate = {
   status: "saved",
   evidence: [],
   evidenceCount: 1,
+  manualSources: [],
   customerMatches: [],
   createdAt: "2026-11-30T03:01:00Z",
   updatedAt: "2026-11-30T03:01:00Z",
@@ -184,6 +187,7 @@ function Harness() {
       candidate={candidate}
       review={review}
       countries={[["DE", "Germany"]]}
+      onCandidate={vi.fn()}
       onChanged={setReview}
     />
   );
@@ -228,6 +232,7 @@ describe("LeadEvaluation", { timeout: 15_000 }, () => {
     render(
       <LeadEvaluation
         candidate={candidate}
+        onCandidate={vi.fn()}
         review={{
           ...evaluated,
           review: {
@@ -297,6 +302,7 @@ describe("LeadEvaluation", { timeout: 15_000 }, () => {
         candidate={candidate}
         review={withBrief}
         countries={[["DE", "Germany"]]}
+        onCandidate={vi.fn()}
         onChanged={vi.fn()}
       />,
     );
@@ -321,6 +327,7 @@ describe("LeadEvaluation", { timeout: 15_000 }, () => {
         candidate={candidate}
         review={null}
         countries={[["DE", "Germany"]]}
+        onCandidate={vi.fn()}
         onChanged={vi.fn()}
       />,
     );
@@ -335,6 +342,7 @@ describe("LeadEvaluation", { timeout: 15_000 }, () => {
           evaluation: { ...evaluated.evaluation!, stale: true },
         }}
         countries={[["DE", "Germany"]]}
+        onCandidate={vi.fn()}
         onChanged={vi.fn()}
       />,
     );
@@ -427,5 +435,83 @@ describe("LeadEvaluation", { timeout: 15_000 }, () => {
     );
     expect(await screen.findByLabelText("客户来源")).toHaveValue("线索智搜");
     expect(screen.getByLabelText("联系电话")).toHaveValue("");
+  });
+
+  it("adds and removes the user's own sources, keeping the input on failure", async () => {
+    const source: leads.LeadEvidence = {
+      title: "展会名录",
+      url: "",
+      description: "Importer of vacuum flasks",
+      retrievedAt: "2026-11-29",
+      query: "",
+      manual: true,
+    };
+    const stale = {
+      ...evaluated,
+      evaluation: { ...evaluated.evaluation!, stale: true },
+    };
+    function SourceHarness() {
+      const [lead, setLead] = useState(candidate);
+      const [review, setReview] = useState<leads.LeadReview | null>(evaluated);
+      return (
+        <LeadEvaluation
+          candidate={lead}
+          review={review}
+          countries={[["DE", "Germany"]]}
+          onCandidate={setLead}
+          onChanged={setReview}
+        />
+      );
+    }
+    render(<SourceHarness />);
+    await userEvent.click(
+      screen.getByText("补充一条来源", { selector: "summary" }),
+    );
+    const save = screen.getByRole("button", { name: "保存补充来源" });
+    expect(save).toBeDisabled();
+    await userEvent.type(screen.getByLabelText("来源名称"), "展会名录");
+    await userEvent.type(
+      screen.getByLabelText("原文摘录"),
+      "Importer of vacuum flasks",
+    );
+    await userEvent.type(screen.getByLabelText("看到的日期"), "2026-11-29");
+    vi.mocked(leads.addLeadSource).mockRejectedValueOnce(
+      "来源日期不能晚于今天。",
+    );
+    await userEvent.click(save);
+    expect(await screen.findByText(/来源日期不能晚于今天/)).toBeVisible();
+    expect(screen.getByLabelText("来源名称")).toHaveValue("展会名录");
+
+    vi.mocked(leads.addLeadSource).mockResolvedValueOnce({
+      candidate: { ...candidate, manualSources: [source] },
+      review: stale,
+    });
+    await userEvent.click(save);
+    expect(leads.addLeadSource).toHaveBeenLastCalledWith(9, {
+      title: "展会名录",
+      url: "",
+      excerpt: "Importer of vacuum flasks",
+      observedOn: "2026-11-29",
+    });
+    expect(
+      await screen.findByText("摘录：Importer of vacuum flasks"),
+    ).toBeVisible();
+    expect(screen.getByText(/评估已过期/)).toBeVisible();
+    expect(screen.getByLabelText("来源名称")).toHaveValue("");
+
+    vi.mocked(leads.deleteLeadSource).mockResolvedValueOnce({
+      candidate,
+      review: stale,
+    });
+    await userEvent.click(
+      screen.getByRole("button", { name: "删除补充来源：展会名录" }),
+    );
+    expect(leads.deleteLeadSource).not.toHaveBeenCalled();
+    await userEvent.click(
+      screen.getByRole("button", { name: "确认删除这条来源" }),
+    );
+    expect(leads.deleteLeadSource).toHaveBeenCalledWith(9, source);
+    expect(await screen.findByText(/补充来源已删除/)).toBeVisible();
+    expect(screen.queryByText("摘录：Importer of vacuum flasks")).toBeNull();
   });
 });
