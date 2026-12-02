@@ -1142,7 +1142,15 @@ function CellEditor({
               <PriceTiers
                 id={id}
                 tiers={cell.price.tiers ?? []}
-                onChange={(tiers) => set({ price: { ...cell.price!, tiers } })}
+                onChange={(tiers) =>
+                  set({
+                    price: {
+                      ...cell.price!,
+                      // Removing the last tier restores the original form.
+                      tiers: tiers.length ? tiers : undefined,
+                    },
+                  })
+                }
               />
             </div>
           ) : (
@@ -1242,6 +1250,8 @@ function PriceTiers({
   tiers: PriceTier[];
   onChange: (tiers: PriceTier[]) => void;
 }) {
+  const add = useRef<HTMLButtonElement>(null);
+  const full = tiers.length >= 9;
   const update = (index: number, change: Partial<PriceTier>) =>
     onChange(tiers.map((t, i) => (i === index ? { ...t, ...change } : t)));
   return (
@@ -1285,22 +1295,28 @@ function PriceTiers({
             type="button"
             size="sm"
             variant="ghost"
-            onClick={() => onChange(tiers.filter((_, i) => i !== index))}
+            onClick={() => {
+              onChange(tiers.filter((_, i) => i !== index));
+              add.current?.focus();
+            }}
           >
             删除第 {index + 2} 档
           </Button>
         </div>
       ))}
-      {tiers.length < 9 && (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          onClick={() => onChange([...tiers, { minQuantity: 0, amount: "" }])}
-        >
-          添加一档
-        </Button>
-      )}
+      <Button
+        ref={add}
+        type="button"
+        size="sm"
+        variant="outline"
+        className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
+        aria-disabled={full || undefined}
+        onClick={() => {
+          if (!full) onChange([...tiers, { minQuantity: 0, amount: "" }]);
+        }}
+      >
+        添加一档
+      </Button>
     </fieldset>
   );
 }

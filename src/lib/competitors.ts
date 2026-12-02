@@ -181,7 +181,9 @@ export function subjectLabel(subject: Subject): string {
 export function priceText(price: Price): string {
   const quantity =
     price.minQuantity === null ? "起订量未知" : `≥ ${price.minQuantity}`;
+  // A tier still being filled in is not shown as zero.
   const tiers = (price.tiers ?? [])
+    .filter((t) => t.minQuantity > 0 && t.amount.trim())
     .map((t) => `；≥ ${t.minQuantity}：${price.currency} ${t.amount}`)
     .join("");
   return `${price.currency} ${price.amount} / ${price.unit}（${quantity}，${price.terms}）${tiers}`;

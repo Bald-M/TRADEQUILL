@@ -959,7 +959,7 @@ fn tier(min_quantity: u64, amount: &str) -> PriceTier {
 
 #[test]
 fn quantity_tiers_are_validated_kept_and_decide_comparability() {
-    let dir = setup();
+    let dir = tempfile::tempdir().unwrap();
     let with = |first: Vec<PriceTier>, second: Vec<PriceTier>| {
         let mut r = report();
         r.cells[1].price.as_mut().unwrap().tiers = first;
@@ -978,6 +978,7 @@ fn quantity_tiers_are_validated_kept_and_decide_comparability() {
     assert!(saved.price_checks[0].comparable);
     let context = prepare_summary(dir.path().into(), saved.id, saved.revision).unwrap();
     assert!(context.cells[1].value.contains("起订 1000 为 2.8"));
+    assert!(context.cells[1].tiered && !context.cells[0].tiered);
 
     // One report with tiers and one without, or other quantities, is not the same basis.
     for other in [vec![], vec![tier(1000, "2.8"), tier(6000, "2.5")]] {
@@ -995,6 +996,7 @@ fn quantity_tiers_are_validated_kept_and_decide_comparability() {
             "tiers-key-00000004",
             with(vec![tier(2000, "2"), tier(1000, "3")], vec![]),
         ),
+        ("tiers-key-00000008", with(vec![tier(0, "2")], vec![])),
         ("tiers-key-00000005", with(vec![tier(1000, "0")], vec![])),
         ("tiers-key-00000006", with(vec![tier(1000, "x")], vec![])),
         (

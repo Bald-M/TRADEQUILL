@@ -438,6 +438,9 @@ fn normalize(mut report: Report) -> Result<Report, String> {
                 }
                 let mut previous = price.min_quantity;
                 for tier in &mut price.tiers {
+                    if tier.min_quantity == 0 {
+                        return Err(format!("{place}每一档都要填写大于 0 的起订数量。"));
+                    }
                     if previous.is_none_or(|q| tier.min_quantity <= q) {
                         return Err(format!(
                             "{place}填写数量阶梯时，第一档起订数量必填，各档数量需逐档增大。"
@@ -742,6 +745,9 @@ pub struct SummaryCell {
     pub price_not_comparable: bool,
     #[serde(skip)]
     pub is_price: bool,
+    /// The price lists several quantity tiers.
+    #[serde(skip)]
+    pub tiered: bool,
 }
 
 impl SummaryCell {
@@ -757,6 +763,7 @@ impl SummaryCell {
             flag: None,
             price_not_comparable: false,
             is_price: false,
+            tiered: false,
         }
     }
 }
@@ -859,6 +866,7 @@ pub fn prepare_summary(
                 price_not_comparable: dimension.kind == DimensionKind::Price
                     && not_comparable.contains(&cell.dimension),
                 is_price: dimension.kind == DimensionKind::Price,
+                tiered: cell.price.as_ref().is_some_and(|p| !p.tiers.is_empty()),
             }),
             (CellStatus::Unknown, _) => {
                 unknown_cells.push(format!("{subject} · {}", dimension.label))

@@ -232,6 +232,11 @@ describe("CompetitorWorkspace", { timeout: 15_000 }, () => {
       }),
     ).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "删除第 2 档" }));
+    expect(screen.getByRole("button", { name: "添加一档" })).toHaveFocus();
+    // A tier without numbers is not shown as zero, and removing it leaves no trace.
+    await userEvent.click(screen.getByRole("button", { name: "添加一档" }));
+    expect(screen.queryByRole("button", { name: /≥ 0/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "删除第 3 档" }));
     await userEvent.click(screen.getByRole("button", { name: "保存报告" }));
     const input = vi.mocked(api.saveCompetitorReport).mock.calls[0][0];
     expect(input.report.cells[0].price).toMatchObject({
