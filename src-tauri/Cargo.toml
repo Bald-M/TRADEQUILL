@@ -40,6 +40,10 @@ fs2 = "0.4"
 tauri-plugin-clipboard-manager = "=2.3.2"
 
 
+[workspace]
+members = ["amazon-core"]
+default-members = [".", "amazon-core"]
+
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
 codegen-units = 1
