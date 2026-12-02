@@ -4,7 +4,7 @@
 //! plain-text titles, links and snippets; websites are never opened. A cell may cite a
 //! snapshot only with an exact excerpt of one of its results.
 
-use super::{subject_label, Cell, CellStatus, Evidence, EvidenceKind, Report};
+use super::{subject_label, Cell, CellStatus, Evidence, EvidenceKind, Report, Subject};
 use crate::{
     ai::generation::is_whole_excerpt,
     catalog::{db_error, open_catalog},
@@ -17,6 +17,8 @@ use std::path::PathBuf;
 
 const RESULTS_PER_SEARCH: usize = 10;
 const MAX_QUERY_CHARS: usize = 300;
+/// Brave accepts at most 50 words per query.
+const MAX_QUERY_WORDS: usize = 50;
 /// Older snapshots are dropped; evidence already saved in a report keeps its excerpt.
 const MAX_SNAPSHOTS: i64 = 100;
 const RECENT_SNAPSHOTS: i64 = 20;
@@ -27,6 +29,17 @@ pub struct SubjectInput {
     pub name: String,
     pub model: String,
     pub company: String,
+}
+
+impl SubjectInput {
+    /// Trimmed and checked; the three together identify whose results a search is.
+    fn checked(&self) -> Result<Self, String> {
+        Ok(Self {
+            name: field(&self.name, "对象名称", true)?,
+            model: field(&self.model, "型号", false)?,
+            company: field(&self.company, "企业", false)?,
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -43,17 +56,21 @@ pub struct SnapshotResult {
     pub title: String,
     pub url: String,
     pub description: String,
+    /// A platform or directory page, which is not one company's own site.
+    pub directory: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub id: i64,
-    pub subject: String,
+    pub name: String,
+    pub model: String,
+    pub company: String,
     pub query: String,
     pub retrieved_at: String,
     pub results: Vec<SnapshotResult>,
-    /// Results dropped because their link was not a public https page.
+    /// Rows dropped for having no title, no public https link, or being over the limit.
     pub omitted_results: usize,
 }
 
@@ -62,7 +79,9 @@ pub(crate) fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute_batch(
         "CREATE TABLE competitor_searches (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            subject TEXT NOT NULL,
+            name TEXT NOT NULL,
+            model TEXT NOT NULL,
+            company TEXT NOT NULL,
             query TEXT NOT NULL,
             retrieved_at TEXT NOT NULL,
             results TEXT NOT NULL,
@@ -86,10 +105,16 @@ fn field(value: &str, label: &str, required: bool) -> Result<String, String> {
 fn term(value: &str) -> String {
     let clean: String = value
         .chars()
-        .map(|c| if c == '"' { ' ' } else { c })
+        .map(|c| {
+            if matches!(c, '"' | '“' | '”') {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect();
     let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
-    let clean = clean.trim_start_matches('-').trim().to_string();
+    let clean = clean.trim_start_matches('-').trim();
     if clean.is_empty() {
         String::new()
     } else {
@@ -97,12 +122,20 @@ fn term(value: &str) -> String {
     }
 }
 
+fn check_length(query: &str) -> Result<(), String> {
+    if query.chars().count() > MAX_QUERY_CHARS || query.split_whitespace().count() > MAX_QUERY_WORDS
+    {
+        return Err(format!(
+            "搜索语句不能超过 {MAX_QUERY_CHARS} 字符或 {MAX_QUERY_WORDS} 个词，请缩短。"
+        ));
+    }
+    Ok(())
+}
+
 pub fn build_query(subject: &SubjectInput) -> Result<String, String> {
-    let name = field(&subject.name, "对象名称", true)?;
-    let model = field(&subject.model, "型号", false)?;
-    let company = field(&subject.company, "企业", false)?;
-    let query = [name, model, company]
-        .iter()
+    let subject = subject.checked()?;
+    let query = [&subject.name, &subject.model, &subject.company]
+        .into_iter()
         .map(|part| term(part))
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
@@ -110,25 +143,17 @@ pub fn build_query(subject: &SubjectInput) -> Result<String, String> {
     if query.is_empty() {
         return Err("对象名称里没有可搜索的文字。".into());
     }
-    if query.chars().count() > MAX_QUERY_CHARS {
-        return Err(format!(
-            "生成的搜索语句超过 {MAX_QUERY_CHARS} 字符，请缩短名称或企业。"
-        ));
-    }
+    check_length(&query)?;
     Ok(query)
 }
 
-pub fn web_query(input: &CompetitorSearchInput) -> Result<(String, WebQuery), String> {
-    let subject = subject_text(&input.subject)?;
+pub fn web_query(input: &CompetitorSearchInput) -> Result<(SubjectInput, WebQuery), String> {
+    let subject = input.subject.checked()?;
     let query = input.query.trim();
-    if query.is_empty()
-        || query.chars().count() > MAX_QUERY_CHARS
-        || query.chars().any(char::is_control)
-    {
-        return Err(format!(
-            "搜索语句不能为空，不能超过 {MAX_QUERY_CHARS} 字符或换行。"
-        ));
+    if query.is_empty() || query.chars().any(char::is_control) {
+        return Err("搜索语句不能为空或换行。".into());
     }
+    check_length(query)?;
     Ok((
         subject,
         WebQuery {
@@ -140,20 +165,10 @@ pub fn web_query(input: &CompetitorSearchInput) -> Result<(String, WebQuery), St
     ))
 }
 
-fn subject_text(subject: &SubjectInput) -> Result<String, String> {
-    let name = field(&subject.name, "对象名称", true)?;
-    let model = field(&subject.model, "型号", false)?;
-    Ok(if model.is_empty() {
-        name
-    } else {
-        format!("{name} {model}")
-    })
-}
-
 /// Saves a completed search and returns it with its new id.
 pub fn record(
     dir: PathBuf,
-    subject: String,
+    subject: SubjectInput,
     query: String,
     report: SearchReport,
 ) -> Result<Snapshot, String> {
@@ -163,16 +178,20 @@ pub fn record(
         .into_iter()
         .map(|r| SnapshotResult {
             title: plain_text(&r.title),
-            url: r.url,
+            directory: crate::leads::is_directory(&r.url),
             description: plain_text(&r.description),
+            url: r.url,
         })
         .collect();
     let tx = conn.transaction().map_err(db_error)?;
     tx.execute(
-        "INSERT INTO competitor_searches(subject,query,retrieved_at,results,omitted_results)
-         VALUES(?1,?2,?3,?4,?5)",
+        "INSERT INTO competitor_searches
+           (name,model,company,query,retrieved_at,results,omitted_results)
+         VALUES(?1,?2,?3,?4,?5,?6,?7)",
         params![
-            subject,
+            subject.name,
+            subject.model,
+            subject.company,
             query,
             report.retrieved_at,
             serde_json::to_string(&results).map_err(|_| "无法保存搜索结果。")?,
@@ -194,31 +213,32 @@ pub fn record(
 
 fn read(conn: &Connection, id: i64) -> Result<Option<Snapshot>, String> {
     conn.query_row(
-        "SELECT id,subject,query,retrieved_at,results,omitted_results FROM competitor_searches
-         WHERE id=?1",
+        "SELECT id,name,model,company,query,retrieved_at,omitted_results,results
+         FROM competitor_searches WHERE id=?1",
         [id],
         |r| {
             Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, i64>(5)?,
+                Snapshot {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    model: r.get(2)?,
+                    company: r.get(3)?,
+                    query: r.get(4)?,
+                    retrieved_at: r.get(5)?,
+                    omitted_results: usize::try_from(r.get::<_, i64>(6)?).unwrap_or(0),
+                    results: Vec::new(),
+                },
+                r.get::<_, String>(7)?,
             ))
         },
     )
     .optional()
     .map_err(db_error)?
-    .map(|(id, subject, query, retrieved_at, results, omitted)| {
+    .map(|(snapshot, results)| {
         Ok(Snapshot {
-            id,
-            subject,
-            query,
-            retrieved_at,
             results: serde_json::from_str(&results)
                 .map_err(|_| "已保存的搜索结果无法读取。".to_string())?,
-            omitted_results: usize::try_from(omitted).unwrap_or(0),
+            ..snapshot
         })
     })
     .transpose()
@@ -252,9 +272,9 @@ pub fn local_date(retrieved_at: &str) -> Option<String> {
         })
 }
 
-/// Checks cells that cite a saved search: the excerpt must come from the cited result
-/// and the date must be the search date. A citation already saved in this report
-/// stays valid after its snapshot is dropped.
+/// Checks cells that cite a saved search: it must be a search for that very subject, the
+/// excerpt must come from the cited result and the date must be the search date. A
+/// citation already saved for the same subject stays valid after its snapshot is dropped.
 pub fn verify_citations(
     tx: &Connection,
     report: &Report,
@@ -268,7 +288,10 @@ pub fn verify_citations(
         else {
             continue;
         };
-        if previous.is_some_and(|p| already_saved(p, evidence)) {
+        let Some(subject) = report.subjects.get(cell.subject) else {
+            continue;
+        };
+        if previous.is_some_and(|p| already_saved(p, cell, subject, evidence)) {
             continue;
         }
         let place = place(report, cell);
@@ -278,31 +301,53 @@ pub fn verify_citations(
         let snapshot = read(tx, id)?.ok_or(format!(
             "{place}引用的搜索记录已被清理，请重新搜索后引用，或改用其他证据类型。"
         ))?;
-        let result = snapshot
+        if !same_identity(
+            (&snapshot.name, &snapshot.model, &snapshot.company),
+            subject,
+        ) {
+            return Err(format!(
+                "{place}引用的搜索不是针对这个对象（名称、型号、企业须一致），请重新搜索后引用。"
+            ));
+        }
+        let same_link: Vec<&SnapshotResult> = snapshot
             .results
             .iter()
-            .find(|r| r.url == evidence.source)
-            .ok_or(format!("{place}的来源链接不在所引的搜索结果里。"))?;
-        if !is_whole_excerpt(&result.title, &evidence.excerpt)
-            && !is_whole_excerpt(&result.description, &evidence.excerpt)
-        {
+            .filter(|r| r.url == evidence.source)
+            .collect();
+        if same_link.is_empty() {
+            return Err(format!("{place}的来源链接不在所引的搜索结果里。"));
+        }
+        if !same_link.iter().any(|r| {
+            is_whole_excerpt(&r.title, &evidence.excerpt)
+                || is_whole_excerpt(&r.description, &evidence.excerpt)
+        }) {
             return Err(format!(
                 "{place}的摘录不是所引搜索结果的原文，请重新引用，或改用其他证据类型。"
             ));
         }
-        if local_date(&snapshot.retrieved_at).as_deref() != Some(evidence.observed_on.as_str()) {
-            return Err(format!("{place}的日期必须是该次搜索的日期。"));
+        let day = local_date(&snapshot.retrieved_at).unwrap_or_default();
+        if day != evidence.observed_on {
+            return Err(format!("{place}的日期必须是该次搜索的日期 {day}。"));
         }
     }
     Ok(())
 }
 
-fn already_saved(previous: &Report, evidence: &Evidence) -> bool {
-    previous
-        .cells
-        .iter()
-        .filter_map(|c| c.evidence.as_ref())
-        .any(|e| e == evidence)
+fn same_identity((name, model, company): (&str, &str, &str), subject: &Subject) -> bool {
+    name == subject.name && model == subject.model && company == subject.company
+}
+
+/// The same citation was saved for this subject: at the same position (it may have been
+/// renamed since) or under the same identity (other subjects may have been removed).
+fn already_saved(previous: &Report, cell: &Cell, subject: &Subject, evidence: &Evidence) -> bool {
+    previous.cells.iter().any(|c| {
+        c.evidence.as_ref() == Some(evidence)
+            && (c.subject == cell.subject
+                || previous
+                    .subjects
+                    .get(c.subject)
+                    .is_some_and(|s| same_identity((&s.name, &s.model, &s.company), subject)))
+    })
 }
 
 fn place(report: &Report, cell: &Cell) -> String {

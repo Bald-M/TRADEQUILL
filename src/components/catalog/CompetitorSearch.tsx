@@ -10,10 +10,35 @@ import {
   type CompetitorSearch as Snapshot,
   type SearchSubject,
 } from "@/lib/competitors";
-import { cancelSearchTest } from "@/lib/search";
+import {
+  cancelSearchTest,
+  getSearchStatus,
+  type SearchStatus,
+} from "@/lib/search";
 import { ErrorNotice, Field } from "./CatalogForms";
 
 type Result = Snapshot["results"][number];
+
+/** Why a search cannot be sent yet, or an empty string. */
+function notReady(status: SearchStatus | null) {
+  if (!status) return "";
+  if (status.settingsError) return status.settingsError;
+  if (status.credentialError) return status.credentialError;
+  if (!status.settings.enabled)
+    return "公开搜索未启用。请在设置中启用 Brave Search 并保存 API Key。";
+  if (!status.credentialStored)
+    return "尚未保存 Brave Search API Key。请先在设置中保存。";
+  return "";
+}
+
+/** The site of a result link, which is what identifies a company. */
+function siteOf(url: string) {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return "";
+  }
+}
 
 /**
  * Public search for one competitor: review the query, send it, confirm the company from
@@ -22,15 +47,21 @@ type Result = Snapshot["results"][number];
 export function CompetitorSearch({
   subject,
   disabled,
+  replacesSource = false,
   onSetWebsite,
   onCite,
 }: {
   subject: SearchSubject;
   disabled: boolean;
-  onSetWebsite?: (url: string) => void;
+  /** Citing would replace a source the user already entered. */
+  replacesSource?: boolean;
+  onSetWebsite: (site: string) => void;
   onCite?: (result: Result, snapshot: Snapshot) => void;
 }) {
-  const label = [subject.name, subject.model].filter(Boolean).join(" ").trim();
+  const name = subject.name.trim();
+  const model = subject.model.trim();
+  const company = subject.company.trim();
+  const label = [name, model, company].filter(Boolean).join(" · ");
   const [query, setQuery] = useState("");
   const [edited, setEdited] = useState(false);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -38,43 +69,59 @@ export function CompetitorSearch({
   const [running, setRunning] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [status, setStatus] = useState<SearchStatus | null>(null);
   const request = useRef(0);
   const active = useRef(false);
-  const subjectKey = JSON.stringify(subject);
 
-  // A different competitor starts from its own query and saved searches.
+  useEffect(() => {
+    getSearchStatus().then(setStatus, (failure: unknown) =>
+      setError(catalogError(failure)),
+    );
+  }, []);
+
+  // A different competitor starts from its own query and saved searches. Editing the
+  // competitor while a search runs cancels it, so nothing it returns is kept.
   useEffect(() => {
     const id = ++request.current;
+    setRunning(false);
     setSnapshot(null);
+    setHistory([]);
     setError("");
     setMessage("");
     setEdited(false);
     setQuery("");
-    if (subject.name.trim())
-      previewCompetitorQuery(subject).then(
-        (next) => id === request.current && setQuery(next),
+    // Let a name finish being typed before reading its query and searches.
+    const timer = setTimeout(() => {
+      if (name)
+        previewCompetitorQuery({ name, model, company }).then(
+          (next) => id === request.current && setQuery(next),
+          (failure: unknown) =>
+            id === request.current && setError(catalogError(failure)),
+        );
+      listCompetitorSearches().then(
+        (list) => {
+          if (id !== request.current) return;
+          const own = list.filter(
+            (s) =>
+              s.name === name && s.model === model && s.company === company,
+          );
+          setHistory(own);
+          setSnapshot(own[0] ?? null);
+        },
         (failure: unknown) =>
-          id === request.current && setError(catalogError(failure)),
+          id === request.current &&
+          setError(`已保存的搜索读取失败：${catalogError(failure)}`),
       );
-    listCompetitorSearches().then(
-      (list) => {
-        if (id !== request.current) return;
-        const own = list.filter((s) => s.subject === label);
-        setHistory(own);
-        setSnapshot(own[0] ?? null);
-      },
-      () => {},
-    );
+    }, 300);
     return () => {
+      clearTimeout(timer);
       request.current += 1;
       if (active.current) {
         active.current = false;
         void cancelSearchTest().catch(() => false);
       }
     };
-    // The key covers every field the query is built from.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [subjectKey]);
+  }, [name, model, company]);
 
   const run = async () => {
     const id = ++request.current;
@@ -83,7 +130,10 @@ export function CompetitorSearch({
     setError("");
     setMessage("");
     try {
-      const next = await searchCompetitor({ subject, query });
+      const next = await searchCompetitor({
+        subject: { name, model, company },
+        query,
+      });
       if (id !== request.current) return;
       setSnapshot(next);
       setHistory((current) => [next, ...current]);
@@ -102,15 +152,31 @@ export function CompetitorSearch({
     }
   };
 
+  const restoreQuery = async () => {
+    const id = request.current;
+    try {
+      const next = await previewCompetitorQuery({ name, model, company });
+      if (id !== request.current) return;
+      setQuery(next);
+      setEdited(false);
+    } catch (failure) {
+      if (id === request.current) setError(catalogError(failure));
+    }
+  };
+
+  const blocked = notReady(status);
+
   return (
     <section
       aria-label={`公开搜索：${label || "未命名对象"}`}
       className="space-y-3 rounded-md border p-3"
     >
       <p className="text-xs leading-6 text-muted-foreground">
-        只把下面的搜索语句发给设置中启用的 Brave 公开搜索（最多 10
-        条结果），不发送报告、价格或客户资料，不打开网页。结果是搜索摘要，未读取网站；同名企业或型号请逐条核对。
+        只把下面的搜索语句（默认含名称、型号和企业）发给设置中启用的 Brave
+        公开搜索，最多 10
+        条结果；不发送报告、价格或客户资料，不打开网页。每次搜索可能消耗配额或产生费用，以服务商为准。结果是搜索摘要，未读取网站；同名企业或型号请逐条核对。
       </p>
+      {blocked && <p className="text-sm">{blocked}</p>}
       <Field id="competitor-query" label="搜索语句">
         <Input
           id="competitor-query"
@@ -126,7 +192,7 @@ export function CompetitorSearch({
         <Button
           type="button"
           size="sm"
-          disabled={disabled || running || !query.trim()}
+          disabled={disabled || running || !query.trim() || blocked !== ""}
           onClick={() => void run()}
         >
           {running ? "正在搜索…" : "发送搜索"}
@@ -151,15 +217,7 @@ export function CompetitorSearch({
             size="sm"
             variant="ghost"
             disabled={disabled || running}
-            onClick={() =>
-              void previewCompetitorQuery(subject).then(
-                (next) => {
-                  setQuery(next);
-                  setEdited(false);
-                },
-                (failure: unknown) => setError(catalogError(failure)),
-              )
-            }
+            onClick={() => void restoreQuery()}
           >
             恢复默认语句
           </Button>
@@ -194,48 +252,64 @@ export function CompetitorSearch({
           <p className="text-xs text-muted-foreground">
             语句：{snapshot.query} · 检索于 {searchDate(snapshot.retrievedAt)}
             {snapshot.omittedResults > 0 &&
-              ` · 已省略 ${snapshot.omittedResults} 条非公开网页`}
+              ` · 已省略 ${snapshot.omittedResults} 条（超出数量、无标题或不是公开 https 网页）`}
           </p>
           {snapshot.results.length === 0 && (
             <p className="text-sm">没有结果。</p>
           )}
           <ul className="space-y-2">
-            {snapshot.results.map((result) => (
-              <li
-                key={result.url}
-                className="space-y-1 rounded-md border p-2 text-sm"
-              >
-                <p className="break-words font-medium">{result.title}</p>
-                <p className="break-all text-xs text-muted-foreground">
-                  {result.url}（搜索摘要，未读取网站）
-                </p>
-                <p className="break-words">{result.description}</p>
-                <div className="flex flex-wrap gap-2">
-                  {onSetWebsite && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={disabled}
-                      onClick={() => onSetWebsite(result.url)}
-                    >
-                      设为该对象网址
-                    </Button>
-                  )}
-                  {onCite && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={disabled}
-                      onClick={() => onCite(result, snapshot)}
-                    >
-                      引用到此单元格
-                    </Button>
-                  )}
-                </div>
-              </li>
-            ))}
+            {snapshot.results.map((result, index) => {
+              const site = siteOf(result.url);
+              return (
+                <li
+                  key={`${index}-${result.url}`}
+                  className="space-y-1 rounded-md border p-2 text-sm"
+                >
+                  <p className="break-words font-medium">{result.title}</p>
+                  <p className="break-all text-xs text-muted-foreground">
+                    {result.url}（搜索摘要，未读取网站
+                    {result.directory && "；平台或目录网站，不代表单个企业"}）
+                  </p>
+                  <p className="break-words">{result.description}</p>
+                  <div className="flex flex-wrap gap-2">
+                    {site && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={disabled || result.directory}
+                        onClick={() => {
+                          onSetWebsite(site);
+                          setMessage(
+                            `已把 ${site} 填为该对象网址，保存报告后生效。`,
+                          );
+                        }}
+                      >
+                        设为该对象网址
+                      </Button>
+                    )}
+                    {onCite && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={disabled}
+                        onClick={() => {
+                          onCite(result, snapshot);
+                          setMessage(
+                            "已引用到此单元格，请核对内容与摘录一致；保存报告时平台核对摘录。",
+                          );
+                        }}
+                      >
+                        {replacesSource
+                          ? "替换现有来源并引用"
+                          : "引用到此单元格"}
+                      </Button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         </div>
       )}

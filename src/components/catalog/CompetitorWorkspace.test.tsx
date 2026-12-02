@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import * as api from "@/lib/competitors";
 import { cancelAiTest, getAiStatus, type AiStatus } from "@/lib/ai";
-import { cancelSearchTest } from "@/lib/search";
+import { cancelSearchTest, getSearchStatus } from "@/lib/search";
 import type { ProductRecord } from "@/lib/catalog";
 import { chooseSelectOption } from "@/test/select";
 import { CompetitorWorkspace } from "./CompetitorWorkspace";
@@ -26,6 +26,7 @@ vi.mock("@/lib/competitors", async (original) => ({
 vi.mock("@/lib/search", async (original) => ({
   ...(await original<typeof import("@/lib/search")>()),
   cancelSearchTest: vi.fn(),
+  getSearchStatus: vi.fn(),
 }));
 vi.mock("@/lib/ai", async (original) => ({
   ...(await original<typeof import("@/lib/ai")>()),
@@ -33,6 +34,15 @@ vi.mock("@/lib/ai", async (original) => ({
   cancelAiTest: vi.fn(),
 }));
 
+const searchReady = {
+  settings: { enabled: true },
+  settingsError: null,
+  credentialStored: true,
+  credentialError: null,
+  testRunning: false,
+  endpoint: "https://api.search.brave.com/res/v1/web/search",
+  testQuery: "Brave Search API documentation",
+};
 const modelStatus: AiStatus = {
   settings: { enabled: true, provider: "deepseek", model: "synthetic-model" },
   credentials: [
@@ -135,6 +145,7 @@ beforeEach(() => {
   vi.mocked(api.listCompetitorSearches).mockResolvedValue([]);
   vi.mocked(api.searchCompetitor).mockReset();
   vi.mocked(cancelSearchTest).mockResolvedValue(true);
+  vi.mocked(getSearchStatus).mockResolvedValue(searchReady);
 });
 afterEach(() => {
   cleanup();
@@ -408,7 +419,9 @@ describe("CompetitorWorkspace", { timeout: 15_000 }, () => {
   it("searches with a reviewed query, confirms the website and quotes a snippet as evidence", async () => {
     const snapshot: api.CompetitorSearch = {
       id: 5,
-      subject: "竞品 A A-500",
+      name: "竞品 A",
+      model: "A-500",
+      company: "",
       query: '"竞品 A" "A-500" flask',
       retrievedAt: "2026-11-30T04:00:00Z",
       results: [
@@ -416,6 +429,13 @@ describe("CompetitorWorkspace", { timeout: 15_000 }, () => {
           title: "Competitor A flask",
           url: "https://competitor-a.example/flask",
           description: "Capacity 500 mL, MOQ 1,000 pcs.",
+          directory: false,
+        },
+        {
+          title: "A on Alibaba",
+          url: "https://www.alibaba.com/a",
+          description: "Listing",
+          directory: true,
         },
       ],
       omittedResults: 1,
@@ -428,8 +448,7 @@ describe("CompetitorWorkspace", { timeout: 15_000 }, () => {
     );
     await userEvent.click(screen.getByRole("button", { name: /500 mL/ }));
     await userEvent.click(screen.getByText("从公开搜索引用"));
-    const query = await screen.findByLabelText("搜索语句");
-    expect(query).toHaveValue('"竞品 A" "A-500"');
+    const query = await screen.findByDisplayValue('"竞品 A" "A-500"');
     // Nothing is sent until the user sends the reviewed query.
     expect(api.searchCompetitor).not.toHaveBeenCalled();
     await userEvent.type(query, " flask");
@@ -439,16 +458,22 @@ describe("CompetitorWorkspace", { timeout: 15_000 }, () => {
       query: '"竞品 A" "A-500" flask',
     });
     expect(await screen.findByText("Competitor A flask")).toBeVisible();
-    expect(screen.getByText(/已省略 1 条非公开网页/)).toBeVisible();
+    expect(screen.getByText(/已省略 1 条（超出数量/)).toBeVisible();
 
     await userEvent.click(
-      screen.getByRole("button", { name: "设为该对象网址" }),
+      screen.getAllByRole("button", { name: "设为该对象网址" })[0],
     );
+    // The site is recorded, not the long page link.
     expect(screen.getByLabelText("公开网址（仅记录）")).toHaveValue(
-      "https://competitor-a.example/flask",
+      "https://competitor-a.example",
     );
+    expect(screen.getByText(/平台或目录网站，不代表单个企业/)).toBeVisible();
+    expect(
+      screen.getAllByRole("button", { name: "设为该对象网址" })[1],
+    ).toBeDisabled();
+    // The cell already has a typed source, so citing says it replaces it.
     await userEvent.click(
-      screen.getByRole("button", { name: "引用到此单元格" }),
+      screen.getAllByRole("button", { name: "替换现有来源并引用" })[0],
     );
     expect(
       screen.getByRole("combobox", { name: "证据类型" }),
@@ -465,7 +490,44 @@ describe("CompetitorWorkspace", { timeout: 15_000 }, () => {
       observedOn: api.searchDate("2026-11-30T04:00:00Z"),
       searchId: 5,
     });
-    expect(sent.subjects[1].website).toBe("https://competitor-a.example/flask");
+    expect(sent.subjects[1].website).toBe("https://competitor-a.example");
+  });
+
+  it("says why a search cannot be sent and never gets stuck when the competitor is edited", async () => {
+    vi.mocked(api.listCompetitorReports).mockResolvedValue([saved]);
+    vi.mocked(getSearchStatus).mockResolvedValueOnce({
+      ...searchReady,
+      credentialStored: false,
+    });
+    const first = render(
+      <CompetitorWorkspace products={products} onEditing={vi.fn()} />,
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "打开编辑" }),
+    );
+    await userEvent.click(screen.getByText("公开搜索：确认企业和网址"));
+    expect(
+      await screen.findByText(/尚未保存 Brave Search API Key/),
+    ).toBeVisible();
+    await screen.findByDisplayValue('"竞品 A" "A-500"');
+    expect(screen.getByRole("button", { name: "发送搜索" })).toBeDisabled();
+    first.unmount();
+
+    vi.mocked(api.searchCompetitor).mockReturnValue(new Promise(() => {}));
+    render(<CompetitorWorkspace products={products} onEditing={vi.fn()} />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "打开编辑" }),
+    );
+    await userEvent.click(screen.getByText("公开搜索：确认企业和网址"));
+    await screen.findByDisplayValue('"竞品 A" "A-500"');
+    await userEvent.click(screen.getByRole("button", { name: "发送搜索" }));
+    expect(screen.getByRole("button", { name: "正在搜索…" })).toBeDisabled();
+    await userEvent.type(screen.getAllByLabelText("企业")[1], "X 公司");
+    expect(cancelSearchTest).toHaveBeenCalled();
+    expect(
+      await screen.findByRole("button", { name: "发送搜索" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("button", { name: "取消搜索" })).toBeNull();
   });
 
   it("keeps the query when a search fails and can be cancelled", async () => {

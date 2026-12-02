@@ -7,7 +7,7 @@
 - 厂商：DeepSeek、ChatGPT（OpenAI）、Claude（Anthropic），设置页每家一个页签。各页签分别保存 API Key；一次只启用一家（页签上标「使用中」）。只查看或在其他页签保存 Key 不改变使用中的厂商，选好模型后点「保存并改用」才切换。
 - 只连接厂商官方地址，不支持自定义接口地址或本机模型：DeepSeek `https://api.deepseek.com`，OpenAI `https://api.openai.com/v1`，Anthropic `https://api.anthropic.com`。
 - 旧版「OpenAI 兼容接口」设置打开为 ChatGPT 页签，原接口地址不再使用；旧凭据存在另一个钥匙串账户（`openai-compatible`），需要重新保存 OpenAI Key；在 ChatGPT 页签清除 Key 时一并删除该旧凭据。
-- 公开搜索首个适配器为 Brave Search API，与模型服务分开启用、保存凭据和测试。连接测试之外，[线索智搜](lead-search.md)使用同一配置、限额与取消机制发送用户确认的搜索语句；仍不读取网页正文，也不自动建立客户。
+- 公开搜索首个适配器为 Brave Search API，与模型服务分开启用、保存凭据和测试。连接测试之外，[线索智搜](lead-search.md)和[竞品公开搜索](competitor-analysis.md#公开搜索取证)使用同一配置、限额与取消机制发送用户确认的搜索语句；仍不读取网页正文，也不自动建立客户。
 - 默认关闭。未启用时应用不发起模型调用或连接测试，不扫描客户或资料；唯一例外是下文「模型列表」中由用户操作触发、只带 Key 的列表读取。
 
 ## 存储

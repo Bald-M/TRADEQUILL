@@ -306,6 +306,12 @@ fn restores_all_business_tables_pdf_versions_history_and_attachment_hashes() {
         [],
     )
     .unwrap();
+    db.execute(
+        "INSERT INTO competitor_searches(name,model,company,query,retrieved_at,results,omitted_results)
+         VALUES('qa','','','q','2026-12-02T00:00:00Z','[]',0)",
+        [],
+    )
+    .unwrap();
     drop(db);
     let expected = business_tables(data.path());
     assert_eq!(
@@ -315,6 +321,7 @@ fn restores_all_business_tables_pdf_versions_history_and_attachment_hashes() {
     );
     assert_eq!(expected["competitor_reports"].len(), 1);
     assert_eq!(expected["knowledge_answers"].len(), 1);
+    assert_eq!(expected["competitor_searches"].len(), 1);
     let expected_files = attachment_hashes(&data.path().join(ATTACHMENTS));
     let output = tempfile::tempdir().unwrap();
     let archive = output

@@ -315,10 +315,18 @@ export async function generateCompetitorSummary(input: {
 /** One saved public search; results are plain text and never opened. */
 export interface CompetitorSearch {
   id: number;
-  subject: string;
+  name: string;
+  model: string;
+  company: string;
   query: string;
   retrievedAt: string;
-  results: { title: string; url: string; description: string }[];
+  results: {
+    title: string;
+    url: string;
+    description: string;
+    /** A platform or directory page, not one company's own site. */
+    directory: boolean;
+  }[];
   omittedResults: number;
 }
 

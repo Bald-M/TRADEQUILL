@@ -361,7 +361,10 @@ fn normalize(mut report: Report) -> Result<Report, String> {
             evidence.search_id = None;
         }
         // A search result's link may be longer than a hand-typed source.
-        let source_limit = if snippet { 2048 } else { 300 };
+        // A citation's link stays valid when the user later changes its evidence kind.
+        let link = url::Url::parse(evidence.source.trim())
+            .is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
+        let source_limit = if link { 2048 } else { 300 };
         evidence.source = text(
             &evidence.source,
             &format!("{place}来源"),
@@ -587,11 +590,15 @@ pub fn save_report(dir: PathBuf, input: SaveInput) -> Result<ReportView, String>
             return view(&tx, id);
         }
     }
-    let previous = match input.id {
-        Some(id) => view(&tx, id).ok().map(|v| v.report),
-        None => None,
-    };
-    search::verify_citations(&tx, &report, previous.as_ref())?;
+    let previous = input.id.and_then(|id| view(&tx, id).ok());
+    // A stale or deleted report is refused by the update below with its own message.
+    let current = input.id.is_none()
+        || previous
+            .as_ref()
+            .is_some_and(|v| Some(v.revision) == input.expected_revision);
+    if current {
+        search::verify_citations(&tx, &report, previous.as_ref().map(|v| &v.report))?;
+    }
     // Archive facts must match the archive at save time; later drift is flagged on read.
     if let Some(product_id) = report.subjects.iter().find_map(|s| s.product_id) {
         let facts = archive_facts(&tx, product_id)?;
