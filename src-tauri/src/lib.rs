@@ -921,6 +921,31 @@ async fn list_competitor_searches(
     catalog_task(app, catalog::competitors::search::list).await
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LeadQueryInput {
+    request: String,
+    expected_settings: ai::AiSettings,
+}
+
+#[tauri::command]
+async fn parse_lead_request(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, ai::AiRuntime>,
+    input: LeadQueryInput,
+) -> Result<ai::generation::lead_query::QueryPreview, String> {
+    ai::generation::lead_query::run(&runtime, async move {
+        let context = ai::generation::lead_query::prepare(&input.request)?;
+        let expected = input.expected_settings;
+        let plan = settings_blocking(&app, move |dir| {
+            ai::generation::plan(&dir, &ai::KeyringStore, &expected)
+        })
+        .await?;
+        Ok((plan, context))
+    })
+    .await
+}
+
 #[tauri::command]
 async fn generate_lead_brief(
     app: tauri::AppHandle,
@@ -1112,6 +1137,7 @@ pub fn run() {
             preview_competitor_query,
             search_competitor,
             list_competitor_searches,
+            parse_lead_request,
             generate_lead_brief,
             save_lead_brief,
             clear_lead_brief,
