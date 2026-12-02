@@ -814,7 +814,8 @@ export function AnswerWorkspace({
                   })),
                 }}
                 catalogVersion={catalogVersion}
-                disabled={busy !== null}
+                // Its own request must not disable the button that started it.
+                disabled={busy !== null && busy !== "generating"}
                 onBusy={modelBusy}
                 onAdopt={(preview) => {
                   setEditor((current) =>

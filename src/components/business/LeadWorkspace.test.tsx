@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as leads from "@/lib/leads";
@@ -262,6 +262,53 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     // A new description starts over.
     await userEvent.type(request, "。");
     expect(screen.queryByText(/描述中未放进条件的内容/)).toBeNull();
+  });
+
+  it("keeps the review and send buttons focusable while busy and ignores repeated presses", async () => {
+    // Unmounting cancels the request that is still running.
+    vi.mocked(cancelAiTest).mockResolvedValue(true);
+    let loaded: (value: AiStatus) => void = () => undefined;
+    vi.mocked(getAiStatus).mockReturnValueOnce(
+      new Promise((resolve) => {
+        loaded = resolve;
+      }),
+    );
+    vi.mocked(leads.parseLeadRequest).mockReturnValueOnce(
+      new Promise(() => undefined),
+    );
+    render(<LeadWorkspace />);
+    await userEvent.click(
+      await screen.findByText(/用一句话描述要找的客户/, {
+        selector: "summary",
+      }),
+    );
+    const review = screen.getByRole("button", { name: "查看模型与发送范围" });
+    // Nothing to send: a real block, not a busy state.
+    expect(review).toBeDisabled();
+    await userEvent.type(screen.getByLabelText("需求描述"), "flask");
+    expect(review).toBeEnabled();
+
+    // WebKit restarts Tab at the top of the page when a focused button is disabled.
+    await userEvent.tab();
+    expect(review).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    expect(review).toBeEnabled();
+    expect(review).toHaveAttribute("aria-disabled", "true");
+    await userEvent.keyboard("{Enter}");
+    expect(getAiStatus).toHaveBeenCalledTimes(1);
+    await act(async () => loaded(modelStatus));
+    expect(review).not.toHaveAttribute("aria-disabled");
+
+    await userEvent.tab();
+    const send = screen.getByRole("button", { name: "发送描述并整理条件" });
+    expect(send).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    expect(send).toBeEnabled();
+    expect(send).toHaveAttribute("aria-disabled", "true");
+    await userEvent.keyboard("{Enter}");
+    expect(leads.parseLeadRequest).toHaveBeenCalledTimes(1);
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: "取消模型生成" })).toHaveFocus();
   });
 
   it("drops a running reading when the request changes and keeps the form on failure", async () => {
