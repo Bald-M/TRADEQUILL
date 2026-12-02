@@ -28,6 +28,7 @@ fn cell(id: usize, subject: &str, dimension: &str, value: &str, evidence: &str) 
         flag: None,
         price_not_comparable: false,
         is_price: dimension == "公开价格",
+        tiered: false,
     }
 }
 
@@ -222,4 +223,35 @@ fn anthropic_requests_put_instructions_in_system() {
     let request = request(&plan(Provider::Anthropic, "http://localhost:1"), &context());
     assert_eq!(request["system"], SYSTEM);
     assert_eq!(request["messages"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn tiered_prices_are_described_but_never_ranked() {
+    let p = plan(Provider::Openai, "http://localhost:1/v1");
+    let mut context = context();
+    context.price_checks[0].comparable = true;
+    for (index, value) in [
+        (2, "3 USD / 件，起订 500，FOB；起订 5000 为 2.5 USD"),
+        (3, "2.9 USD / 件，起订 500，FOB；起订 5000 为 2.6 USD"),
+    ] {
+        context.cells[index].value = value.into();
+        context.cells[index].price_not_comparable = false;
+    }
+    let point = |text: &str| {
+        reply(serde_json::json!({
+            "points":[{"kind":"difference","text":text,"cells":[3,4]}],"gaps":[]
+        }))
+    };
+    let described = point("两者都有 2 档价格，第一档起订 500 件，分别为 3 USD 和 2.9 USD。");
+    parse(&p, &context, &described).unwrap();
+    // Without tiers the platform's verdict allows a ranking; with tiers it might mix them.
+    let ranked = point("本方 2.5 USD，比竞品 B 的 2.9 USD 便宜。");
+    parse(&p, &context, &ranked).unwrap();
+    context.cells[2].tiered = true;
+    context.cells[3].tiered = true;
+    parse(&p, &context, &described).unwrap();
+    assert!(parse(&p, &context, &ranked)
+        .err()
+        .unwrap()
+        .contains("数量阶梯"));
 }
