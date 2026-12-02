@@ -154,7 +154,7 @@ fn parse(plan: &TestPlan, context: &QueryContext, raw: &str) -> Result<QueryPrev
 
     let basis = |value: &str, quote: &Option<String>| match quote {
         Some(quote) => format!("{value}（依据原话「{quote}」）"),
-        None => format!("{value}（原话未提到，填入时保留表单现有选择）"),
+        None => format!("{value}（未从原话确定，填入时保留表单现有选择）"),
     };
     let country_label = country_name(&criteria.country).map_or_else(
         || "不限国家".to_string(),

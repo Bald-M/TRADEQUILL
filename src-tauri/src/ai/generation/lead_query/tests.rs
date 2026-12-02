@@ -115,7 +115,7 @@ fn unstated_conditions_stay_open_and_requests_are_bounded() {
     assert_eq!(preview.criteria.buyer_type, BuyerType::Any);
     assert!(preview
         .body
-        .contains("目标国家：不限国家（原话未提到，填入时保留表单现有选择）"));
+        .contains("目标国家：不限国家（未从原话确定，填入时保留表单现有选择）"));
     assert!(preview.body.contains("未能放进条件的内容：德国和法国"));
     assert_eq!(preview.unresolved, ["德国和法国"]);
     // Pasted tabs, line breaks and special spaces still match word for word.
