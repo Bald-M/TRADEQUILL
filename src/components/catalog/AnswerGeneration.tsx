@@ -82,6 +82,8 @@ export function ModelPreview<
   kept,
   target,
   successMessage,
+  adoptLabel,
+  adoptedMessage,
   request: send,
   onBusy,
   onAdopt,
@@ -99,6 +101,9 @@ export function ModelPreview<
   /** What adopting replaces, e.g. "草稿". */
   target: string;
   successMessage: string;
+  /** Button text when adopting does not replace, e.g. "追加到人工备注". */
+  adoptLabel?: string;
+  adoptedMessage?: string;
   request: (expectedSettings: AiSettings) => Promise<P>;
   onBusy: (busy: boolean) => void;
   onAdopt: (preview: P) => void;
@@ -332,10 +337,14 @@ export function ModelPreview<
             onClick={() => {
               onAdopt(preview);
               setPreview(null);
-              setMessage(`已采用为${target}，请编辑核对后再保存到本机。`);
+              setMessage(
+                adoptedMessage ??
+                  `已采用为${target}，请编辑核对后再保存到本机。`,
+              );
             }}
           >
-            采用预览并替换当前{target === "草稿" ? "正文" : target}
+            {adoptLabel ??
+              `采用预览并替换当前${target === "草稿" ? "正文" : target}`}
           </Button>
           <Button
             type="button"

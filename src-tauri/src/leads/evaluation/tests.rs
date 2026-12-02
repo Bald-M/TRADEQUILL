@@ -594,3 +594,74 @@ fn reviews_validate_input_and_profiles_may_be_missing() {
         .unwrap();
     assert_eq!(default_profile(dir.path().to_path_buf(), id).unwrap(), None);
 }
+
+#[test]
+fn brief_context_follows_the_current_evaluation_and_leaves_scores_and_review_out() {
+    let dir = setup();
+    let id = saved_lead(
+        dir.path(),
+        vec![(
+            "Alpha Trading",
+            "https://alpha-trading.de/",
+            "Vacuum flask importer",
+        )],
+    );
+    assert!(prepare_brief(dir.path().to_path_buf(), id, "x")
+        .unwrap_err()
+        .contains("还没有评估"));
+    let evaluated = evaluate(
+        dir.path().to_path_buf(),
+        id,
+        profile("DE", BuyerType::Importer),
+    )
+    .unwrap()
+    .evaluation
+    .unwrap();
+    save_review(
+        dir.path().to_path_buf(),
+        id,
+        ReviewInput {
+            priority: Priority::High,
+            reason: "私密理由".into(),
+            note: "私密备注".into(),
+        },
+    )
+    .unwrap();
+
+    let context = prepare_brief(dir.path().to_path_buf(), id, &evaluated.evaluated_at).unwrap();
+    assert_eq!(context.lead, "Alpha Trading");
+    assert_eq!(context.product, "vacuum flask");
+    assert_eq!(context.sources.len(), 1);
+    assert_eq!(context.sources[0].description, "Vacuum flask importer");
+    let sent = serde_json::to_string(&context).unwrap();
+    for absent in [
+        "私密理由",
+        "私密备注",
+        "matchScore",
+        "evidenceScore",
+        "grade",
+        "weight",
+    ] {
+        assert!(!sent.contains(absent), "{absent} must not be sent");
+    }
+
+    // A different evaluation time, or new evidence, refuses.
+    assert!(
+        prepare_brief(dir.path().to_path_buf(), id, "2000-01-01T00:00:00Z")
+            .unwrap_err()
+            .contains("已变化")
+    );
+    saved_lead(
+        dir.path(),
+        vec![(
+            "Alpha catalogue",
+            "https://alpha-trading.de/catalogue",
+            "Catalogue",
+        )],
+    );
+    assert!(
+        prepare_brief(dir.path().to_path_buf(), id, &evaluated.evaluated_at)
+            .unwrap_err()
+            .contains("已变化")
+    );
+}

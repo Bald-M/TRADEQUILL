@@ -877,6 +877,44 @@ async fn evaluate_lead(
     .await
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LeadBriefInput {
+    candidate_id: i64,
+    expected_evaluated_at: String,
+    expected_settings: ai::AiSettings,
+}
+
+#[tauri::command]
+async fn generate_lead_brief(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, ai::AiRuntime>,
+    input: LeadBriefInput,
+) -> Result<ai::generation::Preview, String> {
+    let (id, evaluated_at) = (input.candidate_id, input.expected_evaluated_at);
+    let checked = evaluated_at.clone();
+    let handle = app.clone();
+    let preview = ai::generation::lead::run(&runtime, async move {
+        let expected = input.expected_settings;
+        let plan = settings_blocking(&handle, move |dir| {
+            ai::generation::plan(&dir, &ai::KeyringStore, &expected)
+        })
+        .await?;
+        let context = catalog_task(handle, move |dir| {
+            leads::evaluation::prepare_brief(dir, id, &evaluated_at)
+        })
+        .await?;
+        Ok((plan, context))
+    })
+    .await?;
+    // Do not offer a brief for evidence or an evaluation that changed meanwhile.
+    catalog_task(app, move |dir| {
+        leads::evaluation::prepare_brief(dir, id, &checked)
+    })
+    .await?;
+    Ok(preview)
+}
+
 #[tauri::command]
 async fn list_lead_reviews(
     app: tauri::AppHandle,
@@ -1012,6 +1050,7 @@ pub fn run() {
             lead_default_profile,
             evaluate_lead,
             list_lead_reviews,
+            generate_lead_brief,
             save_lead_review,
             preview_lead_conversion,
             convert_lead,

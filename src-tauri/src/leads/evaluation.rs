@@ -775,6 +775,105 @@ pub fn list_reviews(dir: PathBuf) -> Result<Vec<LeadReview>, String> {
     ids.into_iter().map(|id| review_view(&conn, id)).collect()
 }
 
+/// What a model brief may read: the lead's own saved search snippets, the profile it
+/// was evaluated against and the rule findings. Scores, the grade, human priority,
+/// notes and customer records are not included.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BriefContext {
+    pub lead: String,
+    pub domain: String,
+    pub product: String,
+    pub country: String,
+    pub buyer_type: super::BuyerType,
+    pub findings: Vec<BriefFinding>,
+    pub sources: Vec<BriefSource>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BriefFinding {
+    pub dimension: Dimension,
+    pub label: String,
+    pub status: FindingStatus,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BriefSource {
+    pub id: usize,
+    pub title: String,
+    pub url: String,
+    pub description: String,
+    pub retrieved_at: String,
+}
+
+const MAX_BRIEF_SOURCES: usize = 40;
+const MAX_BRIEF_CONTEXT_BYTES: usize = 48 * 1024;
+
+pub fn dimension_label(dimension: Dimension) -> &'static str {
+    dimension.label()
+}
+
+/// Reads the current, non-stale evaluation the user is looking at.
+pub fn prepare_brief(
+    dir: PathBuf,
+    candidate_id: i64,
+    expected_evaluated_at: &str,
+) -> Result<BriefContext, String> {
+    let conn = open(dir)?;
+    require_saved(&conn, candidate_id)?;
+    let view = review_view(&conn, candidate_id)?;
+    let evaluation = view
+        .evaluation
+        .ok_or("这条线索还没有评估，请先按规则评估。")?;
+    if evaluation.stale || evaluation.evaluated_at != expected_evaluated_at {
+        return Err("线索的证据或评估已变化，请重新评估后再生成核实要点。".into());
+    }
+    let (domain, evidence) = all_evidence(&conn, candidate_id)?;
+    let lead: String = conn
+        .query_row(
+            "SELECT name FROM lead_candidates WHERE id=?1",
+            [candidate_id],
+            |r| r.get(0),
+        )
+        .map_err(db_error)?;
+    let context = BriefContext {
+        lead,
+        domain,
+        product: evaluation.profile.product,
+        country: evaluation.profile.country,
+        buyer_type: evaluation.profile.buyer_type,
+        findings: evaluation
+            .assessment
+            .findings
+            .iter()
+            .map(|f| BriefFinding {
+                dimension: f.dimension,
+                label: f.label.clone(),
+                status: f.status,
+            })
+            .collect(),
+        sources: evidence
+            .iter()
+            .take(MAX_BRIEF_SOURCES)
+            .enumerate()
+            .map(|(i, e)| BriefSource {
+                id: i + 1,
+                title: e.title.clone(),
+                url: e.url.clone(),
+                description: e.description.clone(),
+                retrieved_at: e.retrieved_at.clone(),
+            })
+            .collect(),
+    };
+    let size = serde_json::to_vec(&context).map_or(usize::MAX, |v| v.len());
+    if size > MAX_BRIEF_CONTEXT_BYTES {
+        return Err("这条线索的来源内容超过 48 KiB，无法发送给模型。".into());
+    }
+    Ok(context)
+}
+
 /// Human priority and reason, kept apart from the rule grade and never overwritten by it.
 pub fn save_review(
     dir: PathBuf,

@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { AiSettings } from "@/lib/ai";
+import type { GeneratedAnswerPreview } from "@/lib/knowledge-answers";
 
 export type BuyerType =
   | "any"
@@ -273,6 +275,15 @@ export async function evaluateLead(
   profile: LeadCriteria,
 ): Promise<LeadReview> {
   return invoke<LeadReview>("evaluate_lead", { candidateId, profile });
+}
+
+/** A model-drafted verification brief for the current evaluation; never saved by itself. */
+export async function generateLeadBrief(input: {
+  candidateId: number;
+  expectedEvaluatedAt: string;
+  expectedSettings: AiSettings;
+}): Promise<GeneratedAnswerPreview> {
+  return invoke<GeneratedAnswerPreview>("generate_lead_brief", { input });
 }
 
 export async function listLeadReviews(): Promise<LeadReview[]> {

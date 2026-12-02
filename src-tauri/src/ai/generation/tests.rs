@@ -113,6 +113,14 @@ fn quotes_may_not_cut_numbers_or_words_and_fenced_json_is_accepted() {
     assert!(!is_whole_excerpt("MOQ：50 件", " "));
     // A later whole-number occurrence still counts.
     assert!(is_whole_excerpt("1000 件起订；样品 100 件", "100 件"));
+    // Sentence punctuation after a word is a boundary; a decimal point is not.
+    assert!(is_whole_excerpt(
+        "We ship across Germany. Call us.",
+        "across Germany"
+    ));
+    assert!(is_whole_excerpt("Price 12.50, MOQ 1,000.", "MOQ 1,000"));
+    assert!(!is_whole_excerpt("Price 12.50, MOQ 1,000.", "Price 12"));
+    assert!(!is_whole_excerpt("MOQ 1,000 pcs", "MOQ 1"));
 
     let plan = loopback_plan(Provider::Deepseek, "http://localhost:1/v1");
     let cut = serde_json::json!({"facts":[{"source":1,"quote":"MOQ：5"}],"explanation":"","missing":[],"conflicts":[]});

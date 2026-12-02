@@ -4,12 +4,14 @@ import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select";
 import { ErrorNotice, Field } from "@/components/catalog/CatalogForms";
+import { ModelPreview } from "@/components/catalog/AnswerGeneration";
 import { catalogError } from "@/lib/catalog";
 import {
   buyerTypeLabels,
   convertLead,
   evaluateLead,
   formatTime,
+  generateLeadBrief,
   getLeadDefaultProfile,
   getLeadRules,
   gradeLabels,
@@ -51,6 +53,7 @@ export function LeadEvaluation({
   );
   const [reason, setReason] = useState(review?.review?.reason ?? "");
   const [note, setNote] = useState(review?.review?.note ?? "");
+  const [modelBusy, setModelBusy] = useState(false);
   const [preview, setPreview] = useState<ConversionPreview | null>(null);
   const [draft, setDraft] = useState<CustomerDraft | null>(null);
   const request = useRef(0);
@@ -336,18 +339,33 @@ export function LeadEvaluation({
             />
           </Field>
         </div>
-        <Field id={`review-${candidate.id}-note`} label="人工备注">
+        <Field
+          id={`review-${candidate.id}-note`}
+          label="人工备注"
+          hint={`${note.length}/2000 字符。模型核实要点采用后追加在这里，带有明确标记。`}
+        >
           <Textarea
             id={`review-${candidate.id}-note`}
-            rows={2}
+            rows={note.includes("【模型核实要点") ? 8 : 2}
             value={note}
             onChange={(e) => setNote(e.target.value)}
           />
         </Field>
+        <LeadBrief
+          candidateId={candidate.id}
+          evaluation={review?.evaluation ?? null}
+          busy={busy}
+          onBusy={setModelBusy}
+          onAdopt={(body) =>
+            setNote((current) =>
+              current.trim() ? `${current.trimEnd()}\n\n${body}` : body,
+            )
+          }
+        />
         <Button
           size="sm"
           variant="outline"
-          disabled={busy}
+          disabled={busy || modelBusy}
           onClick={() =>
             void act("人工复核已保存。", () =>
               saveLeadReview(candidate.id, { priority, reason, note }),
@@ -465,5 +483,63 @@ export function LeadEvaluation({
         )}
       </section>
     </div>
+  );
+}
+
+const noCatalogVersion = {};
+
+/** Optional model brief for the current evaluation; adopting appends to the note. */
+function LeadBrief({
+  candidateId,
+  evaluation,
+  busy,
+  onBusy,
+  onAdopt,
+}: {
+  candidateId: number;
+  evaluation: LeadReview["evaluation"];
+  busy: boolean;
+  onBusy: (busy: boolean) => void;
+  onAdopt: (body: string) => void;
+}) {
+  if (!evaluation) return null;
+  if (evaluation.stale) {
+    return (
+      <p className="text-xs leading-6 text-muted-foreground">
+        证据或规则已变化，请重新评估后再生成模型核实要点。
+      </p>
+    );
+  }
+  const { evaluatedAt } = evaluation;
+  return (
+    <ModelPreview
+      contextKey={`${candidateId}:${evaluatedAt}`}
+      catalogVersion={noCatalogVersion}
+      disabled={busy}
+      canReview
+      intro="可选：让已配置的模型根据这条线索已保存的搜索摘要，列出摘要提到的内容、来源之间的不一致和下一步核实事项。发送：线索名称与网站域名、评估用的产品/国家/买家类型、各维度的规则结论（不含分数和分级）、已保存的搜索标题、链接、摘要和检索时间。不发送人工优先级、备注、客户资料或其他线索，不访问网站，不调用搜索。模型不打分，不改变规则评分和人工优先级。"
+      scope={
+        <p>
+          将发送这条线索最近一次评估（{formatTime(evaluatedAt)}
+          ）所用的画像和已保存的搜索摘要。
+        </p>
+      }
+      limits="最多 48 KiB 上下文、8192 输出 token（含推理模型的推理部分）、90 秒，不自动重试。每条观察须逐字摘录所引摘要；数字须出自来源；给出成交概率、信用、评分之类判断或来源里没有的联系方式，整个结果被拒绝。"
+      sendLabel="发送搜索摘要并生成核实要点"
+      kept="备注未更改"
+      target="人工备注"
+      adoptLabel="追加到人工备注"
+      adoptedMessage="已追加到人工备注，原有备注保留。请核对后点「保存人工复核」。"
+      successMessage="已校验摘录原文与数字。核实要点只是待核对的线索，不改变规则评分；采用后追加到人工备注，保存人工复核后才写入。"
+      request={(expectedSettings) =>
+        generateLeadBrief({
+          candidateId,
+          expectedEvaluatedAt: evaluatedAt,
+          expectedSettings,
+        })
+      }
+      onBusy={onBusy}
+      onAdopt={(preview) => onAdopt(preview.body)}
+    />
   );
 }
