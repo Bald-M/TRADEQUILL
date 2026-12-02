@@ -196,6 +196,7 @@ fn numbers_are_compared_by_value_not_spelling() {
         "本方 MOQ 500件，竞品 B 1,000 件。",
         "竞品 B 标价 2.10 USD。",
         "竞品 B 起订 １０００ 件。",
+        "竞品 B 在 2026-11-20 的资料里标价 2.1 USD。",
     ] {
         let output =
             serde_json::json!({"points":[{"kind":"same","text":text,"cells":[1,2,4]}],"gaps":[]});

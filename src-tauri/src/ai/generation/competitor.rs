@@ -180,7 +180,13 @@ fn chinese_quantities(text: &str) -> Vec<String> {
 fn corpus(cells: &[&SummaryCell]) -> String {
     cells
         .iter()
-        .map(|c| format!("{} {} {}", c.subject, c.dimension, c.value))
+        // The date is included so "2026-11-20 的报价" is not taken for invented numbers.
+        .map(|c| {
+            format!(
+                "{} {} {} {}",
+                c.subject, c.dimension, c.value, c.observed_on
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
