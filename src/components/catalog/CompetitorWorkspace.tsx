@@ -39,6 +39,7 @@ import {
   type CellStatus,
   type DimensionKind,
   type EvidenceKind,
+  type PriceTier,
   type ProductFact,
   type Report,
   type ReportView,
@@ -1138,6 +1139,11 @@ function CellEditor({
                   }
                 />
               </Field>
+              <PriceTiers
+                id={id}
+                tiers={cell.price.tiers ?? []}
+                onChange={(tiers) => set({ price: { ...cell.price!, tiers } })}
+              />
             </div>
           ) : (
             <Field id={`${id}-value`} label="内容">
@@ -1223,6 +1229,79 @@ function CellEditor({
         完成此单元格
       </Button>
     </div>
+  );
+}
+
+/** Higher quantity tiers in the same currency, unit and terms as the first price. */
+function PriceTiers({
+  id,
+  tiers,
+  onChange,
+}: {
+  id: string;
+  tiers: PriceTier[];
+  onChange: (tiers: PriceTier[]) => void;
+}) {
+  const update = (index: number, change: Partial<PriceTier>) =>
+    onChange(tiers.map((t, i) => (i === index ? { ...t, ...change } : t)));
+  return (
+    <fieldset className="space-y-2 lg:col-span-2">
+      <legend className="text-sm font-medium">数量阶梯价（可选）</legend>
+      <p className="text-xs leading-5 text-muted-foreground">
+        上面是第一档。数量需逐档增大，币种、单位和条件与第一档相同；来源中没有的档位不要填写。
+      </p>
+      {tiers.map((tier, index) => (
+        <div
+          key={index}
+          className="grid items-end gap-3 sm:grid-cols-[1fr_1fr_auto]"
+        >
+          <Field
+            id={`${id}-tier-${index}-quantity`}
+            label={`第 ${index + 2} 档起订数量`}
+          >
+            <Input
+              id={`${id}-tier-${index}-quantity`}
+              inputMode="numeric"
+              value={tier.minQuantity || ""}
+              onChange={(e) =>
+                update(index, {
+                  minQuantity: Number(e.target.value.replace(/\D/g, "")),
+                })
+              }
+            />
+          </Field>
+          <Field
+            id={`${id}-tier-${index}-amount`}
+            label={`第 ${index + 2} 档金额`}
+          >
+            <Input
+              id={`${id}-tier-${index}-amount`}
+              inputMode="decimal"
+              value={tier.amount}
+              onChange={(e) => update(index, { amount: e.target.value })}
+            />
+          </Field>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => onChange(tiers.filter((_, i) => i !== index))}
+          >
+            删除第 {index + 2} 档
+          </Button>
+        </div>
+      ))}
+      {tiers.length < 9 && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => onChange([...tiers, { minQuantity: 0, amount: "" }])}
+        >
+          添加一档
+        </Button>
+      )}
+    </fieldset>
   );
 }
 

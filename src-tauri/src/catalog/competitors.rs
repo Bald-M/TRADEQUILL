@@ -19,6 +19,8 @@ const MAX_REPORTS: i64 = 200;
 const MAX_REPORT_BYTES: i64 = 5 * 1024 * 1024;
 const MAX_COMPETITORS: usize = 5;
 const MAX_DIMENSIONS: usize = 30;
+/// Tiers beyond the first one.
+const MAX_PRICE_TIERS: usize = 9;
 /// Evidence older than this is shown as possibly outdated.
 const STALE_AFTER_DAYS: i64 = 180;
 /// Prices collected further apart than this are not treated as the same moment.
@@ -94,6 +96,14 @@ pub struct Evidence {
     pub search_id: Option<i64>,
 }
 
+/// The unit price from a higher quantity on, in the price's own currency and unit.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PriceTier {
+    pub min_quantity: u64,
+    pub amount: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Price {
@@ -104,6 +114,21 @@ pub struct Price {
     pub min_quantity: Option<u64>,
     /// Trade, tax and shipping terms, e.g. "FOB Ningbo, excl. VAT".
     pub terms: String,
+    /// Further quantity tiers; left out when empty, so older reports keep their form.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tiers: Vec<PriceTier>,
+}
+
+impl Price {
+    /// Every starting quantity, the first tier included; `None` when that one is unknown.
+    fn quantities(&self) -> Option<Vec<u64>> {
+        let first = self.min_quantity?;
+        Some(
+            std::iter::once(first)
+                .chain(self.tiers.iter().map(|t| t.min_quantity))
+                .collect(),
+        )
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -408,6 +433,21 @@ fn normalize(mut report: Report) -> Result<Report, String> {
                 if price.min_quantity == Some(0) {
                     return Err(format!("{place}起订数量需大于 0，或留空表示未知。"));
                 }
+                if price.tiers.len() > MAX_PRICE_TIERS {
+                    return Err(format!("{place}最多再填 {MAX_PRICE_TIERS} 档数量价格。"));
+                }
+                let mut previous = price.min_quantity;
+                for tier in &mut price.tiers {
+                    if previous.is_none_or(|q| tier.min_quantity <= q) {
+                        return Err(format!(
+                            "{place}填写数量阶梯时，第一档起订数量必填，各档数量需逐档增大。"
+                        ));
+                    }
+                    previous = Some(tier.min_quantity);
+                    tier.amount = super::positive_decimal(Some(tier.amount.clone()))
+                        .map_err(|_| invalid())?
+                        .ok_or_else(invalid)?;
+                }
             }
             (DimensionKind::Price, None) => {
                 return Err(format!("{place}价格需填写金额、币种、单位和条件。"));
@@ -455,7 +495,7 @@ fn cell_flags(conn: &Connection, report: &Report) -> Result<Vec<CellFlag>, Strin
         .collect())
 }
 
-/// Prices are comparable only under the same currency, unit, terms and starting quantity.
+/// Prices are comparable only under the same currency, unit, terms and quantity tiers.
 /// The result never says which price is higher.
 pub fn price_checks(report: &Report) -> Vec<PriceCheck> {
     report
@@ -495,7 +535,7 @@ pub fn price_checks(report: &Report) -> Vec<PriceCheck> {
                 }
                 if prices.iter().any(|p| p.min_quantity.is_none()) {
                     reasons.push("有价格的起订数量未知。".into());
-                } else if differs(&|p| format!("{:?}", p.min_quantity)) {
+                } else if differs(&|p| format!("{:?}", p.quantities())) {
                     reasons.push("起订数量阶梯不同。".into());
                 }
                 let dates: Vec<NaiveDate> = priced.iter().filter_map(|(_, d)| *d).collect();
@@ -759,13 +799,17 @@ fn evidence_label(kind: EvidenceKind) -> &'static str {
 fn cell_text(cell: &Cell) -> String {
     match &cell.price {
         Some(p) => format!(
-            "{} {} / {}，起订 {}，{}",
+            "{} {} / {}，起订 {}，{}{}",
             p.amount,
             p.currency,
             p.unit,
             p.min_quantity
                 .map_or_else(|| "未知".to_string(), |q| q.to_string()),
-            p.terms
+            p.terms,
+            p.tiers
+                .iter()
+                .map(|t| format!("；起订 {} 为 {} {}", t.min_quantity, t.amount, p.currency))
+                .collect::<String>()
         ),
         None => cell.value.clone(),
     }

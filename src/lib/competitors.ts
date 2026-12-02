@@ -40,12 +40,20 @@ export interface Evidence {
   searchId?: number | null;
 }
 
+export interface PriceTier {
+  /** 0 while the field is empty; saving rejects it. */
+  minQuantity: number;
+  amount: string;
+}
+
 export interface Price {
   amount: string;
   currency: string;
   unit: string;
   minQuantity: number | null;
   terms: string;
+  /** Further quantity tiers above `minQuantity`. */
+  tiers?: PriceTier[];
 }
 
 export interface Cell {
@@ -173,7 +181,10 @@ export function subjectLabel(subject: Subject): string {
 export function priceText(price: Price): string {
   const quantity =
     price.minQuantity === null ? "起订量未知" : `≥ ${price.minQuantity}`;
-  return `${price.currency} ${price.amount} / ${price.unit}（${quantity}，${price.terms}）`;
+  const tiers = (price.tiers ?? [])
+    .map((t) => `；≥ ${t.minQuantity}：${price.currency} ${t.amount}`)
+    .join("");
+  return `${price.currency} ${price.amount} / ${price.unit}（${quantity}，${price.terms}）${tiers}`;
 }
 
 export function cellText(cell: Cell | undefined): string {

@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
@@ -189,6 +195,49 @@ describe("CompetitorWorkspace", { timeout: 15_000 }, () => {
     ]);
     expect(await screen.findByText("竞品报告已保存到本机。")).toBeVisible();
     expect(onEditing).toHaveBeenLastCalledWith(false);
+  });
+
+  it("records quantity tiers of a price and shows them in the table", async () => {
+    render(<CompetitorWorkspace products={products} onEditing={vi.fn()} />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "新建竞品报告" }),
+    );
+    // Two subjects per row; the sixth default dimension is the price.
+    await userEvent.click(
+      screen.getAllByRole("button", { name: /^未填写$/ })[10],
+    );
+    await chooseSelectOption("状态", "已知");
+    fireEvent.change(screen.getByLabelText("金额"), { target: { value: "3" } });
+    fireEvent.change(screen.getByLabelText("计价单位"), {
+      target: { value: "pcs" },
+    });
+    fireEvent.change(screen.getByLabelText("起订数量（留空表示未知）"), {
+      target: { value: "500" },
+    });
+    for (const [tier, quantity, amount] of [
+      [2, "1000", "2.8"],
+      [3, "5000", "2.5"],
+    ]) {
+      await userEvent.click(screen.getByRole("button", { name: "添加一档" }));
+      fireEvent.change(screen.getByLabelText(`第 ${tier} 档起订数量`), {
+        target: { value: quantity },
+      });
+      fireEvent.change(screen.getByLabelText(`第 ${tier} 档金额`), {
+        target: { value: amount },
+      });
+    }
+    expect(
+      screen.getByRole("button", {
+        name: /≥ 1000：USD 2\.8；≥ 5000：USD 2\.5/,
+      }),
+    ).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "删除第 2 档" }));
+    await userEvent.click(screen.getByRole("button", { name: "保存报告" }));
+    const input = vi.mocked(api.saveCompetitorReport).mock.calls[0][0];
+    expect(input.report.cells[0].price).toMatchObject({
+      minQuantity: 500,
+      tiers: [{ minQuantity: 5000, amount: "2.5" }],
+    });
   });
 
   it("keeps the draft and its request key when saving fails", async () => {
