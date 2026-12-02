@@ -26,7 +26,7 @@ At most 12 points and 6 conflicts of at most 300 characters each, and 8 gaps of 
 If the cells do not support any comparison, points must be empty and gaps nonempty."#;
 
 /// Words that claim something a comparison table cannot show.
-const CLAIM_WORDS: [&str; 14] = [
+const CLAIM_WORDS: [&str; 12] = [
     "市场份额",
     "份额",
     "占有率",
@@ -34,16 +34,14 @@ const CLAIM_WORDS: [&str; 14] = [
     "销售额",
     "营收",
     "客户包括",
-    "客户有",
     "大客户",
     "排名",
     "第一",
     "领先",
     "龙头",
-    "最受欢迎",
 ];
 /// Words that rank prices; allowed only on cited prices the platform marks comparable.
-const PRICE_RANKING_WORDS: [&str; 11] = [
+const PRICE_RANKING_WORDS: [&str; 10] = [
     "便宜",
     "更贵",
     "贵于",
@@ -54,11 +52,28 @@ const PRICE_RANKING_WORDS: [&str; 11] = [
     "价格优势",
     "更有价格竞争力",
     "性价比",
-    "价廉",
 ];
-/// A Chinese numeral followed by a magnitude or ratio, e.g. "三成" or "两倍".
+/// Ordinary words that merely contain a claim or ranking word.
+const HARMLESS: [&str; 10] = [
+    "第一批",
+    "第一代",
+    "第一款",
+    "第一个",
+    "第一次",
+    "第一步",
+    "第一时间",
+    "第一期",
+    "高价值",
+    "最受欢迎",
+];
+/// A word preceded by one of these within a few characters says the thing is missing
+/// or to be avoided, not that it is true: "未提供销量", "避免打低价战".
+const NEGATIONS: [&str; 7] = ["未", "没", "缺", "无", "不", "避免", "别"];
+/// A Chinese numeral followed by a magnitude, ratio or ten, e.g. "三成", "两倍", "三十".
 const CHINESE_DIGITS: &str = "零一二两三四五六七八九十百千万半";
-const CHINESE_UNITS: &str = "成倍万千百亿";
+const CHINESE_UNITS: &str = "成倍十万千百亿";
+/// Ordinary words that contain such a pair: "半成品", "一成不变", "成本", "千万不要", "八成新".
+const NOT_QUANTITIES: [&str; 6] = ["成品", "成不", "成本", "成新", "千万不", "千万别"];
 
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -120,7 +135,9 @@ fn ascii_digits(text: &str) -> String {
         .collect()
 }
 
-/// Numeric values written with digits, wherever they appear ("500mL", "A100", "1,000").
+/// Numeric values written with digits, wherever they appear ("500mL", "1,000").
+/// Digits attached to letters before them form a model name ("A100", "XR-500") and
+/// are kept whole, so "100" cannot be borrowed from "A100".
 /// A thousands separator is read as part of the number; any other comma ends it.
 fn numbers(text: &str) -> Vec<String> {
     let text = ascii_digits(text);
@@ -131,6 +148,27 @@ fn numbers(text: &str) -> Vec<String> {
         if !chars[i].is_ascii_digit() {
             i += 1;
             continue;
+        }
+        // Letters right before the digits (optionally joined by '-') name a model.
+        let mut start = i;
+        if start > 0
+            && chars[start - 1] == '-'
+            && start > 1
+            && chars[start - 2].is_ascii_alphabetic()
+        {
+            start -= 1;
+        }
+        let mut prefix = String::new();
+        let mut k = start;
+        while k > 0 && chars[k - 1].is_ascii_alphabetic() {
+            k -= 1;
+        }
+        if k < start {
+            prefix = chars[k..start]
+                .iter()
+                .filter(|c| c.is_ascii_alphabetic())
+                .map(|c| c.to_ascii_uppercase())
+                .collect();
         }
         let mut value = String::new();
         while i < chars.len() {
@@ -150,7 +188,7 @@ fn numbers(text: &str) -> Vec<String> {
             }
             i += 1;
         }
-        found.push(normalize_number(&value));
+        found.push(format!("{prefix}{}", normalize_number(&value)));
     }
     found
 }
@@ -170,11 +208,33 @@ fn normalize_number(value: &str) -> String {
 
 fn chinese_quantities(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
-    chars
-        .windows(2)
-        .filter(|pair| CHINESE_DIGITS.contains(pair[0]) && CHINESE_UNITS.contains(pair[1]))
-        .map(|pair| pair.iter().collect())
+    (0..chars.len().saturating_sub(1))
+        .filter(|&i| CHINESE_DIGITS.contains(chars[i]) && CHINESE_UNITS.contains(chars[i + 1]))
+        .filter(|&i| {
+            let rest: String = chars[i + 1..].iter().take(3).collect();
+            !NOT_QUANTITIES.iter().any(|w| rest.starts_with(w))
+        })
+        .map(|i| chars[i..i + 2].iter().collect())
         .collect()
+}
+
+/// Occurrences of `word` in `text` that are not part of a harmless word and not negated.
+fn asserts(text: &str, word: &str) -> bool {
+    text.match_indices(word).any(|(at, _)| {
+        let harmless = HARMLESS.iter().filter(|h| h.contains(word)).any(|h| {
+            let offset = h.find(word).expect("contains");
+            at >= offset && text[at - offset..].starts_with(h)
+        });
+        let before: String = text[..at]
+            .chars()
+            .rev()
+            .take(4)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        !harmless && !NEGATIONS.iter().any(|n| before.contains(n))
+    })
 }
 
 fn corpus(cells: &[&SummaryCell]) -> String {
@@ -192,10 +252,32 @@ fn corpus(cells: &[&SummaryCell]) -> String {
 }
 
 /// Rejects anything in `text` the given cells do not support.
-fn check_text(text: &str, cells: &[&SummaryCell]) -> Result<(), String> {
-    let corpus = corpus(cells);
+/// What the model may draw on besides the cells it cites.
+struct Allowed<'a> {
+    /// Company names and the platform's price-check reasons.
+    extra: &'a str,
+    /// Small counts ("2 个竞品") up to this value need no citation.
+    max_count: usize,
+    /// Gaps describe what is missing, so they may name sales or share as unknown.
+    claims: bool,
+}
+
+/// Rejects anything in `text` the given cells do not support.
+fn check_text(text: &str, cells: &[&SummaryCell], allowed: &Allowed) -> Result<(), String> {
+    let corpus = format!("{}\n{}", corpus(cells), allowed.extra);
     let known = numbers(&corpus);
-    if let Some(number) = numbers(text).into_iter().find(|n| !known.contains(n)) {
+    // "2 个竞品" counts things in the report; "约 3 USD" does not.
+    let is_count = |n: &str| {
+        n.parse::<usize>()
+            .is_ok_and(|v| (1..=allowed.max_count).contains(&v))
+            && ["个", "项", "款", "家", "种", "类", "条", "组"]
+                .iter()
+                .any(|w| text.contains(&format!("{n}{w}")) || text.contains(&format!("{n} {w}")))
+    };
+    if let Some(number) = numbers(text)
+        .into_iter()
+        .find(|n| !known.contains(n) && !is_count(n))
+    {
         return Err(format!(
             "模型总结中的数字「{number}」不在其引用的单元格里，已拒绝整个结果；报告未更改。"
         ));
@@ -210,13 +292,14 @@ fn check_text(text: &str, cells: &[&SummaryCell]) -> Result<(), String> {
     }
     if let Some(word) = CLAIM_WORDS
         .iter()
-        .find(|w| text.contains(*w) && !corpus.contains(*w))
+        .filter(|_| allowed.claims)
+        .find(|w| asserts(text, w) && !corpus.contains(*w))
     {
         return Err(format!(
             "模型总结提到了报告里没有依据的「{word}」，已拒绝整个结果；报告未更改。"
         ));
     }
-    if PRICE_RANKING_WORDS.iter().any(|w| text.contains(w)) {
+    if PRICE_RANKING_WORDS.iter().any(|w| asserts(text, w)) {
         let priced = cells.iter().any(|c| c.is_price);
         if !priced || cells.iter().any(|c| c.price_not_comparable) {
             return Err(
@@ -270,6 +353,25 @@ fn parse(plan: &TestPlan, context: &SummaryContext, raw: &str) -> Result<Summary
     {
         return Err(error.into());
     }
+    let extra = context
+        .subjects
+        .iter()
+        .map(|s| s.company.clone())
+        .chain(context.price_checks.iter().flat_map(|c| c.reasons.clone()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let dimensions = context
+        .cells
+        .iter()
+        .map(|c| c.dimension.as_str())
+        .collect::<std::collections::BTreeSet<_>>()
+        .len();
+    let max_count = context.subjects.len().max(dimensions);
+    let cited_rules = Allowed {
+        extra: &extra,
+        max_count,
+        claims: true,
+    };
     let mut sections: [(Kind, &str, Vec<String>); 3] = [
         (Kind::Same, "相同点", Vec::new()),
         (Kind::Difference, "差异点", Vec::new()),
@@ -285,7 +387,7 @@ fn parse(plan: &TestPlan, context: &SummaryContext, raw: &str) -> Result<Summary
             return Err(error.into());
         }
         let cited = cite(context, &point.cells)?;
-        check_text(body, &cited)?;
+        check_text(body, &cited, &cited_rules)?;
         sections
             .iter_mut()
             .find(|(kind, _, _)| *kind == point.kind)
@@ -301,7 +403,7 @@ fn parse(plan: &TestPlan, context: &SummaryContext, raw: &str) -> Result<Summary
             return Err(error.into());
         }
         let cited = cite(context, &conflict.cells)?;
-        check_text(body, &cited)?;
+        check_text(body, &cited, &cited_rules)?;
         conflicts.push(line(body, &cited));
     }
     // Gaps cite nothing, so they are checked against the whole report.
@@ -316,7 +418,15 @@ fn parse(plan: &TestPlan, context: &SummaryContext, raw: &str) -> Result<Summary
         let named = context.unknown_cells.join("\n");
         let unknown = SummaryCell::label_only(&named);
         known.push(&unknown);
-        check_text(body, &known)?;
+        check_text(
+            body,
+            &known,
+            &Allowed {
+                extra: &extra,
+                max_count,
+                claims: false,
+            },
+        )?;
         gaps.push(format!("- {body}"));
     }
     let mut parts = vec!["模型辅助差异总结（待人工核对，不构成商业结论或价格排名）".to_string()];

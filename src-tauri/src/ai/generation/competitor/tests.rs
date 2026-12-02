@@ -164,7 +164,11 @@ fn rejects_invented_numbers_unknown_cells_and_malformed_output() {
         serde_json::json!({"points":[{"kind":"difference","text":"竞品 B 更贵。","cells":[2]}],"gaps":[]}),
         // Gaps are checked too, against the whole report.
         serde_json::json!({"points":[],"gaps":["竞品 B 价格约 3 USD 待核实。"]}),
-        serde_json::json!({"points":[],"gaps":["竞品 B 年销量未知。"]}),
+        serde_json::json!({"points":[{"kind":"difference","text":"竞品 B 销量更高。","cells":[2]}],"gaps":[]}),
+        // A model number's digits are not a free quantity.
+        serde_json::json!({"points":[{"kind":"difference","text":"A100 售价 100 美元。","cells":[1]}],"gaps":[]}),
+        // Chinese tens are numbers too.
+        serde_json::json!({"points":[{"kind":"difference","text":"竞品 B 交期长三十天。","cells":[2]}],"gaps":[]}),
         // A contradiction needs two cells.
         serde_json::json!({"points":[],"conflicts":[{"text":"矛盾","cells":[2]}],"gaps":["x"]}),
     ] {
@@ -174,7 +178,7 @@ fn rejects_invented_numbers_unknown_cells_and_malformed_output() {
         );
     }
     assert!(parse(&p, &context(), "not json").is_err());
-    let only_gaps = serde_json::json!({"points":[],"gaps":["缺少竞品价格"]});
+    let only_gaps = serde_json::json!({"points":[],"gaps":["缺少竞品价格、销量和市场份额数据"]});
     assert!(parse(&p, &context(), &reply(only_gaps))
         .unwrap()
         .body
@@ -187,7 +191,10 @@ fn numbers_are_compared_by_value_not_spelling() {
         numbers("MOQ 500 件，价格 2.10 USD，1,000 套，容量 500,重量 2kg。"),
         ["500", "2.1", "1000", "500", "2"]
     );
-    assert_eq!(numbers("A100 与 ５００mL"), ["100", "500"]);
+    assert_eq!(
+        numbers("A100 与 ５００mL，XR-500"),
+        ["A100", "500", "XR500"]
+    );
     assert!(numbers("没有数字").is_empty());
 
     let p = plan(Provider::Deepseek, "http://localhost:1/v1");
@@ -197,6 +204,12 @@ fn numbers_are_compared_by_value_not_spelling() {
         "竞品 B 标价 2.10 USD。",
         "竞品 B 起订 １０００ 件。",
         "竞品 B 在 2026-11-20 的资料里标价 2.1 USD。",
+        // Counts up to the number of subjects or dimensions need no citation.
+        "2 个对象都标注了 MOQ：500 件与 1000 件。",
+        // Company names and price-check reasons may be repeated.
+        "B 公司的价格因贸易、含税或运费条件不同而不能直接比较。",
+        // Ordinary words that merely contain a claim, ranking or quantity word.
+        "第一批样品可强调物流条件；半成品与成本需核对；避免打低价战；未提供销量。",
     ] {
         let output =
             serde_json::json!({"points":[{"kind":"same","text":text,"cells":[1,2,4]}],"gaps":[]});
