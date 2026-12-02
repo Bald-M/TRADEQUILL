@@ -36,7 +36,7 @@
 
 ### Issue tracker
 
-创建、拆分或更新需求时，使用 GitHub Issues，按 [Issue tracker](docs/agents/issue-tracker.md) 查重、发布并核对父子及阻塞关系。
+创建、拆分或更新需求时，使用 GitHub Issues，按 [Issue tracker](docs/agents/issue-tracker.md) 查重、发布并核对阻塞关系；每个 Issue 独立成单，不建父子单。
 
 ### Triage labels
 
