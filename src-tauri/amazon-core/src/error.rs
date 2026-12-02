@@ -37,6 +37,12 @@ pub enum CoreError {
     },
     /// 计算日期没有任何已生效参数。
     MissingParam { key: ParamKey, as_of: NaiveDate },
+    /// 多条已生效参数同时覆盖计算日期。
+    ConflictingParams {
+        key: ParamKey,
+        as_of: NaiveDate,
+        conflicting: Vec<ParamRef>,
+    },
     /// 已生效参数在计算日期前已经结束。
     ExpiredParam {
         key: ParamKey,
@@ -88,6 +94,21 @@ impl fmt::Display for CoreError {
             }
             Self::MissingParam { key, as_of } => {
                 write!(f, "{as_of} 没有已生效的参数 {key}")
+            }
+            Self::ConflictingParams {
+                key,
+                as_of,
+                conflicting,
+            } => {
+                let ids: Vec<String> = conflicting
+                    .iter()
+                    .map(|r| format!("{} 第 {} 版", r.id, r.version))
+                    .collect();
+                write!(
+                    f,
+                    "{as_of} 参数 {key} 有多条已生效版本同时覆盖：{}",
+                    ids.join("、")
+                )
             }
             Self::ExpiredParam { key, as_of, ended } => {
                 write!(f, "参数 {key} 已于 {ended} 结束，{as_of} 没有可用版本")

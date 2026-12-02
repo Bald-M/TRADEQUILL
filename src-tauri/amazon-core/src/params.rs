@@ -180,6 +180,8 @@ pub fn validate_save(existing: &[ParamRecord], candidate: &ParamRecord) -> Resul
 #[derive(Debug, Clone, PartialEq)]
 enum Resolution {
     Found(Box<ParamRecord>),
+    /// 多条已生效参数同时覆盖计算日期（例如同步进来的数据未经保存校验），不静默挑一条。
+    Conflicting(Vec<ParamRef>),
     Expired(NaiveDate),
     NotYetEffective(NaiveDate),
 }
@@ -188,6 +190,8 @@ impl Resolution {
     /// 同一键有多条已生效参数时：覆盖计算日期的优先，其次报最近结束的，再次报最早开始的。
     fn preferred_over(&self, other: &Self) -> bool {
         match (self, other) {
+            (Self::Conflicting(_), _) => true,
+            (_, Self::Conflicting(_)) => false,
             (Self::Found(_), _) => true,
             (_, Self::Found(_)) => false,
             (Self::Expired(a), Self::Expired(b)) => a >= b,
@@ -221,6 +225,19 @@ impl ParamSnapshot {
                 // 未覆盖且已开始，说明结束日不晚于计算日期。
                 Resolution::Expired(record.effective_to.unwrap_or(as_of))
             };
+            if let (Some(Resolution::Found(current)), Resolution::Found(_)) =
+                (entries.get(&record.key), &candidate)
+            {
+                let refs = vec![current.reference(), record.reference()];
+                entries.insert(record.key.clone(), Resolution::Conflicting(refs));
+                continue;
+            }
+            if let (Some(Resolution::Conflicting(refs)), true) =
+                (entries.get_mut(&record.key), record.covers(as_of))
+            {
+                refs.push(record.reference());
+                continue;
+            }
             let keep_current = entries
                 .get(&record.key)
                 .is_some_and(|current| current.preferred_over(&candidate));
@@ -239,6 +256,11 @@ impl ParamSnapshot {
     pub fn get(&self, key: &ParamKey) -> Result<&ParamRecord, CoreError> {
         match self.entries.get(key) {
             Some(Resolution::Found(record)) => Ok(record),
+            Some(Resolution::Conflicting(refs)) => Err(CoreError::ConflictingParams {
+                key: key.clone(),
+                as_of: self.as_of,
+                conflicting: refs.clone(),
+            }),
             Some(Resolution::Expired(ended)) => Err(CoreError::ExpiredParam {
                 key: key.clone(),
                 as_of: self.as_of,
@@ -463,6 +485,25 @@ pub(crate) mod tests {
                 starts: date("2026-01-01"),
             })
         );
+    }
+
+    #[test]
+    fn snapshot_rejects_overlapping_active_params() {
+        // 绕过 validate_save 的数据（如同步进来）不静默挑一条。
+        let records = vec![
+            record("a", 1, "k", "1", "2026-01-01", None, Active),
+            record("b", 1, "k", "2", "2026-06-01", None, Active),
+            record("c", 1, "k", "3", "2026-03-01", Some("2026-07-01"), Active),
+        ];
+        match ParamSnapshot::resolve(&records, date("2026-06-15")).get(&key("k")) {
+            Err(CoreError::ConflictingParams { conflicting, .. }) => {
+                let ids: Vec<_> = conflicting.iter().map(|r| r.id.as_str()).collect();
+                assert_eq!(ids, ["a", "b", "c"]);
+            }
+            other => panic!("应报冲突，实际 {other:?}"),
+        }
+        let before = ParamSnapshot::resolve(&records, date("2026-02-01"));
+        assert_eq!(before.number(&key("k")).unwrap().1.id, "a");
     }
 
     #[test]
