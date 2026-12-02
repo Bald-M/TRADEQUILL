@@ -836,7 +836,7 @@ function LeadRequest({
           kept="表单未更改"
           target="搜索条件"
           adoptLabel="填入搜索条件"
-          adoptedMessage="已填入下方搜索条件，原话未提到的保留原有选择，可继续修改。尚未生成语句或发起搜索。"
+          adoptedMessage="已填入下方搜索条件，未从原话确定的保留原有选择，可继续修改。尚未生成语句或发起搜索。"
           successMessage="已核对产品、排除词和依据都来自你的原话。请检查国家、买家类型和未能放进条件的内容。"
           request={(expectedSettings) =>
             parseLeadRequest({ request, expectedSettings })
