@@ -39,6 +39,10 @@ import {
   type Priority,
 } from "@/lib/leads";
 import { cancelSearchTest, getSearchStatus } from "@/lib/search";
+import {
+  useGuardedNavigation,
+  useUnsavedChanges,
+} from "@/components/ui/unsaved-changes";
 import { LeadEvaluation } from "./LeadEvaluation";
 
 type Readiness =
@@ -47,6 +51,7 @@ type Readiness =
   | { kind: "blocked"; message: string };
 
 export function LeadWorkspace() {
+  const guard = useGuardedNavigation();
   const [readiness, setReadiness] = useState<Readiness>({ kind: "loading" });
   const [countries, setCountries] = useState<[string, string][]>([]);
   const [criteria, setCriteria] = useState<LeadCriteria>(emptyCriteria);
@@ -76,6 +81,12 @@ export function LeadWorkspace() {
   const [message, setMessage] = useState("");
   const searchRequest = useRef(0);
   const viewRequest = useRef(0);
+  const writing = useRef(false);
+  useUnsavedChanges({
+    dirty: false,
+    busy: busyDomain !== null,
+    save: async () => true,
+  });
 
   const currentCriteria: LeadCriteria = {
     ...criteria,
@@ -187,7 +198,8 @@ export function LeadWorkspace() {
     );
 
   const mark = async (group: ResultGroup, status: CandidateStatus) => {
-    if (!search || busyDomain) return;
+    if (!search || writing.current) return;
+    writing.current = true;
     setBusyDomain(group.domain);
     setError("");
     try {
@@ -206,17 +218,22 @@ export function LeadWorkspace() {
       setError(catalogError(failure));
       return;
     } finally {
+      // Keep edits locked until the refreshed status can no longer unmount them.
+      await refreshLists().catch((failure) =>
+        setError(`线索池刷新失败：${catalogError(failure)}`),
+      );
+      writing.current = false;
       setBusyDomain(null);
     }
-    refreshLists().catch((failure) =>
-      setError(`已保存，但线索池刷新失败：${catalogError(failure)}`),
-    );
   };
 
   const setStatus = async (
     candidate: LeadCandidate,
     status: CandidateStatus,
   ) => {
+    if (writing.current) return;
+    writing.current = true;
+    setBusyDomain(candidate.domain);
     setError("");
     try {
       const next = await setLeadCandidateStatus(candidate.id, status);
@@ -227,6 +244,9 @@ export function LeadWorkspace() {
       patchResults(next.domain, { candidateId: next.id, status: next.status });
     } catch (failure) {
       setError(catalogError(failure));
+    } finally {
+      writing.current = false;
+      setBusyDomain(null);
     }
   };
 
@@ -482,8 +502,16 @@ export function LeadWorkspace() {
                 <li key={group.domain}>
                   <ResultCard
                     group={group}
-                    busy={busyDomain === group.domain}
-                    onMark={(status) => void mark(group, status)}
+                    busy={busyDomain !== null}
+                    onMark={(status) => {
+                      const action = () => void mark(group, status);
+                      if (
+                        status === "ignored" &&
+                        group.pool?.candidateId === expanded
+                      )
+                        guard(action);
+                      else action();
+                    }}
                   />
                 </li>
               ))}
@@ -525,7 +553,13 @@ export function LeadWorkspace() {
               variant={poolTab === tab ? "default" : "outline"}
               aria-pressed={poolTab === tab}
               size="sm"
-              onClick={() => setPoolTab(tab)}
+              onClick={() => {
+                if (tab !== poolTab)
+                  guard(() => {
+                    setExpanded(null);
+                    setPoolTab(tab);
+                  });
+              }}
             >
               {tab === "saved" ? "已保存" : "已忽略"}（
               {(pool ?? []).filter((c) => c.status === tab).length}）
@@ -616,10 +650,16 @@ export function LeadWorkspace() {
                       <Button
                         variant="outline"
                         size="sm"
+                        disabled={busyDomain !== null}
                         onClick={() =>
-                          void setStatus(
-                            candidate,
-                            candidate.status === "saved" ? "ignored" : "saved",
+                          guard(
+                            () =>
+                              void setStatus(
+                                candidate,
+                                candidate.status === "saved"
+                                  ? "ignored"
+                                  : "saved",
+                              ),
                           )
                         }
                       >
@@ -648,8 +688,10 @@ export function LeadWorkspace() {
                         size="sm"
                         aria-expanded={expanded === candidate.id}
                         onClick={() =>
-                          setExpanded(
-                            expanded === candidate.id ? null : candidate.id,
+                          guard(() =>
+                            setExpanded(
+                              expanded === candidate.id ? null : candidate.id,
+                            ),
                           )
                         }
                       >
@@ -662,6 +704,7 @@ export function LeadWorkspace() {
                       candidate.status === "saved" && (
                         <LeadEvaluation
                           candidate={candidate}
+                          blocked={busyDomain !== null}
                           review={reviews.get(candidate.id) ?? null}
                           countries={countries}
                           onCandidate={(next) =>

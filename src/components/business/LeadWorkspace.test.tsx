@@ -8,6 +8,7 @@ import * as search from "@/lib/search";
 import { cancelAiTest, getAiStatus, type AiStatus } from "@/lib/ai";
 import { chooseSelectOption } from "@/test/select";
 import { LeadWorkspace } from "./LeadWorkspace";
+import { UnsavedChangesProvider } from "@/components/ui/unsaved-changes";
 
 vi.mock("@/lib/leads", async (original) => ({
   ...(await original<typeof import("@/lib/leads")>()),
@@ -619,4 +620,60 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
       await screen.findByText(/1 条来源 \+ 1 条人工补充 · 更新于/),
     ).toBeVisible();
   });
+});
+
+it("protects drafts before collapsing, switching pool tabs or ignoring the edited lead", async () => {
+  const user = userEvent.setup();
+  vi.mocked(leads.listLeadCandidates).mockResolvedValue([candidate]);
+  render(
+    <UnsavedChangesProvider>
+      <LeadWorkspace />
+    </UnsavedChangesProvider>,
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "评估与转为客户" }),
+  );
+  await user.type(screen.getByLabelText("人工备注"), "保留这条线索");
+  for (const name of ["收起评估", "已忽略（0）", "忽略"]) {
+    await user.click(screen.getByRole("button", { name }));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "继续编辑" }));
+    expect(screen.getByLabelText("人工备注")).toHaveValue("保留这条线索");
+  }
+  expect(leads.setLeadCandidateStatus).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "收起评估" }));
+  await user.click(screen.getByRole("button", { name: "放弃并离开" }));
+  expect(screen.queryByLabelText("人工备注")).not.toBeInTheDocument();
+});
+
+it("locks lead input and prevents repeated ignore or collapse while status is being written", async () => {
+  const user = userEvent.setup();
+  let reject!: (reason: string) => void;
+  vi.mocked(leads.listLeadCandidates).mockResolvedValue([candidate]);
+  vi.mocked(leads.setLeadCandidateStatus).mockReturnValueOnce(
+    new Promise((_, fail) => {
+      reject = fail;
+    }),
+  );
+  render(
+    <UnsavedChangesProvider>
+      <LeadWorkspace />
+    </UnsavedChangesProvider>,
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "评估与转为客户" }),
+  );
+  await user.click(screen.getByRole("button", { name: "忽略" }));
+  expect(screen.getByLabelText("人工备注")).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "忽略" }));
+  await user.click(screen.getByRole("button", { name: "收起评估" }));
+  await user.click(screen.getByRole("button", { name: "已忽略（0）" }));
+  expect(leads.setLeadCandidateStatus).toHaveBeenCalledOnce();
+  expect(screen.getByLabelText("人工备注")).toBeInTheDocument();
+  await act(async () => reject("状态保存失败"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("状态保存失败");
+  expect(screen.getByLabelText("人工备注")).toBeEnabled();
+  await user.type(screen.getByLabelText("人工备注"), "失败后继续复核");
+  await user.click(screen.getByRole("button", { name: "收起评估" }));
+  expect(screen.getByRole("dialog")).toBeVisible();
 });
