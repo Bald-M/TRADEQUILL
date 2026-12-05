@@ -247,7 +247,7 @@ export function AgentAccessCard() {
   return (
     <Card className="shadow-none" aria-labelledby="agent-access-heading">
       <CardHeader>
-        <CardTitle id="agent-access-heading">Agent 与数据源</CardTitle>
+        <CardTitle id="agent-access-heading">接入与数据源设置</CardTitle>
         <CardDescription className="leading-6">
           外部 Agent 通过本机 MCP 服务接入，每个 Agent
           使用自己的令牌；令牌只存系统钥匙串。
