@@ -20,7 +20,7 @@ conflicts: [{"text": "cells that contradict each other, in Chinese", "cells": [a
 gaps: ["information that is missing or unknown and would change the comparison"].
 Every point cites 1 to 8 cell ids from cells[].id. Write numbers with Arabic digits and copy them from the cells you cite; do not compute ratios or differences.
 "same" and "difference" describe only what the cited cells say. Keep marketing claims, user material and verified facts apart; do not present marketing claims as facts.
-Never say a price is cheaper, higher or more competitive unless every price cell you cite belongs to a dimension that priceChecks marks comparable.
+Never say a price is cheaper, higher or more competitive unless every price cell you cite belongs to a dimension that priceChecks marks comparable and lists a single quantity; never rank prices that list several quantity tiers.
 Report contradictions between cells in conflicts instead of choosing one. "suggestion" is a cautious positioning idea that follows from cited differences, not a promise or a fact.
 Mention unknownCells in gaps when they matter; gaps contain no numbers that are not in the cells.
 At most 12 points and 6 conflicts of at most 300 characters each, and 8 gaps of at most 200 characters.
@@ -135,7 +135,7 @@ fn check_text(text: &str, cells: &[&SummaryCell], allowed: &Allowed) -> Result<(
     let is_count = |n: &str| {
         n.parse::<usize>()
             .is_ok_and(|v| (1..=allowed.max_count).contains(&v))
-            && ["个", "项", "款", "家", "种", "类", "条", "组"]
+            && ["个", "项", "款", "家", "种", "类", "条", "组", "档"]
                 .iter()
                 .any(|w| text.contains(&format!("{n}{w}")) || text.contains(&format!("{n} {w}")))
     };
@@ -165,6 +165,13 @@ fn check_text(text: &str, cells: &[&SummaryCell], allowed: &Allowed) -> Result<(
         ));
     }
     if PRICE_RANKING_WORDS.iter().any(|w| asserts(text, w)) {
+        // Nothing checks which tier a sentence means, so 5000 pcs could be set against 500.
+        if cells.iter().any(|c| c.tiered) {
+            return Err(
+                "模型对含数量阶梯的价格做了高低比较，平台无法核对是否同一档，已拒绝整个结果；报告未更改。"
+                    .into(),
+            );
+        }
         let priced = cells.iter().any(|c| c.is_price);
         if !priced || cells.iter().any(|c| c.price_not_comparable) {
             return Err(
