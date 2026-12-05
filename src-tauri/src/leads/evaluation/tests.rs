@@ -473,6 +473,13 @@ fn stale_rule_versions_and_unreadable_records_do_not_break_the_pool() {
         },
     )
     .unwrap();
+    let valid_result: String = conn
+        .query_row(
+            "SELECT result FROM lead_evaluations WHERE candidate_id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
     conn.execute("UPDATE lead_evaluations SET result='{\"old\":true}'", [])
         .unwrap();
     let listed = list_reviews(dir.path().to_path_buf()).unwrap();
@@ -486,8 +493,11 @@ fn stale_rule_versions_and_unreadable_records_do_not_break_the_pool() {
         .unwrap()
         .contains("无法读取"));
     assert_eq!(listed[0].review.as_ref().unwrap().note, "保留人工备注");
-    conn.execute("UPDATE lead_evaluations SET profile='{}'", [])
-        .unwrap();
+    conn.execute(
+        "UPDATE lead_evaluations SET result=?1,profile='{}'",
+        [valid_result],
+    )
+    .unwrap();
     assert!(list_reviews(dir.path().to_path_buf()).unwrap()[0]
         .evaluation_error
         .is_some());
