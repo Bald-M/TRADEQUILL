@@ -39,6 +39,7 @@ import {
   type Priority,
 } from "@/lib/leads";
 import { cancelSearchTest, getSearchStatus } from "@/lib/search";
+import { useGuardedNavigation } from "@/components/ui/unsaved-changes";
 import { LeadEvaluation } from "./LeadEvaluation";
 
 type Readiness =
@@ -47,6 +48,7 @@ type Readiness =
   | { kind: "blocked"; message: string };
 
 export function LeadWorkspace() {
+  const guard = useGuardedNavigation();
   const [readiness, setReadiness] = useState<Readiness>({ kind: "loading" });
   const [countries, setCountries] = useState<[string, string][]>([]);
   const [criteria, setCriteria] = useState<LeadCriteria>(emptyCriteria);
@@ -483,7 +485,15 @@ export function LeadWorkspace() {
                   <ResultCard
                     group={group}
                     busy={busyDomain === group.domain}
-                    onMark={(status) => void mark(group, status)}
+                    onMark={(status) => {
+                      const action = () => void mark(group, status);
+                      if (
+                        status === "ignored" &&
+                        group.pool?.candidateId === expanded
+                      )
+                        guard(action);
+                      else action();
+                    }}
                   />
                 </li>
               ))}
@@ -525,7 +535,13 @@ export function LeadWorkspace() {
               variant={poolTab === tab ? "default" : "outline"}
               aria-pressed={poolTab === tab}
               size="sm"
-              onClick={() => setPoolTab(tab)}
+              onClick={() => {
+                if (tab !== poolTab)
+                  guard(() => {
+                    setExpanded(null);
+                    setPoolTab(tab);
+                  });
+              }}
             >
               {tab === "saved" ? "已保存" : "已忽略"}（
               {(pool ?? []).filter((c) => c.status === tab).length}）
@@ -617,9 +633,14 @@ export function LeadWorkspace() {
                         variant="outline"
                         size="sm"
                         onClick={() =>
-                          void setStatus(
-                            candidate,
-                            candidate.status === "saved" ? "ignored" : "saved",
+                          guard(
+                            () =>
+                              void setStatus(
+                                candidate,
+                                candidate.status === "saved"
+                                  ? "ignored"
+                                  : "saved",
+                              ),
                           )
                         }
                       >
@@ -648,8 +669,10 @@ export function LeadWorkspace() {
                         size="sm"
                         aria-expanded={expanded === candidate.id}
                         onClick={() =>
-                          setExpanded(
-                            expanded === candidate.id ? null : candidate.id,
+                          guard(() =>
+                            setExpanded(
+                              expanded === candidate.id ? null : candidate.id,
+                            ),
                           )
                         }
                       >

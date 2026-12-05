@@ -1,12 +1,16 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { useState } from "react";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as leads from "@/lib/leads";
 import { cancelAiTest, getAiStatus, type AiStatus } from "@/lib/ai";
 import { LeadEvaluation } from "./LeadEvaluation";
+import {
+  UnsavedChangesProvider,
+  useGuardedNavigation,
+} from "@/components/ui/unsaved-changes";
 
 vi.mock("@/lib/leads", async (original) => ({
   ...(await original<typeof import("@/lib/leads")>()),
@@ -180,8 +184,8 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function Harness() {
-  const [review, setReview] = useState<leads.LeadReview | null>(null);
+function Harness({ initial = null }: { initial?: leads.LeadReview | null }) {
+  const [review, setReview] = useState<leads.LeadReview | null>(initial);
   return (
     <LeadEvaluation
       candidate={candidate}
@@ -538,4 +542,143 @@ describe("LeadEvaluation", { timeout: 15_000 }, () => {
     expect(await screen.findByText(/补充来源已删除/)).toBeVisible();
     expect(screen.queryByText("摘录：Importer of vacuum flasks")).toBeNull();
   });
+});
+
+function NavigationHarness({
+  initial = null,
+}: {
+  initial?: leads.LeadReview | null;
+}) {
+  const guard = useGuardedNavigation();
+  const [left, setLeft] = useState(false);
+  return left ? (
+    <p>已离开线索</p>
+  ) : (
+    <>
+      <button onClick={() => guard(() => setLeft(true))}>离开线索</button>
+      <Harness initial={initial} />
+    </>
+  );
+}
+
+function protectedEvaluation(initial: leads.LeadReview | null = null) {
+  render(
+    <UnsavedChangesProvider>
+      <NavigationHarness initial={initial} />
+    </UnsavedChangesProvider>,
+  );
+}
+
+it("protects human review on navigation, retaining it after failure and saving once before leaving", async () => {
+  const user = userEvent.setup();
+  vi.mocked(leads.saveLeadReview)
+    .mockRejectedValueOnce("写入失败")
+    .mockResolvedValueOnce({
+      ...evaluated,
+      review: {
+        priority: "normal",
+        reason: "",
+        note: "展会复核",
+        updatedAt: "2026-12-05T00:00:00Z",
+      },
+    });
+  protectedEvaluation();
+  await user.type(screen.getByLabelText("人工备注"), "展会复核");
+  await user.click(screen.getByRole("button", { name: "离开线索" }));
+  expect(screen.getByRole("dialog")).toBeVisible();
+  expect(screen.getByRole("button", { name: "继续编辑" })).toHaveFocus();
+  await user.click(screen.getByRole("button", { name: "继续编辑" }));
+  expect(screen.getByLabelText("人工备注")).toHaveValue("展会复核");
+  await user.click(screen.getByRole("button", { name: "离开线索" }));
+  await user.click(screen.getByRole("button", { name: "保存后离开" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("写入失败");
+  expect(screen.getByLabelText("人工备注")).toHaveValue("展会复核");
+  expect(screen.queryByText("已离开线索")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "离开线索" }));
+  await user.click(screen.getByRole("button", { name: "保存后离开" }));
+  expect(await screen.findByText("已离开线索")).toBeVisible();
+  expect(leads.saveLeadReview).toHaveBeenCalledTimes(2);
+  expect(leads.saveLeadReview).toHaveBeenLastCalledWith(9, {
+    priority: "normal",
+    reason: "",
+    note: "展会复核",
+  });
+});
+
+it("blocks navigation and editing while a review write is pending, then leaves without a stale dirty prompt", async () => {
+  const user = userEvent.setup();
+  let finish!: (value: leads.LeadReview) => void;
+  vi.mocked(leads.saveLeadReview).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  protectedEvaluation();
+  await user.type(screen.getByLabelText("人工备注"), "已确认");
+  await user.click(screen.getByRole("button", { name: "保存人工复核" }));
+  expect(screen.getByLabelText("人工备注")).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "离开线索" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.queryByText("已离开线索")).not.toBeInTheDocument();
+  expect(leads.saveLeadReview).toHaveBeenCalledOnce();
+  await act(async () =>
+    finish({
+      ...evaluated,
+      review: {
+        priority: "normal",
+        reason: "",
+        note: "已确认",
+        updatedAt: "2026-12-05T00:00:00Z",
+      },
+    }),
+  );
+  await user.click(screen.getByRole("button", { name: "离开线索" }));
+  expect(screen.getByText("已离开线索")).toBeVisible();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+it("protects customer field edits without creating a customer through generic save-and-leave", async () => {
+  const user = userEvent.setup();
+  protectedEvaluation();
+  await user.click(screen.getByRole("button", { name: "预览转为客户" }));
+  await user.type(await screen.findByLabelText("公司名称"), " GmbH");
+  await user.click(screen.getByRole("button", { name: "离开线索" }));
+  await user.click(screen.getByRole("button", { name: "保存后离开" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("确认创建客户");
+  expect(screen.getByLabelText("公司名称")).toHaveValue("Alpha Trading GmbH");
+  expect(leads.convertLead).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "离开线索" }));
+  await user.click(screen.getByRole("button", { name: "放弃并离开" }));
+  expect(screen.getByText("已离开线索")).toBeVisible();
+  expect(leads.convertLead).not.toHaveBeenCalled();
+});
+
+it("protects an adopted model brief and saves it on request before leaving", async () => {
+  const user = userEvent.setup();
+  vi.mocked(leads.saveLeadBrief).mockResolvedValueOnce({
+    ...evaluated,
+    brief: {
+      ...brief,
+      evaluatedAt: evaluated.evaluation!.evaluatedAt,
+      edited: false,
+      outdated: false,
+      updatedAt: "2026-12-05T00:00:00Z",
+    },
+  });
+  protectedEvaluation(evaluated);
+  await user.click(screen.getByRole("button", { name: "查看模型与发送范围" }));
+  await user.click(
+    await screen.findByRole("button", { name: "发送搜索摘要并生成核实要点" }),
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "采用为核实要点" }),
+  );
+  await user.click(screen.getByRole("button", { name: "离开线索" }));
+  await user.click(screen.getByRole("button", { name: "继续编辑" }));
+  expect(screen.getByLabelText("模型核实要点内容")).toHaveValue(brief.body);
+  expect(leads.saveLeadBrief).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "离开线索" }));
+  await user.click(screen.getByRole("button", { name: "保存后离开" }));
+  expect(await screen.findByText("已离开线索")).toBeVisible();
+  expect(leads.saveLeadBrief).toHaveBeenCalledOnce();
 });
