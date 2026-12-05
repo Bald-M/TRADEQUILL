@@ -361,6 +361,7 @@ fn schema_five_upgrade_is_atomic_and_repeated_startup_does_not_clear_answers() {
     let dir = tempfile::tempdir().unwrap();
     let a = product(dir.path(), "A100", "50");
     let conn = open_catalog(dir.path().to_path_buf()).unwrap();
+    crate::storage::drop_ops_tables(&conn);
     conn.execute_batch("DROP TABLE competitor_searches; DROP TABLE lead_briefs; DROP TABLE lead_customer_links; DROP TABLE lead_reviews; DROP TABLE lead_evaluations; DROP TABLE lead_searches; DROP TABLE lead_candidates; DROP TABLE competitor_reports; DROP TABLE knowledge_answers; CREATE TABLE knowledge_answers(blocker TEXT); PRAGMA user_version=5;").unwrap();
     assert!(crate::storage::initialize(dir.path().to_path_buf()).is_err());
     assert_eq!(
@@ -374,13 +375,13 @@ fn schema_five_upgrade_is_atomic_and_repeated_startup_does_not_clear_answers() {
     assert_eq!(
         conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        11
+        12
     );
     let found = source(dir.path(), scope(a), "MOQ").remove(0);
     save_answer(dir.path().to_path_buf(), input(&found, scope(a))).unwrap();
     crate::storage::initialize(dir.path().to_path_buf()).unwrap();
     assert_eq!(list_answers(dir.path().to_path_buf()).unwrap().len(), 1);
-    conn.pragma_update(None, "user_version", 12).unwrap();
+    conn.pragma_update(None, "user_version", 13).unwrap();
     assert!(crate::storage::initialize(dir.path().to_path_buf())
         .err()
         .unwrap()

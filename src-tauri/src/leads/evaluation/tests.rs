@@ -377,6 +377,7 @@ fn schema_eight_upgrades_to_nine_and_keeps_leads() {
     let db = dir.path().join("tradequill.sqlite3");
     {
         let conn = Connection::open(&db).unwrap();
+        crate::storage::drop_ops_tables(&conn);
         conn.execute_batch(
             "DROP TABLE competitor_searches; DROP TABLE lead_briefs; DROP TABLE lead_customer_links; DROP TABLE lead_reviews; DROP TABLE lead_evaluations;
              PRAGMA user_version = 8;",
@@ -388,7 +389,7 @@ fn schema_eight_upgrades_to_nine_and_keeps_leads() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 11);
+    assert_eq!(version, 12);
     assert_eq!(count(dir.path(), "lead_candidates"), 1);
     assert_eq!(count(dir.path(), "lead_evaluations"), 0);
 }
@@ -770,6 +771,7 @@ fn schema_nine_upgrades_to_ten_and_keeps_reviews() {
     let db = dir.path().join("tradequill.sqlite3");
     {
         let conn = Connection::open(&db).unwrap();
+        crate::storage::drop_ops_tables(&conn);
         conn.execute_batch(
             "DROP TABLE competitor_searches; DROP TABLE lead_briefs; PRAGMA user_version = 9;",
         )
@@ -781,7 +783,7 @@ fn schema_nine_upgrades_to_ten_and_keeps_reviews() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 11);
+    assert_eq!(version, 12);
     assert_eq!(count(dir.path(), "lead_reviews"), 1);
     assert_eq!(count(dir.path(), "lead_briefs"), 0);
 }
