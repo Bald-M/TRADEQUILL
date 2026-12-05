@@ -21,6 +21,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 #[serde(rename_all = "camelCase")]
 pub struct SearchSettings {
     pub enabled: bool,
+    /// Reading public pages is a separate choice; it needs no search key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_pages: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -146,7 +149,7 @@ impl SearchRuntime {
     }
 }
 
-fn load_settings(dir: &Path) -> Result<SearchSettings, String> {
+pub(crate) fn load_settings(dir: &Path) -> Result<SearchSettings, String> {
     match fs::read(dir.join(SETTINGS_FILE)) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map_err(|_| "搜索设置文件已损坏，请重新保存设置。".into()),

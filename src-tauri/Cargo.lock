@@ -5148,8 +5148,10 @@ name = "tradequill"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "encoding_rs",
  "flate2",
  "fs2",
+ "html5ever",
  "keyring",
  "pdf-extract",
  "pdf-writer",

@@ -6,6 +6,7 @@
 //! web pages; an optional model summary is built from a saved report (see
 //! `ai::generation::competitor`) and only ever adopted into the summary by the user.
 
+pub mod pages;
 pub mod search;
 
 use super::{answers::product_fields, db_error, open_catalog, read_product};
@@ -80,6 +81,8 @@ pub enum EvidenceKind {
     ProductArchive,
     /// Quoted from a saved web search result; the website itself was not opened.
     SearchSnippet,
+    /// Quoted from a page the user had the app read; what it says is not verified.
+    WebPage,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -92,6 +95,9 @@ pub struct Evidence {
     /// The saved search this excerpt was quoted from; only for `SearchSnippet`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_id: Option<i64>,
+    /// The page snapshot this excerpt was quoted from; only for `WebPage`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -360,6 +366,15 @@ fn normalize(mut report: Report) -> Result<Report, String> {
             // Only a search citation refers to a saved search.
             evidence.search_id = None;
         }
+        if evidence.kind == EvidenceKind::WebPage {
+            if evidence.page_id.is_none() {
+                return Err(format!(
+                    "{place}的网页来源缺少对应的读取记录，请从网页正文中引用。"
+                ));
+            }
+        } else {
+            evidence.page_id = None;
+        }
         // A search result's link may be longer than a hand-typed source.
         // A citation's link stays valid when the user later changes its evidence kind.
         let link = url::Url::parse(evidence.source.trim())
@@ -598,6 +613,7 @@ pub fn save_report(dir: PathBuf, input: SaveInput) -> Result<ReportView, String>
             .is_some_and(|v| Some(v.revision) == input.expected_revision);
     if current {
         search::verify_citations(&tx, &report, previous.as_ref().map(|v| &v.report))?;
+        pages::verify_citations(&tx, &report, previous.as_ref().map(|v| &v.report))?;
     }
     // Archive facts must match the archive at save time; later drift is flagged on read.
     if let Some(product_id) = report.subjects.iter().find_map(|s| s.product_id) {
@@ -753,6 +769,7 @@ fn evidence_label(kind: EvidenceKind) -> &'static str {
         EvidenceKind::UserMaterial => "用户材料",
         EvidenceKind::ProductArchive => "本方产品档案",
         EvidenceKind::SearchSnippet => "搜索摘要（未读取网站）",
+        EvidenceKind::WebPage => "网页正文（未核实）",
     }
 }
 

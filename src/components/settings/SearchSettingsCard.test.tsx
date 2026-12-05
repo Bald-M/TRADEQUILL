@@ -63,8 +63,33 @@ it("defaults closed, requires independently saved settings and search credential
     credentialStored: false,
   });
   await userEvent.click(screen.getByRole("button", { name: "保存搜索设置" }));
-  expect(search.saveSearchSettings).toHaveBeenCalledWith({ enabled: true });
+  expect(search.saveSearchSettings).toHaveBeenCalledWith({
+    enabled: true,
+    readPages: false,
+  });
   expect(await screen.findByText(/公开搜索已启用，仅在/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "测试搜索连接" })).toBeDisabled();
+});
+
+it("turns page reading on separately from search and without a key", async () => {
+  const closed = {
+    ...ready,
+    settings: { enabled: false },
+    credentialStored: false,
+  };
+  vi.mocked(search.getSearchStatus).mockResolvedValue(closed);
+  render(<SearchSettingsCard />);
+  const pages = await screen.findByRole("checkbox", {
+    name: /允许读取网页正文/,
+  });
+  expect(pages).not.toBeChecked();
+  await userEvent.click(pages);
+  await userEvent.click(screen.getByRole("button", { name: "保存搜索设置" }));
+  expect(search.saveSearchSettings).toHaveBeenCalledWith({
+    enabled: false,
+    readPages: true,
+  });
+  expect(await screen.findByText(/网页读取已启用，仅在/)).toBeVisible();
   expect(screen.getByRole("button", { name: "测试搜索连接" })).toBeDisabled();
 });
 

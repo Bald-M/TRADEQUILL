@@ -33,7 +33,7 @@ pub struct SubjectInput {
 
 impl SubjectInput {
     /// Trimmed and checked; the three together identify whose results a search is.
-    fn checked(&self) -> Result<Self, String> {
+    pub(crate) fn checked(&self) -> Result<Self, String> {
         Ok(Self {
             name: field(&self.name, "对象名称", true)?,
             model: field(&self.model, "型号", false)?,
@@ -333,13 +333,18 @@ pub fn verify_citations(
     Ok(())
 }
 
-fn same_identity((name, model, company): (&str, &str, &str), subject: &Subject) -> bool {
+pub(super) fn same_identity((name, model, company): (&str, &str, &str), subject: &Subject) -> bool {
     name == subject.name && model == subject.model && company == subject.company
 }
 
 /// The same citation was saved for this subject: at the same position (it may have been
 /// renamed since) or under the same identity (other subjects may have been removed).
-fn already_saved(previous: &Report, cell: &Cell, subject: &Subject, evidence: &Evidence) -> bool {
+pub(super) fn already_saved(
+    previous: &Report,
+    cell: &Cell,
+    subject: &Subject,
+    evidence: &Evidence,
+) -> bool {
     previous.cells.iter().any(|c| {
         c.evidence.as_ref() == Some(evidence)
             && (c.subject == cell.subject
@@ -350,7 +355,7 @@ fn already_saved(previous: &Report, cell: &Cell, subject: &Subject, evidence: &E
     })
 }
 
-fn place(report: &Report, cell: &Cell) -> String {
+pub(super) fn place(report: &Report, cell: &Cell) -> String {
     let subject = report
         .subjects
         .get(cell.subject)

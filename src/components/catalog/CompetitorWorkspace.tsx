@@ -47,6 +47,7 @@ import {
 } from "@/lib/competitors";
 import { ErrorNotice, Field } from "./CatalogForms";
 import { ModelPreview } from "./AnswerGeneration";
+import { CompetitorPage } from "./CompetitorPage";
 import { CompetitorSearch } from "./CompetitorSearch";
 
 interface Editor {
@@ -972,7 +973,9 @@ function CellEditor({
           (archiveAllowed && dimension.kind === "text")) &&
         // Snippets come from a saved search, so they cannot be chosen by hand.
         (kind !== "search-snippet" ||
-          cell?.evidence?.kind === "search-snippet"),
+          cell?.evidence?.kind === "search-snippet") &&
+        // Page quotes come from a page that was read.
+        (kind !== "web-page" || cell?.evidence?.kind === "web-page"),
     )
     .map((value) => ({ value, label: evidenceLabels[value] }));
 
@@ -1034,6 +1037,30 @@ function CellEditor({
                   excerpt: result.description || result.title,
                   observedOn: searchDate(snapshot.retrievedAt),
                   searchId: snapshot.id,
+                },
+              })
+            }
+          />
+        </SearchDetails>
+      )}
+      {cell?.status === "known" && subject.role !== "own" && (
+        <SearchDetails label="从网页正文引用">
+          <CompetitorPage
+            subject={subject}
+            website={subject.website}
+            disabled={disabled}
+            replacesSource={
+              cell.evidence?.kind !== "web-page" &&
+              (cell.evidence?.source.trim() ?? "") !== ""
+            }
+            onCite={(page, excerpt) =>
+              set({
+                evidence: {
+                  kind: "web-page",
+                  source: page.url,
+                  excerpt,
+                  observedOn: searchDate(page.retrievedAt),
+                  pageId: page.id,
                 },
               })
             }
