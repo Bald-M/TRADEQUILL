@@ -58,7 +58,7 @@ pub struct Prepared {
 const BUSY: &str = "网页读取状态不可用。";
 const CANCELLED: &str = "已取消读取网页。";
 
-/// A page that was read but not yet handed over; see [`PageRuntime::complete`].
+/// A page that was read but not yet committed; see [`PageRuntime::complete`].
 #[derive(Debug)]
 pub struct Read {
     id: u64,
@@ -644,7 +644,7 @@ async fn fetch(address: &str, policy: &Policy) -> Result<Page, String> {
 }
 
 /// Reads the page the user asked for, within one overall time limit. Pass the result to
-/// [`PageRuntime::complete`] before saving it.
+/// [`crate::catalog::competitors::pages::record_read`] so cancellation remains active through storage preparation.
 pub async fn read(
     runtime: &PageRuntime,
     prepared: Prepared,
@@ -668,7 +668,7 @@ async fn read_with(
         }
     };
     match result {
-        // Still active until handed over, so a cancel before saving drops it.
+        // Still active through storage staging; cancellation is checked again at commit.
         Ok(page) => Ok(Read { id, page }),
         Err(error) => {
             runtime.finish(id);
