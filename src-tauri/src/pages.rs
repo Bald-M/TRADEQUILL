@@ -7,6 +7,7 @@
 
 use std::{
     cell::RefCell,
+    collections::HashSet,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::Path,
     sync::Mutex,
@@ -22,6 +23,7 @@ pub const MAX_TEXT_CHARS: usize = 30_000;
 const MAX_REDIRECTS: usize = 3;
 const MAX_URL: usize = 2048;
 const TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_QUEUED_CANCELLATIONS: usize = 128;
 
 /// A page as plain text. `url` is the address actually read, after same-site redirects.
 #[derive(Debug, Clone, Serialize)]
@@ -38,6 +40,10 @@ pub struct Page {
 struct State {
     next_id: u64,
     active: Option<(u64, String, oneshot::Sender<()>)>,
+    /// A cancel IPC may run before the read's blocking preparation task.
+    cancelled_before_start: HashSet<String>,
+    /// Never evict an unconsumed cancellation and accidentally let its read start.
+    cancellation_overflow: bool,
 }
 
 /// One page at a time; changing the setting cancels it.
@@ -72,15 +78,21 @@ impl PageRuntime {
     /// UI cancellation belongs to one request; settings changes intentionally cancel any read.
     pub fn cancel(&self, request_id: Option<&str>) -> Result<bool, String> {
         let mut state = self.0.lock().map_err(|_| BUSY)?;
-        if request_id.is_some_and(|expected| {
-            !state
+        if let Some(expected) = request_id {
+            check_request_id(expected)?;
+            if !state
                 .active
                 .as_ref()
                 .is_some_and(|(_, actual, _)| expected == actual)
-        }) {
-            return Ok(false);
+            {
+                if state.cancelled_before_start.len() < MAX_QUEUED_CANCELLATIONS {
+                    state.cancelled_before_start.insert(expected.to_string());
+                } else if !state.cancelled_before_start.contains(expected) {
+                    state.cancellation_overflow = true;
+                }
+                return Ok(true);
+            }
         }
-        // A read that already finished is dropped by `complete`, so this still counts.
         Ok(state.active.take().is_some_and(|(_, _, tx)| {
             let _ = tx.send(());
             true
@@ -89,14 +101,14 @@ impl PageRuntime {
 
     /// Checks the setting before anything is resolved or sent.
     pub fn prepare(&self, dir: &Path, request_id: &str) -> Result<Prepared, String> {
-        if request_id.is_empty()
-            || request_id.len() > 100
-            || !request_id.is_ascii()
-            || request_id.chars().any(char::is_control)
-        {
-            return Err("网页请求编号无效，请重新发起读取。".into());
-        }
+        check_request_id(request_id)?;
         let mut state = self.0.lock().map_err(|_| BUSY)?;
+        if state.cancelled_before_start.remove(request_id) {
+            return Err(CANCELLED.into());
+        }
+        if state.cancellation_overflow {
+            return Err("网页取消请求积压过多，已停止新读取。请重启应用后重试。".into());
+        }
         if state.active.is_some() {
             return Err("已有网页正在读取，请等待完成或先取消。".into());
         }
@@ -136,6 +148,17 @@ impl PageRuntime {
             }
         }
     }
+}
+
+fn check_request_id(request_id: &str) -> Result<(), String> {
+    if request_id.is_empty()
+        || request_id.len() > 100
+        || !request_id.is_ascii()
+        || request_id.chars().any(char::is_control)
+    {
+        return Err("网页请求编号无效，请重新发起读取。".into());
+    }
+    Ok(())
 }
 
 /// What may be reached. Tests substitute a local server; IPC cannot.

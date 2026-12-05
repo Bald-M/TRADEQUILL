@@ -527,7 +527,7 @@ fn an_old_cancel_cannot_cancel_a_new_request() {
     let old = runtime.prepare(dir.path(), "old-read").unwrap();
     assert!(runtime.cancel(Some("old-read")).unwrap());
     let next = runtime.prepare(dir.path(), "new-read").unwrap();
-    assert!(!runtime.cancel(Some("old-read")).unwrap());
+    assert!(runtime.cancel(Some("old-read")).unwrap());
     runtime.finish(old.id);
     assert!(runtime.prepare(dir.path(), "third-read").is_err());
     assert!(runtime.cancel(Some("new-read")).unwrap());
@@ -589,4 +589,66 @@ fn cancellation_while_waiting_for_the_database_rolls_back_the_snapshot() {
         0
     );
     assert!(runtime.prepare(dir.path(), "retry-after-cancel").is_ok());
+}
+
+#[test]
+fn cancellation_before_preparation_never_starts_a_request() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::storage::initialize(dir.path().to_path_buf()).unwrap();
+    crate::search::save_settings(
+        dir.path(),
+        crate::search::SearchSettings {
+            enabled: false,
+            read_pages: true,
+        },
+    )
+    .unwrap();
+    let runtime = PageRuntime::default();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    assert!(runtime.cancel(Some("queued-read")).unwrap());
+    assert!(runtime
+        .prepare(dir.path(), "queued-read")
+        .err()
+        .unwrap()
+        .contains("已取消"));
+    assert!(listener.accept().is_err());
+    let conn = rusqlite::Connection::open(dir.path().join("tradequill.sqlite3")).unwrap();
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM competitor_pages", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let retry = runtime.prepare(dir.path(), "different-new-read").unwrap();
+    assert!(runtime.cancel(Some("queued-read")).unwrap());
+    assert!(runtime.prepare(dir.path(), "another").is_err());
+    runtime.finish(retry.id);
+}
+
+#[test]
+fn queued_cancellations_are_bounded_and_overflow_never_restarts_a_cancelled_read() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::search::save_settings(
+        dir.path(),
+        crate::search::SearchSettings {
+            enabled: false,
+            read_pages: true,
+        },
+    )
+    .unwrap();
+    let runtime = PageRuntime::default();
+    for index in 0..=MAX_QUEUED_CANCELLATIONS {
+        runtime.cancel(Some(&format!("queued-{index}"))).unwrap();
+    }
+    assert_eq!(
+        runtime.0.lock().unwrap().cancelled_before_start.len(),
+        MAX_QUEUED_CANCELLATIONS
+    );
+    assert!(runtime
+        .prepare(dir.path(), &format!("queued-{MAX_QUEUED_CANCELLATIONS}"))
+        .err()
+        .unwrap()
+        .contains("重启"));
+    assert!(runtime.prepare(dir.path(), "new-read").is_err());
 }
