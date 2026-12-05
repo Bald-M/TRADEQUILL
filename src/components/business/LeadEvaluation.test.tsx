@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { useState } from "react";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as leads from "@/lib/leads";
@@ -681,4 +681,35 @@ it("protects an adopted model brief and saves it on request before leaving", asy
   await user.click(screen.getByRole("button", { name: "保存后离开" }));
   expect(await screen.findByText("已离开线索")).toBeVisible();
   expect(leads.saveLeadBrief).toHaveBeenCalledOnce();
+});
+
+it("locks manual source fields while saving before leaving and leaves only after the source is saved", async () => {
+  const user = userEvent.setup();
+  let finish!: (value: leads.LeadSourceChange) => void;
+  vi.mocked(leads.addLeadSource).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  protectedEvaluation();
+  await user.click(screen.getByText("补充一条来源", { selector: "summary" }));
+  await user.type(screen.getByLabelText("来源名称"), "展会名录");
+  await user.type(
+    screen.getByLabelText("原文摘录"),
+    "Importer of vacuum flasks",
+  );
+  await user.type(screen.getByLabelText("看到的日期"), "2026-12-05");
+  await user.click(screen.getByRole("button", { name: "离开线索" }));
+  await user.click(screen.getByRole("button", { name: "保存后离开" }));
+  await waitFor(() => expect(leads.addLeadSource).toHaveBeenCalledOnce());
+  expect(screen.getByLabelText("来源名称")).toBeDisabled();
+  expect(screen.getByLabelText("原文摘录")).toBeDisabled();
+  expect(screen.getByLabelText("看到的日期")).toBeDisabled();
+  await user.type(screen.getByLabelText("原文摘录"), " lost text");
+  expect(screen.getByLabelText("原文摘录")).toHaveValue(
+    "Importer of vacuum flasks",
+  );
+  expect(screen.queryByText("已离开线索")).not.toBeInTheDocument();
+  await act(async () => finish({ candidate, review: evaluated }));
+  expect(await screen.findByText("已离开线索")).toBeVisible();
 });

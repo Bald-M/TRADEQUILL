@@ -645,3 +645,35 @@ it("protects drafts before collapsing, switching pool tabs or ignoring the edite
   await user.click(screen.getByRole("button", { name: "放弃并离开" }));
   expect(screen.queryByLabelText("人工备注")).not.toBeInTheDocument();
 });
+
+it("locks lead input and prevents repeated ignore or collapse while status is being written", async () => {
+  const user = userEvent.setup();
+  let reject!: (reason: string) => void;
+  vi.mocked(leads.listLeadCandidates).mockResolvedValue([candidate]);
+  vi.mocked(leads.setLeadCandidateStatus).mockReturnValueOnce(
+    new Promise((_, fail) => {
+      reject = fail;
+    }),
+  );
+  render(
+    <UnsavedChangesProvider>
+      <LeadWorkspace />
+    </UnsavedChangesProvider>,
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "评估与转为客户" }),
+  );
+  await user.click(screen.getByRole("button", { name: "忽略" }));
+  expect(screen.getByLabelText("人工备注")).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "忽略" }));
+  await user.click(screen.getByRole("button", { name: "收起评估" }));
+  await user.click(screen.getByRole("button", { name: "已忽略（0）" }));
+  expect(leads.setLeadCandidateStatus).toHaveBeenCalledOnce();
+  expect(screen.getByLabelText("人工备注")).toBeInTheDocument();
+  await act(async () => reject("状态保存失败"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("状态保存失败");
+  expect(screen.getByLabelText("人工备注")).toBeEnabled();
+  await user.type(screen.getByLabelText("人工备注"), "失败后继续复核");
+  await user.click(screen.getByRole("button", { name: "收起评估" }));
+  expect(screen.getByRole("dialog")).toBeVisible();
+});

@@ -41,12 +41,14 @@ import {
 /** Evaluation, human review and customer conversion for one saved lead. */
 export function LeadEvaluation({
   candidate,
+  blocked = false,
   review,
   countries,
   onCandidate,
   onChanged,
 }: {
   candidate: LeadCandidate;
+  blocked?: boolean;
   review: LeadReview | null;
   countries: [string, string][];
   onCandidate: (candidate: LeadCandidate) => void;
@@ -180,7 +182,10 @@ export function LeadEvaluation({
       profile.buyerType !== evaluation.profile.buyerType);
 
   return (
-    <div className="space-y-4 rounded-md border bg-muted/30 p-3 text-sm">
+    <fieldset
+      disabled={blocked}
+      className="min-w-0 space-y-4 rounded-md border bg-muted/30 p-3 text-sm"
+    >
       <ErrorNotice message={error} />
       {message && (
         <p role="status" className="text-muted-foreground">
@@ -555,7 +560,7 @@ export function LeadEvaluation({
           </div>
         )}
       </fieldset>
-    </div>
+    </fieldset>
   );
 }
 
@@ -671,7 +676,7 @@ function ManualSources({
         <summary ref={summary} className="cursor-pointer text-sm font-medium">
           补充一条来源
         </summary>
-        <div className="mt-3 space-y-3">
+        <fieldset disabled={busy || saving} className="mt-3 space-y-3">
           <div className="grid gap-3 lg:grid-cols-3">
             <Field id={`${id}-title`} label="来源名称">
               <Input
@@ -721,7 +726,7 @@ function ManualSources({
           >
             保存补充来源
           </Button>
-        </div>
+        </fieldset>
       </details>
     </section>
   );
