@@ -350,9 +350,16 @@ fn strip_markup(source: &str) -> (String, String) {
         }
         flush(&mut body, text_from, i);
         if lower[i..].starts_with("<!--") {
-            i = lower[i + 4..]
-                .find("-->")
-                .map_or(bytes.len(), |at| i + 4 + at + 3);
+            // "<!-->" and "<!--->" are empty comments, as browsers read them.
+            i = if lower[i..].starts_with("<!-->") {
+                i + 5
+            } else if lower[i..].starts_with("<!--->") {
+                i + 6
+            } else {
+                lower[i + 4..]
+                    .find("-->")
+                    .map_or(bytes.len(), |at| i + 4 + at + 3)
+            };
             text_from = i;
             continue;
         }
@@ -422,7 +429,7 @@ fn strip_markup(source: &str) -> (String, String) {
             }
         };
         // Only the page's first title; SVG images carry titles of their own.
-        if name == "title" && title.is_none() {
+        if name == "title" && title.as_deref().is_none_or(|t| t.trim().is_empty()) {
             title = Some(source[i..content_end].to_string());
         }
         i = content_end;

@@ -447,6 +447,11 @@ fn hostile_markup_stays_linear_and_hidden_characters_are_removed() {
         true,
     );
     assert_eq!(text, "a < b & c d 3 > 2 中 &bogus;");
+    let (title, text, _) = extract(
+        "<title></title><p>a<!-->b<!--->c<!-- x -->d</p><title>Real</title>",
+        true,
+    );
+    assert_eq!((title.as_str(), text.as_str()), ("Real", "abcd"));
 }
 
 #[test]
