@@ -13,6 +13,8 @@ export interface ConversationDraft {
   includeInquiry: boolean;
   /** The analysis the user adopted and edited; the basis for a reply draft later. */
   analysis: string;
+  /** What the adopted analysis was made from, to warn when that has changed. */
+  analysisBasis: string | null;
 }
 
 export function emptyConversation(): ConversationDraft {
@@ -23,7 +25,14 @@ export function emptyConversation(): ConversationDraft {
     inquiryId: null,
     includeInquiry: false,
     analysis: "",
+    analysisBasis: null,
   };
+}
+
+/** Characters a pasted text may not hold; the backend refuses the same ones. */
+export function hasInvalidCharacters(text: string) {
+  // eslint-disable-next-line no-control-regex
+  return /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/.test(text);
 }
 
 // Kept in memory only: it survives switching pages but not closing the app, and is

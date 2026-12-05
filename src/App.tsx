@@ -33,6 +33,7 @@ import { Separator } from "@/components/ui/separator";
 import { CustomerWorkspace } from "@/components/business/CustomerWorkspace";
 import { LeadWorkspace } from "@/components/business/LeadWorkspace";
 import { ConversationWorkspace } from "@/components/business/ConversationWorkspace";
+import { emptyConversation, rememberConversation } from "@/lib/conversation";
 import { FollowUpWorkspace } from "@/components/business/FollowUpWorkspace";
 import { CatalogWorkspace } from "@/components/catalog/CatalogWorkspace";
 import { AiSettingsCard } from "@/components/settings/AiSettingsCard";
@@ -255,6 +256,8 @@ function Workspace() {
     setCommerceLoading(false);
     setCommerceRoute({ kind: "products" });
     setBusinessSection("followups");
+    // Links in an unsent conversation pointed into the old database.
+    rememberConversation(emptyConversation());
     retry();
   }, [retry]);
 

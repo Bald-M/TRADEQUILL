@@ -128,6 +128,33 @@ fn rejects_invented_quotes_numbers_and_malformed_output() {
         &with("/needs/0/quote", "上次报价 2.10 USD".into())
     )
     .is_err());
+    // A confirmed condition stands on its own quote.
+    for (path, value) in [
+        ("/confirmed/1/quote", "Black."),
+        ("/confirmed/2/quote", "Which colour?"),
+    ] {
+        assert!(
+            parse(&p, &ctx, &with(path, value.into())).is_err(),
+            "{path}"
+        );
+    }
+    let mut budget = good();
+    budget["confirmed"][0] =
+        serde_json::json!({"kind":"budget","text":"客户接受 2.10 USD","quote":"Black."});
+    assert!(parse(&p, &noted, &reply(&budget)).is_err());
+    budget["confirmed"][0] =
+        serde_json::json!({"kind":"budget","text":"价格待定","quote":"Black."});
+    assert!(parse(&p, &ctx, &reply(&budget)).is_err());
+    // Chinese numerals are numbers too.
+    for (path, value) in [
+        ("/confirmed/1/text", "五千件"),
+        ("/inferences/0", "预计年采购两万件"),
+    ] {
+        assert!(
+            parse(&p, &ctx, &with(path, value.into())).is_err(),
+            "{path}"
+        );
+    }
     // Quotes may span the conversation's line breaks.
     assert!(parse(
         &p,

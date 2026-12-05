@@ -6,7 +6,7 @@
 //! was sent, and the platform itself lists product, quantity, delivery and budget as
 //! unknown when they were not confirmed. Nothing is saved.
 
-use super::checks::numbers;
+use super::checks::{chinese_quantities, numbers};
 use super::*;
 use rusqlite::OptionalExtension;
 use std::path::PathBuf;
@@ -216,11 +216,17 @@ fn parse(plan: &TestPlan, context: &ConversationContext, raw: &str) -> Result<Pr
         context.inquiry.as_ref().map(|i| i.content.as_str()),
     ];
     let quotable: Vec<String> = quotable.into_iter().flatten().map(one_line).collect();
-    let mut known = numbers(&context.dialogue);
-    known.extend(numbers(&context.background));
-    if let Some(inquiry) = &context.inquiry {
-        known.extend(numbers(&serde_json::to_string(inquiry).unwrap_or_default()));
-    }
+    let sent = format!(
+        "{}\n{}\n{}",
+        context.dialogue,
+        context.background,
+        context
+            .inquiry
+            .as_ref()
+            .map(|i| serde_json::to_string(i).unwrap_or_default())
+            .unwrap_or_default()
+    );
+    let known = numbers(&sent);
     let checked = |value: &str| -> Result<String, String> {
         let value = one_line(value);
         if value.is_empty() || value.chars().count() > MAX_TEXT {
@@ -229,6 +235,14 @@ fn parse(plan: &TestPlan, context: &ConversationContext, raw: &str) -> Result<Pr
         if let Some(n) = numbers(&value).into_iter().find(|n| !known.contains(n)) {
             return Err(format!(
                 "模型写了对话里没有的数字「{n}」，已拒绝整个结果；对话未更改。"
+            ));
+        }
+        if let Some(q) = chinese_quantities(&value)
+            .into_iter()
+            .find(|q| !sent.contains(q.as_str()))
+        {
+            return Err(format!(
+                "模型写了对话里没有的数量「{q}」，已拒绝整个结果；对话未更改。"
             ));
         }
         Ok(value)
@@ -265,11 +279,32 @@ fn parse(plan: &TestPlan, context: &ConversationContext, raw: &str) -> Result<Pr
     lines.push(String::new());
     lines.push("已确认条件：".into());
     for item in &output.confirmed {
+        let text = checked(&item.text)?;
+        let quote = quoted(&item.quote)?;
+        // A condition stands on its own quote: its numbers come from there, and a
+        // quantity or price needs one, so notes or other lines cannot confirm it.
+        let in_quote = numbers(&quote);
+        let unsupported = numbers(&text)
+            .into_iter()
+            .find(|n| !in_quote.contains(n))
+            .or_else(|| {
+                chinese_quantities(&text)
+                    .into_iter()
+                    .find(|q| !quote.contains(q.as_str()))
+            });
+        let needs_number = matches!(item.kind, Kind::Quantity | Kind::Budget)
+            && in_quote.is_empty()
+            && chinese_quantities(&quote).is_empty();
+        if unsupported.is_some() || needs_number {
+            return Err(format!(
+                "模型的已确认{}「{}」与所引原文不符，已拒绝整个结果；对话未更改。",
+                item.kind.label(),
+                text.chars().take(60).collect::<String>()
+            ));
+        }
         lines.push(format!(
-            "- {}：{}【原文：「{}」】",
-            item.kind.label(),
-            checked(&item.text)?,
-            quoted(&item.quote)?
+            "- {}：{text}【原文：「{quote}」】",
+            item.kind.label()
         ));
     }
     if output.confirmed.is_empty() {

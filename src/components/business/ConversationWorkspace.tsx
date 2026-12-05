@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/input";
@@ -9,6 +9,7 @@ import type { BusinessSnapshot } from "@/lib/business";
 import {
   analyzeConversation,
   emptyConversation,
+  hasInvalidCharacters,
   MAX_BACKGROUND_CHARS,
   MAX_DIALOGUE_CHARS,
   rememberConversation,
@@ -35,7 +36,18 @@ export function ConversationWorkspace({
 }) {
   const [draft, setDraft] = useState<ConversationDraft>(rememberedConversation);
   const [confirmClear, setConfirmClear] = useState(false);
+  const clearButton = useRef<HTMLButtonElement>(null);
+  const dialogueInput = useRef<HTMLTextAreaElement>(null);
+  const returnFocus = useRef<"clear" | "dialogue" | null>(null);
   useEffect(() => rememberConversation(draft), [draft]);
+  useEffect(() => {
+    if (confirmClear || !returnFocus.current) return;
+    (returnFocus.current === "clear"
+      ? clearButton
+      : dialogueInput
+    ).current?.focus();
+    returnFocus.current = null;
+  }, [confirmClear]);
   const set = (change: Partial<ConversationDraft>) =>
     setDraft((current) => ({ ...current, ...change }));
 
@@ -44,11 +56,29 @@ export function ConversationWorkspace({
     (i) => i.customerId === draft.customerId,
   );
   const inquiry = inquiries.find((i) => i.id === draft.inquiryId);
+  // A deleted customer or inquiry is unlinked rather than sent as a stale id.
+  const staleCustomer = draft.customerId !== null && !customer;
+  const staleInquiry = draft.inquiryId !== null && !inquiry;
+  useEffect(() => {
+    if (staleCustomer)
+      setDraft((d) => ({
+        ...d,
+        customerId: null,
+        inquiryId: null,
+        includeInquiry: false,
+      }));
+    else if (staleInquiry)
+      setDraft((d) => ({ ...d, inquiryId: null, includeInquiry: false }));
+  }, [staleCustomer, staleInquiry]);
   const dialogueLength = count(draft.dialogue);
   const backgroundLength = count(draft.background);
+  const invalid =
+    hasInvalidCharacters(draft.dialogue) ||
+    hasInvalidCharacters(draft.background);
   const tooLong =
     dialogueLength > MAX_DIALOGUE_CHARS ||
-    backgroundLength > MAX_BACKGROUND_CHARS;
+    backgroundLength > MAX_BACKGROUND_CHARS ||
+    invalid;
   const sent = {
     dialogue: draft.dialogue.trim(),
     background: draft.background.trim(),
@@ -73,10 +103,13 @@ export function ConversationWorkspace({
           error={
             dialogueLength > MAX_DIALOGUE_CHARS
               ? `超过 ${MAX_DIALOGUE_CHARS} 字符，请删减；不会自动截断。`
-              : undefined
+              : hasInvalidCharacters(draft.dialogue)
+                ? "包含无法发送的控制字符（常见于从文档或终端复制的文字），请重新粘贴为纯文本。"
+                : undefined
           }
         >
           <Textarea
+            ref={dialogueInput}
             id="conversation-dialogue"
             rows={10}
             value={draft.dialogue}
@@ -90,7 +123,9 @@ export function ConversationWorkspace({
           error={
             backgroundLength > MAX_BACKGROUND_CHARS
               ? `超过 ${MAX_BACKGROUND_CHARS} 字符，请删减；不会自动截断。`
-              : undefined
+              : hasInvalidCharacters(draft.background)
+                ? "包含无法发送的控制字符，请重新粘贴为纯文本。"
+                : undefined
           }
         >
           <Textarea
@@ -171,7 +206,11 @@ export function ConversationWorkspace({
           </label>
         )}
         <ModelPreview
-          contextKey={JSON.stringify(sent)}
+          // The inquiry's own content counts too: editing it asks for a new review.
+          contextKey={JSON.stringify([
+            sent,
+            sent.includeInquiry ? inquiry : null,
+          ])}
           catalogVersion={noCatalogVersion}
           disabled={tooLong}
           canReview={dialogueLength > 0 && !tooLong}
@@ -225,7 +264,12 @@ export function ConversationWorkspace({
             analyzeConversation({ ...sent, expectedSettings })
           }
           onBusy={ignoreBusy}
-          onAdopt={(preview) => set({ analysis: preview.body })}
+          onAdopt={(preview) =>
+            set({
+              analysis: preview.body,
+              analysisBasis: JSON.stringify([sent.dialogue, sent.customerId]),
+            })
+          }
         />
       </section>
 
@@ -233,6 +277,14 @@ export function ConversationWorkspace({
         <h3 id="analysis-heading" className="text-sm font-medium">
           分析确认稿
         </h3>
+        {draft.analysis.trim() &&
+          draft.analysisBasis !== null &&
+          draft.analysisBasis !==
+            JSON.stringify([sent.dialogue, sent.customerId]) && (
+            <p role="status" className="text-sm">
+              确认稿是根据之前的对话或关联客户生成的，与当前内容不一致。请核对，或重新分析、清除后再用于起草回复。
+            </p>
+          )}
         <div className="grid gap-3 lg:grid-cols-2">
           <div className="space-y-1.5">
             <p className="text-xs text-muted-foreground">对话原文（只读）</p>
@@ -267,6 +319,7 @@ export function ConversationWorkspace({
               size="sm"
               onClick={() => {
                 setDraft(emptyConversation());
+                returnFocus.current = "dialogue";
                 setConfirmClear(false);
               }}
             >
@@ -276,16 +329,22 @@ export function ConversationWorkspace({
               variant="ghost"
               size="sm"
               autoFocus
-              onClick={() => setConfirmClear(false)}
+              onClick={() => {
+                returnFocus.current = "clear";
+                setConfirmClear(false);
+              }}
             >
               保留
             </Button>
           </div>
         ) : (
           <Button
+            ref={clearButton}
             variant="outline"
             size="sm"
-            disabled={!draft.dialogue && !draft.background && !draft.analysis}
+            disabled={
+              JSON.stringify(draft) === JSON.stringify(emptyConversation())
+            }
             onClick={() => setConfirmClear(true)}
           >
             清除本次内容

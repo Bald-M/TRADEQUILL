@@ -142,9 +142,50 @@ describe("ConversationWorkspace", { timeout: 15_000 }, () => {
     ).toContain("人工补充");
     await userEvent.click(screen.getByRole("button", { name: "清除本次内容" }));
     expect(screen.getByRole("button", { name: "保留" })).toHaveFocus();
+    await userEvent.click(screen.getByRole("button", { name: "保留" }));
+    expect(screen.getByRole("button", { name: "清除本次内容" })).toHaveFocus();
+    // A different conversation makes the adopted analysis stale.
+    await userEvent.type(screen.getByLabelText("对话"), "!");
+    expect(screen.getByText(/根据之前的对话或关联客户生成/)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "清除本次内容" }));
     await userEvent.click(screen.getByRole("button", { name: "清除" }));
+    expect(screen.getByLabelText("对话")).toHaveFocus();
     expect(screen.getByLabelText("对话")).toHaveValue("");
     expect(screen.getByLabelText("确认稿（可编辑）")).toHaveValue("");
+  });
+
+  it("drops links to a deleted customer and re-reviews an edited inquiry", async () => {
+    conversation.rememberConversation({
+      ...conversation.emptyConversation(),
+      dialogue: DIALOGUE,
+      customerId: 9,
+      inquiryId: 12,
+      includeInquiry: true,
+    });
+    const view = render(<ConversationWorkspace snapshot={snapshot} />);
+    await vi.waitFor(() =>
+      expect(conversation.rememberedConversation().customerId).toBeNull(),
+    );
+    expect(conversation.rememberedConversation().inquiryId).toBeNull();
+    await chooseSelectOption("关联客户（可选）", "Alpha GmbH（Anna）");
+    await chooseSelectOption("关联询盘（可选）", "2026-11-02 · flask");
+    await userEvent.click(
+      screen.getByRole("checkbox", { name: /同时发送这条询盘的内容/ }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "查看模型与发送范围" }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "发送对话并生成分析预览" }),
+    ).toBeVisible();
+    const edited = {
+      ...snapshot,
+      inquiries: [{ ...snapshot.inquiries[0], content: "Need 800 flasks" }],
+    } as BusinessSnapshot;
+    view.rerender(<ConversationWorkspace snapshot={edited} />);
+    expect(
+      screen.queryByRole("button", { name: "发送对话并生成分析预览" }),
+    ).toBeNull();
   });
 
   it("refuses over-long input instead of cutting it and keeps input on failure", async () => {
@@ -153,6 +194,10 @@ describe("ConversationWorkspace", { timeout: 15_000 }, () => {
       target: { value: "字".repeat(conversation.MAX_DIALOGUE_CHARS + 1) },
     });
     expect(screen.getByText(/不会自动截断/)).toBeVisible();
+    fireEvent.change(screen.getByLabelText("对话"), {
+      target: { value: "a\u000Bb" },
+    });
+    expect(screen.getByText(/控制字符/)).toBeVisible();
     expect(
       screen.getByRole("button", { name: "查看模型与发送范围" }),
     ).toBeDisabled();
