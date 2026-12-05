@@ -17,6 +17,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "~2.6.3", features = [] }
 
 [dependencies]
+amazon-ops = { path = "amazon-ops" }
 tauri = { version = "~2.11.0", features = [] }
 tauri-plugin-notification = "=2.3.3"
 rusqlite = { version = "0.38", features = ["bundled"] }
@@ -43,8 +44,8 @@ tauri-plugin-clipboard-manager = "=2.3.2"
 
 
 [workspace]
-members = ["amazon-core"]
-default-members = [".", "amazon-core"]
+members = ["amazon-core", "amazon-ops"]
+default-members = [".", "amazon-core", "amazon-ops"]
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

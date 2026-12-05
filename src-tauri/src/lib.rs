@@ -1,4 +1,5 @@
 mod ai;
+mod amazon_ops_commands;
 mod backup_commands;
 mod catalog;
 mod leads;
@@ -1218,6 +1219,18 @@ pub fn run() {
             save_lead_review,
             preview_lead_conversion,
             convert_lead,
+            amazon_ops_commands::list_ops_tasks,
+            amazon_ops_commands::create_ops_task,
+            amazon_ops_commands::update_ops_task,
+            amazon_ops_commands::list_ops_task_runs,
+            amazon_ops_commands::list_ops_candidates,
+            amazon_ops_commands::get_ops_evidence,
+            amazon_ops_commands::get_ops_calculation,
+            amazon_ops_commands::list_ops_params,
+            amazon_ops_commands::save_ops_param,
+            amazon_ops_commands::list_ops_suggestions,
+            amazon_ops_commands::decide_ops_suggestion,
+            amazon_ops_commands::list_ops_audit,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TradeQuill");

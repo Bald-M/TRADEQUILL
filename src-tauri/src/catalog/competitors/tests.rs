@@ -412,6 +412,7 @@ fn schema_six_upgrades_to_seven_and_keeps_answers() {
     let db = dir.path().join("tradequill.sqlite3");
     {
         let conn = rusqlite::Connection::open(&db).unwrap();
+        crate::storage::drop_ops_tables(&conn);
         conn.execute_batch(
             "DROP TABLE competitor_pages; DROP TABLE competitor_searches; DROP TABLE lead_briefs; DROP TABLE lead_customer_links; DROP TABLE lead_reviews; DROP TABLE lead_evaluations; DROP TABLE lead_searches; DROP TABLE lead_candidates; DROP TABLE competitor_reports;
              INSERT INTO knowledge_answers(request_key,payload_hash,data)
@@ -425,10 +426,10 @@ fn schema_six_upgrades_to_seven_and_keeps_answers() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 12);
+    assert_eq!(version, 13);
     assert!(serde_json::to_string(&status)
         .unwrap()
-        .contains("\"schemaVersion\":12"));
+        .contains("\"schemaVersion\":13"));
     let answers: i64 = conn
         .query_row("SELECT count(*) FROM knowledge_answers", [], |r| r.get(0))
         .unwrap();
@@ -931,13 +932,14 @@ fn a_citation_belongs_to_the_searched_subject_and_follows_it_through_renames() {
 }
 
 #[test]
-fn schema_ten_upgrades_to_twelve_and_keeps_reports() {
+fn schema_ten_upgrades_to_thirteen_and_keeps_reports() {
     let dir = tempfile::tempdir().unwrap();
     crate::storage::initialize(dir.path().to_path_buf()).unwrap();
     save(dir.path(), "upgrade-key-000001", report()).unwrap();
     let db = dir.path().join("tradequill.sqlite3");
     {
         let conn = rusqlite::Connection::open(&db).unwrap();
+        crate::storage::drop_ops_tables(&conn);
         conn.execute_batch("DROP TABLE competitor_pages; DROP TABLE competitor_searches; PRAGMA user_version = 10;")
             .unwrap();
     }
@@ -947,7 +949,7 @@ fn schema_ten_upgrades_to_twelve_and_keeps_reports() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 12);
+    assert_eq!(version, 13);
     assert_eq!(list_reports(dir.path().into()).unwrap().len(), 1);
     assert!(search::list(dir.path().into()).unwrap().is_empty());
 }
@@ -1077,14 +1079,14 @@ fn page_citations_need_the_page_text_the_subject_and_the_day() {
 }
 
 #[test]
-fn schema_eleven_upgrades_to_twelve_and_keeps_searches() {
+fn schema_twelve_upgrades_to_thirteen_and_keeps_searches() {
     let dir = tempfile::tempdir().unwrap();
     crate::storage::initialize(dir.path().to_path_buf()).unwrap();
     save(dir.path(), "upgrade-key-000002", report()).unwrap();
     let db = dir.path().join("tradequill.sqlite3");
     {
         let conn = rusqlite::Connection::open(&db).unwrap();
-        conn.execute_batch("DROP TABLE competitor_pages; PRAGMA user_version = 11;")
+        conn.execute_batch("DROP TABLE competitor_pages; PRAGMA user_version = 12;")
             .unwrap();
     }
     crate::storage::initialize(dir.path().to_path_buf()).unwrap();
@@ -1093,7 +1095,7 @@ fn schema_eleven_upgrades_to_twelve_and_keeps_searches() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 12);
+    assert_eq!(version, 13);
     assert_eq!(list_reports(dir.path().into()).unwrap().len(), 1);
 }
 

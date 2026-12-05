@@ -62,6 +62,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "amazon-ops"
+version = "0.1.0"
+dependencies = [
+ "amazon-core",
+ "chrono",
+ "rusqlite",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "sha2",
+ "uuid",
+]
+
+[[package]]
 name = "android_system_properties"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5147,6 +5161,7 @@ dependencies = [
 name = "tradequill"
 version = "0.1.0"
 dependencies = [
+ "amazon-ops",
  "chrono",
  "encoding_rs",
  "flate2",

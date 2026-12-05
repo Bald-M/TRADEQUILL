@@ -512,6 +512,43 @@ fn preserves_frozen_schema_two_records_on_repeated_startup() {
 }
 
 #[test]
+fn schema_eleven_upgrade_adds_ops_tables_atomically_and_keeps_data() {
+    let root = TempData::new();
+    initialize(root.0.clone()).unwrap();
+    save_customer(root.0.clone(), customer("Keep me")).unwrap();
+    let connection = configured_connection(&root.0.join(DATABASE)).unwrap();
+    drop_ops_tables(&connection);
+    connection
+        .execute_batch(
+            "DROP TABLE competitor_pages; CREATE TABLE ops_metrics(blocker TEXT); PRAGMA user_version = 11;",
+        )
+        .unwrap();
+    assert!(initialize(root.0.clone()).is_err());
+    let count = |sql: &str| -> i64 { connection.query_row(sql, [], |row| row.get(0)).unwrap() };
+    let ops =
+        "SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE 'ops!_%' ESCAPE '!'";
+    assert_eq!(count(ops), 1, "only the blocker survives the rollback");
+    assert_eq!(count("PRAGMA user_version"), 11);
+
+    connection.execute_batch("DROP TABLE ops_metrics;").unwrap();
+    for _ in 0..2 {
+        initialize(root.0.clone()).unwrap();
+        assert_eq!(count("PRAGMA user_version"), SCHEMA_VERSION);
+        assert_eq!(count(ops), 10);
+        assert_eq!(customer_names(&root), ["Keep me"]);
+        // Written on the first pass, still there after the second start.
+        connection
+            .execute(
+                "INSERT OR IGNORE INTO ops_tasks(id,module,title,input,status,updated_by,updated_at)
+                 VALUES('t','selection','x','{}','s','u','t')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(count("SELECT count(*) FROM ops_tasks"), 1);
+    }
+}
+
+#[test]
 fn failed_migration_rolls_back_schema_and_allows_retry() {
     let root = TempData::new();
     fs::create_dir_all(&root.0).expect("temp directory");
