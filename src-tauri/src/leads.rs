@@ -2,7 +2,8 @@
 //! duplicate checks against existing customers.
 //!
 //! Search results are search-engine summaries only. Result pages are never fetched,
-//! candidates never become customers automatically, and no model is involved.
+//! candidates never become customers automatically. An optional model may only fill the
+//! search conditions (see `ai::generation::lead_query`); the query is always built here.
 
 pub mod evaluation;
 
@@ -209,7 +210,8 @@ impl CandidateStatus {
     }
 }
 
-/// One search-result line kept as evidence: what the search engine said, and when.
+/// One source kept as evidence: a search-result line with the time it was found, or a
+/// source the user added by hand (`manual`; `retrieved_at` is the day they saw it).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Evidence {
@@ -218,6 +220,9 @@ pub struct Evidence {
     pub description: String,
     pub retrieved_at: String,
     pub query: String,
+    /// Left out when false, so evidence stored earlier keeps its fingerprint.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -265,9 +270,11 @@ pub struct Candidate {
     pub domain: String,
     pub name: String,
     pub status: CandidateStatus,
-    /// The newest few sources, newest first; `evidence_count` is the full number kept.
+    /// The newest few search sources, newest first; `evidence_count` is the full number kept.
     pub evidence: Vec<Evidence>,
     pub evidence_count: usize,
+    /// Every source the user added by hand, newest first.
+    pub manual_sources: Vec<Evidence>,
     pub customer_matches: Vec<CustomerMatch>,
     pub created_at: String,
     pub updated_at: String,
@@ -330,14 +337,14 @@ fn clean(value: &str, label: &str, max: usize, required: bool) -> Result<String,
     Ok(value.to_string())
 }
 
-fn country_name(code: &str) -> Option<&'static str> {
+pub(crate) fn country_name(code: &str) -> Option<&'static str> {
     COUNTRIES
         .iter()
         .find(|(c, _)| *c == code)
         .map(|(_, name)| *name)
 }
 
-fn normalize_criteria(mut criteria: Criteria) -> Result<Criteria, String> {
+pub(crate) fn normalize_criteria(mut criteria: Criteria) -> Result<Criteria, String> {
     criteria.product = clean(&criteria.product, "产品或服务", 120, true)?;
     criteria.country = criteria.country.trim().to_uppercase();
     if !criteria.country.is_empty() && country_name(&criteria.country).is_none() {
@@ -413,6 +420,11 @@ fn registrable(host: &str) -> String {
         2
     };
     labels[labels.len().saturating_sub(suffix_len)..].join(".")
+}
+
+/// Whether a result link belongs to a platform or directory rather than one company.
+pub(crate) fn is_directory(url: &str) -> bool {
+    domain_of(url).is_some_and(|domain| DIRECTORIES.contains(&domain.as_str()))
 }
 
 /// One company site is one candidate, whichever subdomain the result came from.
@@ -695,6 +707,7 @@ pub fn mark_candidate(
             description: r.description.clone(),
             retrieved_at: view.retrieved_at.clone(),
             query: view.query.clone(),
+            manual: false,
         })
         .collect();
     let existing: Option<(i64, String)> = tx
@@ -710,13 +723,18 @@ pub fn mark_candidate(
             let mut evidence: Vec<Evidence> = serde_json::from_str(&evidence)
                 .map_err(|_| "线索的来源记录已损坏，未做修改。".to_string())?;
             for item in fresh {
-                if !evidence.iter().any(|e| e.url == item.url) {
+                if !evidence.iter().any(|e| !e.manual && e.url == item.url) {
                     evidence.push(item);
                 }
             }
-            // Keep the newest 50 sources.
-            let excess = evidence.len().saturating_sub(50);
-            evidence.drain(..excess);
+            // Keep the newest 50 search sources; what the user added by hand stays.
+            let found = evidence.iter().filter(|e| !e.manual).count();
+            let mut excess = found.saturating_sub(50);
+            evidence.retain(|e| {
+                let drop = !e.manual && excess > 0;
+                excess -= usize::from(drop);
+                !drop
+            });
             tx.execute(
                 "UPDATE lead_candidates SET status=?1,evidence=?2,
                  updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?3",
@@ -788,17 +806,18 @@ fn read_candidate(conn: &Connection, id: i64) -> Result<Candidate, String> {
 
 fn candidate_row(r: &rusqlite::Row<'_>, people: &[CustomerRow]) -> rusqlite::Result<Candidate> {
     let domain: String = r.get(1)?;
-    let mut evidence: Vec<Evidence> =
-        serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default();
+    let mut all: Vec<Evidence> = serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default();
+    all.reverse();
+    let (manual_sources, mut evidence): (Vec<_>, Vec<_>) = all.into_iter().partition(|e| e.manual);
     let titles: Vec<&str> = evidence.iter().map(|e| e.title.as_str()).collect();
     let customer_matches = matches(people, &domain, &titles);
     let evidence_count = evidence.len();
-    evidence.reverse();
     evidence.truncate(LISTED_EVIDENCE);
     Ok(Candidate {
         id: r.get(0)?,
         customer_matches,
         evidence_count,
+        manual_sources,
         domain,
         name: r.get(2)?,
         status: CandidateStatus::parse(&r.get::<_, String>(3)?),

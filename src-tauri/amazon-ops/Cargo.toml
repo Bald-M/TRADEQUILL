@@ -1,0 +1,16 @@
+[package]
+name = "amazon-ops"
+version = "0.1.0"
+description = "亚马逊运营模块的本机存储：任务、证据、指标、参数、计算记录、建议、用量与审计"
+edition = "2021"
+publish = false
+
+[dependencies]
+amazon-core = { path = "../amazon-core" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+rusqlite = { version = "0.38", features = ["bundled"] }
+rust_decimal = { version = "1", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+uuid = { version = "1", features = ["v7"] }

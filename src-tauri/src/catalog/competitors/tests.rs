@@ -45,6 +45,7 @@ fn evidence(kind: EvidenceKind, excerpt: &str, observed_on: &str) -> Option<Evid
         source: "合成报价单 2026-11".into(),
         excerpt: excerpt.into(),
         observed_on: observed_on.into(),
+        search_id: None,
     })
 }
 
@@ -71,6 +72,7 @@ fn priced(subject: usize, amount: &str, currency: &str, unit: &str, terms: &str)
             unit: unit.into(),
             min_quantity: Some(500),
             terms: terms.into(),
+            tiers: vec![],
         }),
         evidence: evidence(EvidenceKind::Marketing, "官网标价", "2026-11-01"),
     }
@@ -101,6 +103,9 @@ fn report() -> Report {
         ],
         summary: "人工：容量一致。".into(),
         open_questions: "竞品 B 是否含税？".into(),
+        summary_generation: None,
+        summary_basis: None,
+        summary_digest: None,
     }
 }
 
@@ -189,6 +194,12 @@ fn unknown_stays_unknown_and_known_needs_evidence() {
     assert!(save(dir.path(), "report-key-0000004", r)
         .unwrap_err()
         .contains("不能晚于今天"));
+
+    let mut r = report();
+    r.cells[0].evidence.as_mut().unwrap().observed_on = "-0001-01-01".into();
+    assert!(save(dir.path(), "report-key-0000006", r)
+        .unwrap_err()
+        .contains("来源日期格式"));
 
     let mut r = report();
     r.cells[1].price = None;
@@ -372,8 +383,12 @@ fn archive_facts_are_checked_on_save_and_flagged_after_product_changes() {
 fn old_evidence_is_flagged_as_stale() {
     let dir = tempfile::tempdir().unwrap();
     let mut r = report();
-    r.cells[0].evidence.as_mut().unwrap().observed_on = "2020-01-01".into();
+    r.cells[0].evidence.as_mut().unwrap().observed_on = "2020-1-1".into();
     let saved = save(dir.path(), "report-key-0000030", r).unwrap();
+    assert_eq!(
+        saved.report.cells[0].evidence.as_ref().unwrap().observed_on,
+        "2020-01-01"
+    );
     assert_eq!(saved.cell_flags[0], CellFlag::Stale);
     assert_eq!(saved.cell_flags[1], CellFlag::Ok);
 }
@@ -396,8 +411,9 @@ fn schema_six_upgrades_to_seven_and_keeps_answers() {
     let db = dir.path().join("tradequill.sqlite3");
     {
         let conn = rusqlite::Connection::open(&db).unwrap();
+        crate::storage::drop_ops_tables(&conn);
         conn.execute_batch(
-            "DROP TABLE lead_customer_links; DROP TABLE lead_reviews; DROP TABLE lead_evaluations; DROP TABLE lead_searches; DROP TABLE lead_candidates; DROP TABLE competitor_reports;
+            "DROP TABLE competitor_searches; DROP TABLE lead_briefs; DROP TABLE lead_customer_links; DROP TABLE lead_reviews; DROP TABLE lead_evaluations; DROP TABLE lead_searches; DROP TABLE lead_candidates; DROP TABLE competitor_reports;
              INSERT INTO knowledge_answers(request_key,payload_hash,data)
                 VALUES('legacy-answer-key-01','h','{}');
              PRAGMA user_version = 6;",
@@ -409,10 +425,10 @@ fn schema_six_upgrades_to_seven_and_keeps_answers() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 9);
+    assert_eq!(version, 12);
     assert!(serde_json::to_string(&status)
         .unwrap()
-        .contains("\"schemaVersion\":9"));
+        .contains("\"schemaVersion\":12"));
     let answers: i64 = conn
         .query_row("SELECT count(*) FROM knowledge_answers", [], |r| r.get(0))
         .unwrap();
@@ -421,4 +437,583 @@ fn schema_six_upgrades_to_seven_and_keeps_answers() {
         .query_row("SELECT count(*) FROM competitor_reports", [], |r| r.get(0))
         .unwrap();
     assert_eq!(reports, 0);
+}
+
+#[test]
+fn summary_context_sends_known_cells_only_and_follows_the_saved_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut input = report();
+    input.subjects[1].company = "A 公司".into();
+    input.subjects[1].website = "https://competitor.example/secret-path".into();
+    input.cells.push(Cell {
+        subject: 2,
+        dimension: 0,
+        status: CellStatus::Unknown,
+        value: String::new(),
+        price: None,
+        evidence: None,
+    });
+    let saved = save(dir.path(), "summary-key-000001", input).unwrap();
+
+    let context = prepare_summary(dir.path().into(), saved.id, saved.revision).unwrap();
+    assert_eq!(context.cells.len(), 3);
+    assert_eq!(context.cells[0].subject, "竞品 A A-500");
+    assert_eq!(context.cells[0].evidence, "用户材料");
+    assert_eq!(
+        context.cells[1].value,
+        "3.2 USD / pcs，起订 500，FOB Ningbo"
+    );
+    // "USD/pcs" and "usd/PCS" are the same, so these prices are comparable.
+    assert!(!context.cells[1].price_not_comparable);
+    assert_eq!(context.unknown_cells, ["竞品 B · 容量"]);
+    assert_eq!(context.subjects[1].company, "A 公司");
+    let sent = serde_json::to_string(&context).unwrap();
+    assert!(!sent.contains("competitor.example"));
+    assert!(!sent.contains("合成报价单"));
+    assert!(!sent.contains("priceNotComparable"));
+
+    assert!(
+        prepare_summary(dir.path().into(), saved.id, saved.revision + 1)
+            .unwrap_err()
+            .contains("已在别处修改")
+    );
+
+    let mut terms = report();
+    terms.cells[2] = priced(2, "3.50", "USD", "pcs", "CIF Hamburg");
+    let other = save(dir.path(), "summary-key-000002", terms).unwrap();
+    let context = prepare_summary(dir.path().into(), other.id, other.revision).unwrap();
+    assert!(context
+        .cells
+        .iter()
+        .filter(|c| c.dimension == "FOB 单价")
+        .all(|c| c.price_not_comparable));
+    assert!(!context.price_checks[0].comparable);
+
+    let mut empty = report();
+    empty.cells.clear();
+    let blank = save(dir.path(), "summary-key-000003", empty).unwrap();
+    assert!(prepare_summary(dir.path().into(), blank.id, blank.revision)
+        .unwrap_err()
+        .contains("没有已知单元格"));
+}
+
+#[test]
+fn adopted_generation_metadata_is_saved_and_validated() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut input = report();
+    input.summary_generation = Some(crate::ai::generation::Metadata {
+        provider: crate::ai::Provider::Deepseek,
+        model: "synthetic-model".into(),
+        reported_model: None,
+        endpoint: "https://api.deepseek.com".into(),
+        generated_at: "2026-12-01T00:00:00Z".into(),
+        input_tokens: Some(1),
+        output_tokens: Some(2),
+    });
+    let saved = save(dir.path(), "summary-key-000004", input.clone()).unwrap();
+    let reopened = list_reports(dir.path().into()).unwrap();
+    assert_eq!(
+        reopened[0].report.summary_generation,
+        saved.report.summary_generation
+    );
+    input.summary_generation.as_mut().unwrap().generated_at = "yesterday".into();
+    assert!(save(dir.path(), "summary-key-000005", input).is_err());
+    // Reports saved before this field existed still load.
+    let old = serde_json::to_string(&report()).unwrap();
+    assert!(!old.contains("summaryGeneration"));
+}
+
+#[test]
+fn adopted_summaries_report_edits_and_cell_changes_and_lose_marks_when_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let saved = save(dir.path(), "summary-key-000010", report()).unwrap();
+    let context = prepare_summary(dir.path().into(), saved.id, saved.revision).unwrap();
+    let body = "模型辅助差异总结\n\n相同点：\n- 容量一致。";
+    let mut adopted = saved.report.clone();
+    adopted.summary = body.into();
+    adopted.summary_generation = Some(crate::ai::generation::Metadata {
+        provider: crate::ai::Provider::Deepseek,
+        model: "synthetic-model".into(),
+        reported_model: None,
+        endpoint: "https://api.deepseek.com".into(),
+        generated_at: "2026-12-01T00:00:00Z".into(),
+        input_tokens: None,
+        output_tokens: None,
+    });
+    adopted.summary_basis = Some(context.basis.clone());
+    adopted.summary_digest = Some(summary_digest(body));
+    let update = |report: Report, revision: i64| {
+        save_report(
+            dir.path().into(),
+            SaveInput {
+                id: Some(saved.id),
+                expected_revision: Some(revision),
+                request_key: "summary-key-000010".into(),
+                report,
+            },
+        )
+        .unwrap()
+    };
+    let v2 = update(adopted.clone(), 1);
+    assert_eq!(
+        v2.summary_state,
+        Some(SummaryState {
+            edited: false,
+            outdated: false
+        })
+    );
+
+    let mut edited = v2.report.clone();
+    edited.summary.push_str("\n人工补充。");
+    let v3 = update(edited, 2);
+    assert_eq!(
+        v3.summary_state,
+        Some(SummaryState {
+            edited: true,
+            outdated: false
+        })
+    );
+
+    let mut changed = v3.report.clone();
+    changed.cells[0].value = "550 mL".into();
+    changed.cells[0].evidence.as_mut().unwrap().excerpt = "550 mL".into();
+    let v4 = update(changed, 3);
+    assert!(v4.summary_state.unwrap().outdated);
+
+    // Clearing the model mark drops the records it described.
+    let mut cleared = v4.report.clone();
+    cleared.summary_generation = None;
+    let v5 = update(cleared, 4);
+    assert_eq!(v5.summary_state, None);
+    assert_eq!(v5.report.summary_basis, None);
+    assert_eq!(v5.report.summary_digest, None);
+}
+
+fn subject_input(name: &str, model: &str, company: &str) -> search::SubjectInput {
+    search::SubjectInput {
+        name: name.into(),
+        model: model.into(),
+        company: company.into(),
+    }
+}
+
+fn search_report(results: Vec<(&str, &str, &str)>) -> crate::search::SearchReport {
+    crate::search::SearchReport {
+        results: results
+            .into_iter()
+            .map(|(title, url, description)| crate::search::SearchResult {
+                title: title.into(),
+                url: url.into(),
+                description: description.into(),
+            })
+            .collect(),
+        omitted_results: 0,
+        retrieved_at: chrono::Utc::now().to_rfc3339(),
+    }
+}
+
+fn snippet_report(search_id: Option<i64>, source: &str, excerpt: &str, day: &str) -> Report {
+    let mut r = report();
+    r.cells = vec![Cell {
+        subject: 1,
+        dimension: 0,
+        status: CellStatus::Known,
+        value: "500 mL".into(),
+        price: None,
+        evidence: Some(Evidence {
+            kind: EvidenceKind::SearchSnippet,
+            source: source.into(),
+            excerpt: excerpt.into(),
+            observed_on: day.into(),
+            search_id,
+        }),
+    }];
+    r
+}
+
+#[test]
+fn queries_quote_names_and_never_contain_operators() {
+    let query = search::build_query(&search::SubjectInput {
+        name: "Acme \"Pro\" -bottle".into(),
+        model: "A-500".into(),
+        company: "".into(),
+    })
+    .unwrap();
+    assert_eq!(query, "\"Acme Pro -bottle\" \"A-500\"");
+    assert!(search::build_query(&search::SubjectInput {
+        name: " \" ".into(),
+        model: "".into(),
+        company: "".into(),
+    })
+    .is_err());
+    assert!(search::build_query(&search::SubjectInput {
+        name: "a ".repeat(51),
+        model: "".into(),
+        company: "".into(),
+    })
+    .is_err());
+    let (subject, web) = search::web_query(&search::CompetitorSearchInput {
+        subject: search::SubjectInput {
+            name: "Acme".into(),
+            model: "A-500".into(),
+            company: "".into(),
+        },
+        query: "\"Acme\" bottle".into(),
+    })
+    .unwrap();
+    assert_eq!(
+        (subject.name.as_str(), subject.model.as_str()),
+        ("Acme", "A-500")
+    );
+    assert_eq!(
+        (web.q.as_str(), web.count, web.country, web.web_only),
+        ("\"Acme\" bottle", 10, None, true)
+    );
+    assert!(search::web_query(&search::CompetitorSearchInput {
+        subject: search::SubjectInput {
+            name: "Acme".into(),
+            model: "".into(),
+            company: "".into(),
+        },
+        query: "x".repeat(301),
+    })
+    .is_err());
+}
+
+#[test]
+fn snapshots_are_plain_text_bounded_and_listed_newest_first() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::storage::initialize(dir.path().to_path_buf()).unwrap();
+    for i in 0..102 {
+        search::record(
+            dir.path().into(),
+            subject_input("Acme", "", ""),
+            format!("q{i}"),
+            search_report(vec![(
+                "<strong>Acme</strong> bottle",
+                "https://acme.example/b",
+                "MOQ <b>1,000</b> &amp; more",
+            )]),
+        )
+        .unwrap();
+    }
+    let listed = search::list(dir.path().into()).unwrap();
+    assert_eq!(listed.len(), 20);
+    assert_eq!(listed[0].query, "q101");
+    assert_eq!(listed[0].results[0].title, "Acme bottle");
+    assert_eq!(listed[0].results[0].description, "MOQ 1,000 & more");
+    let kept: i64 = rusqlite::Connection::open(dir.path().join("tradequill.sqlite3"))
+        .unwrap()
+        .query_row("SELECT count(*) FROM competitor_searches", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, 100);
+}
+
+#[test]
+fn cells_may_cite_only_exact_excerpts_of_a_saved_search_on_its_date() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::storage::initialize(dir.path().to_path_buf()).unwrap();
+    let snapshot = search::record(
+        dir.path().into(),
+        subject_input("竞品 A", "A-500", ""),
+        "\"竞品 A\"".into(),
+        search_report(vec![(
+            "Competitor A 500 mL flask",
+            "https://competitor-a.example/flask",
+            "Capacity 500 mL, MOQ 1,000 pcs.",
+        )]),
+    )
+    .unwrap();
+    let day = search::local_date(&snapshot.retrieved_at).unwrap();
+    let ok = |excerpt: &str| {
+        save(
+            dir.path(),
+            "search-key-0000001",
+            snippet_report(
+                Some(snapshot.id),
+                "https://competitor-a.example/flask",
+                excerpt,
+                &day,
+            ),
+        )
+    };
+    let saved = ok("Capacity 500 mL").unwrap();
+    assert_eq!(
+        saved.report.cells[0].evidence.as_ref().unwrap().search_id,
+        Some(snapshot.id)
+    );
+
+    // Changed, cut-off and invented excerpts, another link, another date and a missing search.
+    let attempt = |key: &str, report: Report| save(dir.path(), key, report);
+    for (key, report) in [
+        (
+            "search-key-0000002",
+            snippet_report(
+                Some(snapshot.id),
+                "https://competitor-a.example/flask",
+                "Capacity 750 mL",
+                &day,
+            ),
+        ),
+        (
+            "search-key-0000003",
+            snippet_report(
+                Some(snapshot.id),
+                "https://competitor-a.example/flask",
+                "MOQ 1",
+                &day,
+            ),
+        ),
+        (
+            "search-key-0000004",
+            snippet_report(
+                Some(snapshot.id),
+                "https://other.example/flask",
+                "Capacity 500 mL",
+                &day,
+            ),
+        ),
+        (
+            "search-key-0000005",
+            snippet_report(
+                Some(snapshot.id),
+                "https://competitor-a.example/flask",
+                "Capacity 500 mL",
+                "2020-01-01",
+            ),
+        ),
+        (
+            "search-key-0000006",
+            snippet_report(
+                Some(9999),
+                "https://competitor-a.example/flask",
+                "Capacity 500 mL",
+                &day,
+            ),
+        ),
+        (
+            "search-key-0000007",
+            snippet_report(
+                None,
+                "https://competitor-a.example/flask",
+                "Capacity 500 mL",
+                &day,
+            ),
+        ),
+    ] {
+        assert!(attempt(key, report).is_err(), "{key}");
+    }
+    // A search id means nothing for other evidence kinds and is dropped.
+    let mut other = snippet_report(Some(snapshot.id), "手册", "Capacity 500 mL", &day);
+    other.cells[0].evidence.as_mut().unwrap().kind = EvidenceKind::UserMaterial;
+    let view = save(dir.path(), "search-key-0000008", other).unwrap();
+    assert_eq!(
+        view.report.cells[0].evidence.as_ref().unwrap().search_id,
+        None
+    );
+}
+
+#[test]
+fn a_saved_citation_survives_its_search_being_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::storage::initialize(dir.path().to_path_buf()).unwrap();
+    let snapshot = search::record(
+        dir.path().into(),
+        subject_input("竞品 A", "A-500", ""),
+        "q".into(),
+        search_report(vec![(
+            "Flask",
+            "https://competitor-a.example/flask",
+            "Capacity 500 mL.",
+        )]),
+    )
+    .unwrap();
+    let day = search::local_date(&snapshot.retrieved_at).unwrap();
+    let report = snippet_report(
+        Some(snapshot.id),
+        "https://competitor-a.example/flask",
+        "Capacity 500 mL",
+        &day,
+    );
+    let saved = save(dir.path(), "search-key-0000009", report.clone()).unwrap();
+    rusqlite::Connection::open(dir.path().join("tradequill.sqlite3"))
+        .unwrap()
+        .execute("DELETE FROM competitor_searches", [])
+        .unwrap();
+    let again = save_report(
+        dir.path().to_path_buf(),
+        SaveInput {
+            id: Some(saved.id),
+            expected_revision: Some(saved.revision),
+            request_key: "search-key-0000009".into(),
+            report: Report {
+                summary: "只改摘要".into(),
+                ..report
+            },
+        },
+    );
+    assert!(again.is_ok(), "{again:?}");
+}
+
+#[test]
+fn a_citation_belongs_to_the_searched_subject_and_follows_it_through_renames() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::storage::initialize(dir.path().to_path_buf()).unwrap();
+    // Two objects that differ only by company, as the report allows.
+    let snapshot = search::record(
+        dir.path().into(),
+        subject_input("竞品 A", "A-500", "X 公司"),
+        "q".into(),
+        search_report(vec![
+            (
+                "Flask",
+                "https://competitor-a.example/flask",
+                "Capacity 500 mL.",
+            ),
+            (
+                "Flask again",
+                "https://competitor-a.example/flask",
+                "Made of steel.",
+            ),
+            ("Alibaba", "https://www.alibaba.com/x", "Flask 500 mL"),
+        ]),
+    )
+    .unwrap();
+    assert!(!snapshot.results[0].directory);
+    assert!(snapshot.results[2].directory);
+    let day = search::local_date(&snapshot.retrieved_at).unwrap();
+    let with_company = |company: &str, excerpt: &str| {
+        let mut r = snippet_report(
+            Some(snapshot.id),
+            "https://competitor-a.example/flask",
+            excerpt,
+            &day,
+        );
+        r.subjects[1].company = company.into();
+        r
+    };
+    assert!(save(
+        dir.path(),
+        "identity-key-00001",
+        with_company("Y 公司", "Capacity 500 mL")
+    )
+    .unwrap_err()
+    .contains("不是针对这个对象"));
+    // The second result with the same link is also accepted.
+    let saved = save(
+        dir.path(),
+        "identity-key-00002",
+        with_company("X 公司", "Made of steel"),
+    )
+    .unwrap();
+
+    let edit = |report: Report, revision: i64| {
+        save_report(
+            dir.path().to_path_buf(),
+            SaveInput {
+                id: Some(saved.id),
+                expected_revision: Some(revision),
+                request_key: "identity-key-00002".into(),
+                report,
+            },
+        )
+    };
+    let mut renamed = saved.report.clone();
+    renamed.subjects[1].name = "竞品甲".into();
+    let view = edit(renamed, saved.revision).unwrap();
+    // A stale revision reports the conflict, not a citation problem.
+    let mut changed = view.report.clone();
+    changed.cells[0].evidence.as_mut().unwrap().excerpt = "invented".into();
+    assert!(edit(changed, saved.revision)
+        .unwrap_err()
+        .contains("别处修改"));
+}
+
+#[test]
+fn schema_ten_upgrades_to_eleven_and_keeps_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::storage::initialize(dir.path().to_path_buf()).unwrap();
+    save(dir.path(), "upgrade-key-000001", report()).unwrap();
+    let db = dir.path().join("tradequill.sqlite3");
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        crate::storage::drop_ops_tables(&conn);
+        conn.execute_batch("DROP TABLE competitor_searches; PRAGMA user_version = 10;")
+            .unwrap();
+    }
+    crate::storage::initialize(dir.path().to_path_buf()).unwrap();
+    crate::storage::initialize(dir.path().to_path_buf()).unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 12);
+    assert_eq!(list_reports(dir.path().into()).unwrap().len(), 1);
+    assert!(search::list(dir.path().into()).unwrap().is_empty());
+}
+
+fn tier(min_quantity: u64, amount: &str) -> PriceTier {
+    PriceTier {
+        min_quantity,
+        amount: amount.into(),
+    }
+}
+
+#[test]
+fn quantity_tiers_are_validated_kept_and_decide_comparability() {
+    let dir = tempfile::tempdir().unwrap();
+    let with = |first: Vec<PriceTier>, second: Vec<PriceTier>| {
+        let mut r = report();
+        r.cells[1].price.as_mut().unwrap().tiers = first;
+        r.cells[2].price.as_mut().unwrap().tiers = second;
+        r
+    };
+    let tiers = vec![tier(1000, "2.80"), tier(5000, "2.5")];
+
+    let saved = save(
+        dir.path(),
+        "tiers-key-00000001",
+        with(tiers.clone(), tiers.clone()),
+    )
+    .unwrap();
+    assert_eq!(saved.report.cells[1].price.as_ref().unwrap().tiers.len(), 2);
+    assert!(saved.price_checks[0].comparable);
+    let context = prepare_summary(dir.path().into(), saved.id, saved.revision).unwrap();
+    assert!(context.cells[1].value.contains("起订 1000 为 2.8"));
+    assert!(context.cells[1].tiered && !context.cells[0].tiered);
+
+    // One report with tiers and one without, or other quantities, is not the same basis.
+    for other in [vec![], vec![tier(1000, "2.8"), tier(6000, "2.5")]] {
+        let check = &price_checks(&with(tiers.clone(), other))[0];
+        assert!(!check.comparable);
+        assert_eq!(check.reasons, ["起订数量阶梯不同。"]);
+    }
+
+    let mut unknown_first = with(tiers.clone(), vec![]);
+    unknown_first.cells[1].price.as_mut().unwrap().min_quantity = None;
+    for (key, bad) in [
+        ("tiers-key-00000002", unknown_first),
+        ("tiers-key-00000003", with(vec![tier(500, "2")], vec![])),
+        (
+            "tiers-key-00000004",
+            with(vec![tier(2000, "2"), tier(1000, "3")], vec![]),
+        ),
+        ("tiers-key-00000008", with(vec![tier(0, "2")], vec![])),
+        ("tiers-key-00000005", with(vec![tier(1000, "0")], vec![])),
+        ("tiers-key-00000006", with(vec![tier(1000, "x")], vec![])),
+        (
+            "tiers-key-00000007",
+            with((1..=10).map(|i| tier(500 + i, "2")).collect(), vec![]),
+        ),
+    ] {
+        assert!(save(dir.path(), key, bad).is_err(), "{key}");
+    }
+}
+
+#[test]
+fn prices_stored_before_tiers_keep_their_form() {
+    let old = r#"{"amount":"2","currency":"USD","unit":"pcs","minQuantity":500,"terms":"FOB"}"#;
+    let price: Price = serde_json::from_str(old).unwrap();
+    assert!(price.tiers.is_empty());
+    assert_eq!(serde_json::to_string(&price).unwrap(), old);
 }

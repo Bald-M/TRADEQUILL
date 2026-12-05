@@ -1,10 +1,20 @@
 import { invoke } from "@tauri-apps/api/core";
+import { localDateValue } from "@/lib/business";
+import type { AiSettings } from "@/lib/ai";
+import type {
+  AnswerGenerationMetadata,
+  GeneratedAnswerPreview,
+} from "@/lib/knowledge-answers";
 
 export type SubjectRole = "own" | "direct" | "reference";
 export type DimensionKind = "text" | "price";
 export type CellStatus = "known" | "unknown" | "not-applicable";
 export type EvidenceKind =
-  "verified" | "marketing" | "user-material" | "product-archive";
+  | "verified"
+  | "marketing"
+  | "user-material"
+  | "product-archive"
+  | "search-snippet";
 export type CellFlag = "ok" | "stale" | "archive-changed";
 
 export interface Subject {
@@ -26,6 +36,14 @@ export interface Evidence {
   source: string;
   excerpt: string;
   observedOn: string;
+  /** The saved search a "search-snippet" excerpt was quoted from. */
+  searchId?: number | null;
+}
+
+export interface PriceTier {
+  /** 0 while the field is empty; saving rejects it. */
+  minQuantity: number;
+  amount: string;
 }
 
 export interface Price {
@@ -34,6 +52,8 @@ export interface Price {
   unit: string;
   minQuantity: number | null;
   terms: string;
+  /** Further quantity tiers above `minQuantity`. */
+  tiers?: PriceTier[];
 }
 
 export interface Cell {
@@ -52,6 +72,22 @@ export interface Report {
   cells: Cell[];
   summary: string;
   openQuestions: string;
+  /** Present when the summary started from an adopted model preview. */
+  summaryGeneration?: AnswerGenerationMetadata | null;
+  /** Fingerprint of the cells the adopted summary was generated from. */
+  summaryBasis?: string | null;
+  /** Fingerprint of the adopted preview text. */
+  summaryDigest?: string | null;
+}
+
+export interface SummaryState {
+  edited: boolean;
+  outdated: boolean;
+}
+
+export interface CompetitorSummaryPreview extends GeneratedAnswerPreview {
+  basis: string;
+  bodyDigest: string;
 }
 
 export interface PriceCheck {
@@ -66,6 +102,8 @@ export interface ReportView {
   report: Report;
   cellFlags: CellFlag[];
   priceChecks: PriceCheck[];
+  /** Present when the saved summary started from an adopted model preview. */
+  summaryState: SummaryState | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -94,6 +132,7 @@ export const evidenceLabels: Record<EvidenceKind, string> = {
   marketing: "营销自述",
   "user-material": "用户材料",
   "product-archive": "本方产品档案",
+  "search-snippet": "搜索摘要（未读取网站）",
 };
 
 export const flagLabels: Record<Exclude<CellFlag, "ok">, string> = {
@@ -142,7 +181,12 @@ export function subjectLabel(subject: Subject): string {
 export function priceText(price: Price): string {
   const quantity =
     price.minQuantity === null ? "起订量未知" : `≥ ${price.minQuantity}`;
-  return `${price.currency} ${price.amount} / ${price.unit}（${quantity}，${price.terms}）`;
+  // A tier still being filled in is not shown as zero.
+  const tiers = (price.tiers ?? [])
+    .filter((t) => t.minQuantity > 0 && t.amount.trim())
+    .map((t) => `；≥ ${t.minQuantity}：${price.currency} ${t.amount}`)
+    .join("");
+  return `${price.currency} ${price.amount} / ${price.unit}（${quantity}，${price.terms}）${tiers}`;
 }
 
 export function cellText(cell: Cell | undefined): string {
@@ -180,6 +224,14 @@ function escapeCell(text: string): string {
 }
 
 /** Plain Markdown for copying. Copies saved text only; it adds no conclusions. */
+/** How an adopted model summary relates to the saved report, in words. */
+export function summaryProvenance(state: SummaryState | null | undefined) {
+  if (!state) return "状态未知，需人工核对";
+  const parts = [state.edited ? "已经人工修改" : "采用后未经人工修改"];
+  if (state.outdated) parts.push("生成后单元格已有改动，需重新核对");
+  return parts.join("，");
+}
+
 export function reportMarkdown(view: ReportView): string {
   const { report } = view;
   const notes: string[] = [];
@@ -217,7 +269,9 @@ export function reportMarkdown(view: ReportView): string {
   return [
     `# ${report.title}`,
     "",
-    "人工整理的竞品对比，未经 AI 生成；每个已知单元格附来源。",
+    report.summaryGeneration
+      ? `人工整理的竞品对比；差异摘要由模型辅助起草，${summaryProvenance(view.summaryState)}。每个已知单元格附来源。`
+      : "人工整理的竞品对比，未经 AI 生成；每个已知单元格附来源。",
     "",
     "## 对象",
     ...report.subjects.map(
@@ -233,7 +287,9 @@ export function reportMarkdown(view: ReportView): string {
     "## 来源",
     ...(notes.length ? notes : ["- （无）"]),
     "",
-    "## 差异摘要（人工）",
+    report.summaryGeneration
+      ? `## 差异摘要（模型辅助、人工核对：${report.summaryGeneration.model} · 生成于 ${report.summaryGeneration.generatedAt}）`
+      : "## 差异摘要（人工）",
     report.summary || "（未填写）",
     "",
     "## 待核实问题",
@@ -256,6 +312,65 @@ export async function saveCompetitorReport(input: {
 
 export async function deleteCompetitorReport(reportId: number): Promise<void> {
   return invoke("delete_competitor_report", { reportId });
+}
+
+/** Summarises the saved revision of a report; the reply is a preview, never saved. */
+export async function generateCompetitorSummary(input: {
+  id: number;
+  expectedRevision: number;
+  expectedSettings: AiSettings;
+}): Promise<CompetitorSummaryPreview> {
+  return invoke<CompetitorSummaryPreview>("generate_competitor_summary", {
+    input,
+  });
+}
+
+/** One saved public search; results are plain text and never opened. */
+export interface CompetitorSearch {
+  id: number;
+  name: string;
+  model: string;
+  company: string;
+  query: string;
+  retrievedAt: string;
+  results: {
+    title: string;
+    url: string;
+    description: string;
+    /** A platform or directory page, not one company's own site. */
+    directory: boolean;
+  }[];
+  omittedResults: number;
+}
+
+export interface SearchSubject {
+  name: string;
+  model: string;
+  company: string;
+}
+
+/** The query the platform would send for a subject; shown before sending. */
+export async function previewCompetitorQuery(
+  subject: SearchSubject,
+): Promise<string> {
+  return invoke<string>("preview_competitor_query", { subject });
+}
+
+/** Sends the reviewed query to the configured public search and saves the results. */
+export async function searchCompetitor(input: {
+  subject: SearchSubject;
+  query: string;
+}): Promise<CompetitorSearch> {
+  return invoke<CompetitorSearch>("search_competitor", { input });
+}
+
+export async function listCompetitorSearches(): Promise<CompetitorSearch[]> {
+  return invoke<CompetitorSearch[]>("list_competitor_searches");
+}
+
+/** Local calendar date of a search, used as the date of evidence quoted from it. */
+export function searchDate(retrievedAt: string) {
+  return localDateValue(new Date(retrievedAt));
 }
 
 export async function getCompetitorProductFacts(

@@ -2,19 +2,27 @@ import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
+import { DateTimeField } from "@/components/ui/date-time-field";
 import { SelectField } from "@/components/ui/select";
 import { ErrorNotice, Field } from "@/components/catalog/CatalogForms";
+import { ModelPreview } from "@/components/catalog/AnswerGeneration";
+import { useUnsavedChanges } from "@/components/ui/unsaved-changes";
 import { catalogError } from "@/lib/catalog";
 import {
+  addLeadSource,
   buyerTypeLabels,
   convertLead,
   evaluateLead,
   formatTime,
+  clearLeadBrief,
+  deleteLeadSource,
+  generateLeadBrief,
   getLeadDefaultProfile,
   getLeadRules,
   gradeLabels,
   previewLeadConversion,
   priorityLabels,
+  saveLeadBrief,
   saveLeadReview,
   statusLabels,
   type BuyerType,
@@ -22,7 +30,10 @@ import {
   type CustomerDraft,
   type LeadCandidate,
   type LeadCriteria,
+  type LeadBriefPreview,
   type LeadReview,
+  type LeadSourceChange,
+  type LeadSourceInput,
   type Priority,
   type RuleSet,
 } from "@/lib/leads";
@@ -32,11 +43,13 @@ export function LeadEvaluation({
   candidate,
   review,
   countries,
+  onCandidate,
   onChanged,
 }: {
   candidate: LeadCandidate;
   review: LeadReview | null;
   countries: [string, string][];
+  onCandidate: (candidate: LeadCandidate) => void;
   onChanged: (review: LeadReview) => void;
 }) {
   const [profile, setProfile] = useState<LeadCriteria | null>(
@@ -51,6 +64,7 @@ export function LeadEvaluation({
   );
   const [reason, setReason] = useState(review?.review?.reason ?? "");
   const [note, setNote] = useState(review?.review?.note ?? "");
+  const [modelBusy, setModelBusy] = useState(false);
   const [preview, setPreview] = useState<ConversionPreview | null>(null);
   const [draft, setDraft] = useState<CustomerDraft | null>(null);
   const request = useRef(0);
@@ -233,6 +247,18 @@ export function LeadEvaluation({
         )}
       </section>
 
+      <ManualSources
+        candidate={candidate}
+        busy={busy || modelBusy}
+        change={(label, work) =>
+          act(label, async () => {
+            const next = await work();
+            onCandidate(next.candidate);
+            return next.review;
+          })
+        }
+      />
+
       {assessment && evaluation && (
         <section aria-label="评估结果" className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -272,8 +298,9 @@ export function LeadEvaluation({
                     key={index}
                     className="break-words text-xs text-muted-foreground"
                   >
-                    来源：{c.title}｜<span className="break-all">{c.url}</span>
-                    ｜{formatTime(c.retrievedAt)}｜摘录：{c.excerpt}
+                    {c.manual ? "人工补充来源" : "来源"}：{c.title}｜
+                    <span className="break-all">{c.url || "无网址"}</span>｜
+                    {formatTime(c.retrievedAt)}｜摘录：{c.excerpt}
                   </p>
                 ))}
               </li>
@@ -347,7 +374,7 @@ export function LeadEvaluation({
         <Button
           size="sm"
           variant="outline"
-          disabled={busy}
+          disabled={busy || modelBusy}
           onClick={() =>
             void act("人工复核已保存。", () =>
               saveLeadReview(candidate.id, { priority, reason, note }),
@@ -357,6 +384,18 @@ export function LeadEvaluation({
           保存人工复核
         </Button>
       </section>
+
+      {review?.evaluation && (
+        <LeadBrief
+          candidateId={candidate.id}
+          sourceCount={candidate.evidenceCount}
+          review={review}
+          busy={busy}
+          modelBusy={modelBusy}
+          onBusy={setModelBusy}
+          act={act}
+        />
+      )}
 
       <section aria-label="转为客户" className="space-y-2">
         <p className="font-medium">转为客户</p>
@@ -465,5 +504,343 @@ export function LeadEvaluation({
         )}
       </section>
     </div>
+  );
+}
+
+const emptySource: LeadSourceInput = {
+  title: "",
+  url: "",
+  excerpt: "",
+  observedOn: "",
+};
+
+/** Sources the user found elsewhere; the rules read them, models never do. */
+function ManualSources({
+  candidate,
+  busy,
+  change,
+}: {
+  candidate: LeadCandidate;
+  busy: boolean;
+  change: (
+    label: string,
+    work: () => Promise<LeadSourceChange>,
+  ) => Promise<void>;
+}) {
+  const [draft, setDraft] = useState(emptySource);
+  const [deleting, setDeleting] = useState("");
+  const [kept, setKept] = useState("");
+  const [saving, setSaving] = useState(false);
+  const summary = useRef<HTMLElement>(null);
+  const id = `source-${candidate.id}`;
+
+  const save = async () => {
+    let saved = false;
+    setSaving(true);
+    await change("补充来源已保存，请重新评估。", async () => {
+      const next = await addLeadSource(candidate.id, draft);
+      saved = true;
+      // Keep anything typed while the save was running.
+      setDraft((current) => (current === draft ? emptySource : current));
+      summary.current?.focus();
+      return next;
+    });
+    setSaving(false);
+    return saved;
+  };
+  useUnsavedChanges({
+    dirty: JSON.stringify(draft) !== JSON.stringify(emptySource),
+    busy: saving,
+    save,
+  });
+  return (
+    <section aria-label="人工补充来源" className="space-y-2">
+      <p className="font-medium">人工补充来源</p>
+      <p className="text-xs leading-5 text-muted-foreground">
+        补充你自己查到的资料（展会名录、名片、官网等），参与规则评估并标明出处。规则按整词匹配，摘录请照抄原文。平台不打开网址，也不会发送给模型。
+      </p>
+      {candidate.manualSources.map((s) => {
+        const key = JSON.stringify(s);
+        return (
+          <div key={key} className="space-y-1 border-l-2 pl-3">
+            <p className="break-words">{s.title}</p>
+            <p className="break-all text-xs text-muted-foreground">
+              {s.url || "无网址"} · {s.retrievedAt}
+            </p>
+            <p className="whitespace-pre-wrap break-words text-xs leading-5 text-muted-foreground">
+              摘录：{s.description}
+            </p>
+            {deleting === key ? (
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  disabled={busy}
+                  onClick={() =>
+                    void change("补充来源已删除。", async () => {
+                      const next = await deleteLeadSource(candidate.id, s);
+                      setDeleting("");
+                      summary.current?.focus();
+                      return next;
+                    })
+                  }
+                >
+                  确认删除这条来源
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  autoFocus
+                  onClick={() => {
+                    setDeleting("");
+                    setKept(key);
+                  }}
+                >
+                  保留
+                </Button>
+              </div>
+            ) : (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                // Back from the confirmation, focus returns here.
+                autoFocus={kept === key}
+                aria-label={`删除补充来源：${s.title}`}
+                onClick={() => setDeleting(key)}
+              >
+                删除
+              </Button>
+            )}
+          </div>
+        );
+      })}
+      <details className="rounded-md border p-3">
+        <summary ref={summary} className="cursor-pointer text-sm font-medium">
+          补充一条来源
+        </summary>
+        <div className="mt-3 space-y-3">
+          <div className="grid gap-3 lg:grid-cols-3">
+            <Field id={`${id}-title`} label="来源名称">
+              <Input
+                id={`${id}-title`}
+                value={draft.title}
+                onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+              />
+            </Field>
+            <Field id={`${id}-url`} label="来源网址（可选）">
+              <Input
+                id={`${id}-url`}
+                value={draft.url}
+                onChange={(e) => setDraft({ ...draft, url: e.target.value })}
+              />
+            </Field>
+            <Field id={`${id}-date`} label="看到的日期">
+              <DateTimeField
+                id={`${id}-date`}
+                label="看到的日期"
+                value={draft.observedOn}
+                onChange={(observedOn) => setDraft({ ...draft, observedOn })}
+              />
+            </Field>
+          </div>
+          <Field
+            id={`${id}-excerpt`}
+            label="原文摘录"
+            hint="最多 1000 字符；请勿填写客户隐私。"
+          >
+            <Textarea
+              id={`${id}-excerpt`}
+              rows={3}
+              value={draft.excerpt}
+              onChange={(e) => setDraft({ ...draft, excerpt: e.target.value })}
+            />
+          </Field>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={
+              busy ||
+              !draft.title.trim() ||
+              !draft.excerpt.trim() ||
+              !draft.observedOn
+            }
+            onClick={() => void save()}
+          >
+            保存补充来源
+          </Button>
+        </div>
+      </details>
+    </section>
+  );
+}
+
+const noCatalogVersion = {};
+
+type Adopted = {
+  generation: LeadBriefPreview["generation"];
+  evaluatedAt: string;
+  adoptedDigest: string;
+};
+
+/**
+ * Optional model brief for the current evaluation, kept apart from the human note
+ * and never part of the rule score or the human priority.
+ */
+function LeadBrief({
+  candidateId,
+  sourceCount,
+  review,
+  busy,
+  modelBusy,
+  onBusy,
+  act,
+}: {
+  candidateId: number;
+  sourceCount: number;
+  review: LeadReview;
+  busy: boolean;
+  /** A brief is being generated; saving or clearing waits for it. */
+  modelBusy: boolean;
+  onBusy: (busy: boolean) => void;
+  act: (label: string, work: () => Promise<LeadReview>) => Promise<void>;
+}) {
+  const saved = review.brief;
+  const [adopted, setAdopted] = useState<Adopted | null>(null);
+  const [text, setText] = useState(saved?.body ?? "");
+  // A save or clear refreshes the saved brief; show it instead of an old draft.
+  useEffect(() => {
+    setAdopted(null);
+    setText(saved?.body ?? "");
+  }, [saved?.body, saved?.updatedAt]);
+
+  const evaluation = review.evaluation;
+  if (!evaluation) return null;
+  const shown = adopted ?? saved;
+  const changed = adopted !== null || text !== (saved?.body ?? "");
+
+  return (
+    <section aria-label="模型核实要点" className="space-y-2">
+      <p className="font-medium">
+        模型核实要点（模型辅助，与规则评分和人工复核分开保存）
+      </p>
+      {shown && (
+        <div className="space-y-2">
+          <p className="break-words text-xs text-muted-foreground">
+            模型 {shown.generation.model}（服务返回{" "}
+            {shown.generation.reportedModel ?? "未提供"}）· 生成于{" "}
+            {formatTime(shown.generation.generatedAt)} · 依据{" "}
+            {formatTime(shown.evaluatedAt)} 的评估
+            {adopted
+              ? " · 本次采用，尚未保存"
+              : saved?.edited
+                ? " · 采用后已经人工修改"
+                : " · 采用后未经人工修改"}
+          </p>
+          {!adopted && saved?.outdated && (
+            <p role="status" className="text-sm">
+              线索已重新评估，或证据、规则已变化；这份核实要点基于旧的评估，请核对或重新生成。
+            </p>
+          )}
+          <Textarea
+            aria-label="模型核实要点内容"
+            rows={8}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+          />
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || modelBusy || !changed || !text.trim()}
+              onClick={() =>
+                void act("模型核实要点已保存。", () =>
+                  saveLeadBrief(candidateId, {
+                    body: text,
+                    generation: shown.generation,
+                    evaluatedAt: shown.evaluatedAt,
+                    // Saving edits keeps the digest of what was adopted.
+                    adoptedDigest: adopted?.adoptedDigest ?? null,
+                  }),
+                )
+              }
+            >
+              保存核实要点
+            </Button>
+            {adopted ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => {
+                  setAdopted(null);
+                  setText(saved?.body ?? "");
+                }}
+              >
+                放弃本次采用
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy || modelBusy}
+                onClick={() =>
+                  void act("模型核实要点已清除。", () =>
+                    clearLeadBrief(candidateId),
+                  )
+                }
+              >
+                清除核实要点
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+      {evaluation.stale ? (
+        <p className="text-xs leading-6 text-muted-foreground">
+          证据或规则已变化，请重新评估后再生成模型核实要点。
+        </p>
+      ) : (
+        <ModelPreview
+          contextKey={`${candidateId}:${evaluation.evaluatedAt}`}
+          catalogVersion={noCatalogVersion}
+          disabled={busy}
+          canReview
+          intro="可选：让已配置的模型根据这条线索已保存的搜索摘要，列出摘要提到的内容、来源之间的不一致和下一步核实事项。发送：线索名称与网站域名、评估用的产品/国家/买家类型、各维度的规则结论（不含分数、分级和权重）、最新 40 条以内已保存搜索结果的标题、链接、摘要和检索时间。不发送人工补充的来源、人工优先级、理由、备注、客户资料或其他线索，不访问网站，不调用搜索。模型不打分，也不替你决定是否跟进。"
+          scope={
+            <p>
+              将发送这条线索最近一次评估（{formatTime(evaluation.evaluatedAt)}
+              ）所用的画像，以及已保存的 {sourceCount} 条搜索摘要中最新的{" "}
+              {Math.min(sourceCount, 40)} 条。
+            </p>
+          }
+          limits="最多 48 KiB 上下文、8192 输出 token（含推理模型的推理部分）、90 秒，不自动重试。平台检查：观察须逐字摘录所引摘要，数字须出自来源；来源里没有的联系方式或链接、成交概率/信用/评分之类判断、是否跟进之类决定，都会使整个结果被拒绝。平台不检查模型对摘要的理解是否正确。"
+          sendLabel="发送搜索摘要并生成核实要点"
+          kept="已保存的核实要点未更改"
+          target="模型核实要点"
+          adoptLabel={
+            saved ? "采用并替换上方的核实要点（保存后生效）" : "采用为核实要点"
+          }
+          adoptedMessage="已采用到上方的模型核实要点，可编辑后点「保存核实要点」；人工备注不受影响。"
+          successMessage="已检查摘录、数字、联系方式、链接和评分/决定措辞。内容仍需人工核对，规则评分与人工优先级不变。"
+          request={(expectedSettings) =>
+            generateLeadBrief({
+              candidateId,
+              expectedEvaluatedAt: evaluation.evaluatedAt,
+              expectedSettings,
+            })
+          }
+          onBusy={onBusy}
+          onAdopt={(preview) => {
+            setAdopted({
+              generation: preview.generation,
+              evaluatedAt: evaluation.evaluatedAt,
+              adoptedDigest: preview.bodyDigest,
+            });
+            setText(preview.body);
+          }}
+        />
+      )}
+    </section>
   );
 }

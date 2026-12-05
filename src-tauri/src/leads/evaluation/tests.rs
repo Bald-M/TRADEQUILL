@@ -19,6 +19,7 @@ fn evidence(title: &str, description: &str) -> Evidence {
         description: description.into(),
         retrieved_at: "2026-11-30T03:00:00Z".into(),
         query: "q".into(),
+        manual: false,
     }
 }
 
@@ -376,8 +377,9 @@ fn schema_eight_upgrades_to_nine_and_keeps_leads() {
     let db = dir.path().join("tradequill.sqlite3");
     {
         let conn = Connection::open(&db).unwrap();
+        crate::storage::drop_ops_tables(&conn);
         conn.execute_batch(
-            "DROP TABLE lead_customer_links; DROP TABLE lead_reviews; DROP TABLE lead_evaluations;
+            "DROP TABLE competitor_searches; DROP TABLE lead_briefs; DROP TABLE lead_customer_links; DROP TABLE lead_reviews; DROP TABLE lead_evaluations;
              PRAGMA user_version = 8;",
         )
         .unwrap();
@@ -387,7 +389,7 @@ fn schema_eight_upgrades_to_nine_and_keeps_leads() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 9);
+    assert_eq!(version, 12);
     assert_eq!(count(dir.path(), "lead_candidates"), 1);
     assert_eq!(count(dir.path(), "lead_evaluations"), 0);
 }
@@ -593,4 +595,382 @@ fn reviews_validate_input_and_profiles_may_be_missing() {
         .execute("DELETE FROM lead_searches", [])
         .unwrap();
     assert_eq!(default_profile(dir.path().to_path_buf(), id).unwrap(), None);
+}
+
+#[test]
+fn brief_context_follows_the_current_evaluation_and_leaves_scores_and_review_out() {
+    let dir = setup();
+    let id = saved_lead(
+        dir.path(),
+        vec![(
+            "Alpha Trading",
+            "https://alpha-trading.de/",
+            "Vacuum flask importer",
+        )],
+    );
+    assert!(prepare_brief(dir.path().to_path_buf(), id, "x")
+        .unwrap_err()
+        .contains("还没有评估"));
+    let evaluated = evaluate(
+        dir.path().to_path_buf(),
+        id,
+        profile("DE", BuyerType::Importer),
+    )
+    .unwrap()
+    .evaluation
+    .unwrap();
+    save_review(
+        dir.path().to_path_buf(),
+        id,
+        ReviewInput {
+            priority: Priority::High,
+            reason: "私密理由".into(),
+            note: "私密备注".into(),
+        },
+    )
+    .unwrap();
+
+    let context = prepare_brief(dir.path().to_path_buf(), id, &evaluated.evaluated_at).unwrap();
+    assert_eq!(context.lead, "Alpha Trading");
+    assert_eq!(context.product, "vacuum flask");
+    assert_eq!(context.sources.len(), 1);
+    assert_eq!(context.sources[0].description, "Vacuum flask importer");
+    let sent = serde_json::to_string(&context).unwrap();
+    for absent in [
+        "私密理由",
+        "私密备注",
+        "matchScore",
+        "evidenceScore",
+        "grade",
+        "weight",
+    ] {
+        assert!(!sent.contains(absent), "{absent} must not be sent");
+    }
+
+    // A different evaluation time, or new evidence, refuses.
+    assert!(
+        prepare_brief(dir.path().to_path_buf(), id, "2000-01-01T00:00:00Z")
+            .unwrap_err()
+            .contains("已变化")
+    );
+    saved_lead(
+        dir.path(),
+        vec![(
+            "Alpha catalogue",
+            "https://alpha-trading.de/catalogue",
+            "Catalogue",
+        )],
+    );
+    assert!(
+        prepare_brief(dir.path().to_path_buf(), id, &evaluated.evaluated_at)
+            .unwrap_err()
+            .contains("已变化")
+    );
+}
+
+#[test]
+fn snippets_are_sent_as_plain_text() {
+    assert_eq!(
+        plain_text("We are a <strong>wholesale</strong> distributor of <b>vacuum flasks</b> &amp; jugs. It&#x27;s   fine"),
+        "We are a wholesale distributor of vacuum flasks & jugs. It's fine"
+    );
+    assert_eq!(
+        plain_text("MOQ <100 pcs, importer of LED"),
+        "MOQ <100 pcs, importer of LED"
+    );
+    assert_eq!(plain_text("&amp;lt;b&amp;gt;"), "&lt;b&gt;");
+}
+
+#[test]
+fn adopted_briefs_are_kept_apart_from_the_note_and_show_edits_and_outdated_evaluations() {
+    let dir = setup();
+    let id = saved_lead(
+        dir.path(),
+        vec![(
+            "Alpha Trading",
+            "https://alpha-trading.de/",
+            "Vacuum flask importer",
+        )],
+    );
+    let evaluated = evaluate(
+        dir.path().to_path_buf(),
+        id,
+        profile("DE", BuyerType::Importer),
+    )
+    .unwrap()
+    .evaluation
+    .unwrap();
+    let generation = crate::ai::generation::Metadata {
+        provider: crate::ai::Provider::Deepseek,
+        model: "synthetic-model".into(),
+        reported_model: None,
+        endpoint: "https://api.deepseek.com".into(),
+        generated_at: "2026-12-02T00:00:00Z".into(),
+        input_tokens: None,
+        output_tokens: None,
+    };
+    let body = "建议核实：\n- 确认是否进口真空保温瓶。";
+    let input = |text: &str| BriefInput {
+        body: text.into(),
+        generation: generation.clone(),
+        evaluated_at: evaluated.evaluated_at.clone(),
+        adopted_digest: Some(brief_digest(body)),
+    };
+    let saved = save_brief(dir.path().to_path_buf(), id, input(body)).unwrap();
+    let brief = saved.brief.unwrap();
+    assert_eq!(brief.body, body);
+    assert!(!brief.edited && !brief.outdated);
+    // The human note is untouched.
+    assert!(saved.review.is_none());
+
+    // Saving edits keeps the digest of what was adopted, so the edit shows.
+    let edited = save_brief(
+        dir.path().to_path_buf(),
+        id,
+        BriefInput {
+            adopted_digest: None,
+            ..input("人工改过的要点")
+        },
+    )
+    .unwrap();
+    assert!(edited.brief.unwrap().edited);
+
+    // Re-evaluating makes the brief outdated without changing it.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    evaluate(
+        dir.path().to_path_buf(),
+        id,
+        profile("DE", BuyerType::Importer),
+    )
+    .unwrap();
+    let listed = list_reviews(dir.path().to_path_buf()).unwrap();
+    let brief = listed[0].brief.as_ref().unwrap();
+    assert!(brief.outdated);
+    assert_eq!(brief.body, "人工改过的要点");
+
+    assert!(save_brief(dir.path().to_path_buf(), id, input(" ")).is_err());
+    assert!(save_brief(dir.path().to_path_buf(), id, input(&"长".repeat(3001))).is_err());
+    let cleared = clear_brief(dir.path().to_path_buf(), id).unwrap();
+    assert!(cleared.brief.is_none());
+}
+
+#[test]
+fn schema_nine_upgrades_to_ten_and_keeps_reviews() {
+    let dir = setup();
+    let id = saved_lead(dir.path(), vec![("Alpha", "https://alpha.de/", "x")]);
+    save_review(
+        dir.path().to_path_buf(),
+        id,
+        ReviewInput {
+            priority: Priority::Normal,
+            reason: String::new(),
+            note: "保留".into(),
+        },
+    )
+    .unwrap();
+    let db = dir.path().join("tradequill.sqlite3");
+    {
+        let conn = Connection::open(&db).unwrap();
+        crate::storage::drop_ops_tables(&conn);
+        conn.execute_batch(
+            "DROP TABLE competitor_searches; DROP TABLE lead_briefs; PRAGMA user_version = 9;",
+        )
+        .unwrap();
+    }
+    storage::initialize(dir.path().to_path_buf()).unwrap();
+    storage::initialize(dir.path().to_path_buf()).unwrap();
+    let conn = Connection::open(&db).unwrap();
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 12);
+    assert_eq!(count(dir.path(), "lead_reviews"), 1);
+    assert_eq!(count(dir.path(), "lead_briefs"), 0);
+}
+
+fn manual(title: &str, excerpt: &str) -> ManualSourceInput {
+    ManualSourceInput {
+        title: title.into(),
+        url: "https://fair.example/exhibitors/alpha".into(),
+        excerpt: excerpt.into(),
+        observed_on: "2026-11-29".into(),
+    }
+}
+
+#[test]
+fn manual_sources_support_findings_expire_evaluations_and_can_be_removed() {
+    let dir = setup();
+    let path = dir.path().to_path_buf();
+    let id = saved_lead(&path, vec![("Alpha", "https://alpha.com/", "Company page")]);
+    let conditions = profile("DE", BuyerType::Importer);
+    let before = evaluate(path.clone(), id, conditions.clone())
+        .unwrap()
+        .evaluation
+        .unwrap();
+    assert_eq!(before.assessment.grade, Grade::NeedsVerification);
+
+    let change = add_source(
+        path.clone(),
+        id,
+        manual("Fair list", "Importer of vacuum flasks, Germany"),
+    )
+    .unwrap();
+    assert!(change.review.evaluation.unwrap().stale);
+    assert_eq!(change.candidate.evidence_count, 1);
+    assert_eq!(change.candidate.manual_sources.len(), 1);
+    assert!(add_source(
+        path.clone(),
+        id,
+        manual("Fair list", "Importer of vacuum flasks, Germany"),
+    )
+    .unwrap_err()
+    .contains("已经补充过"));
+
+    let after = evaluate(path.clone(), id, conditions.clone())
+        .unwrap()
+        .evaluation
+        .unwrap();
+    assert_eq!(after.assessment.grade, Grade::A);
+    for finding in &after.assessment.findings[..3] {
+        assert!(finding.citations[0].manual, "{finding:?}");
+        assert!(
+            finding.explanation.starts_with("人工补充来源"),
+            "{finding:?}"
+        );
+        assert_eq!(finding.citations[0].retrieved_at, "2026-11-29");
+    }
+    let site = &after.assessment.findings[3];
+    assert!(!site.citations[0].manual);
+    assert!(site.explanation.contains("共 1 条搜索来源"));
+
+    // The text the user added never reaches a model.
+    let context = prepare_brief(path.clone(), id, &after.evaluated_at).unwrap();
+    assert_eq!((context.total_sources, context.sources.len()), (1, 1));
+    assert!(!serde_json::to_string(&context)
+        .unwrap()
+        .contains("Fair list"));
+
+    let source = change.candidate.manual_sources[0].clone();
+    let search = change.candidate.evidence[0].clone();
+    assert!(delete_source(path.clone(), id, search).is_err());
+    let change = delete_source(path.clone(), id, source.clone()).unwrap();
+    assert!(change.candidate.manual_sources.is_empty());
+    assert!(change.review.evaluation.unwrap().stale);
+    assert!(delete_source(path.clone(), id, source).is_err());
+    // With the original evidence back, the fingerprint is the original one too.
+    let again = evaluate(path, id, conditions).unwrap().evaluation.unwrap();
+    assert_eq!(again.assessment, before.assessment);
+}
+
+#[test]
+fn manual_sources_are_validated_limited_and_kept_by_new_searches() {
+    let dir = setup();
+    let path = dir.path().to_path_buf();
+    let id = saved_lead(&path, vec![("Alpha", "https://alpha.com/", "x")]);
+    let bad = |change: &dyn Fn(&mut ManualSourceInput)| {
+        let mut input = manual("a", "b");
+        change(&mut input);
+        add_source(path.clone(), id, input).unwrap_err()
+    };
+    bad(&|i| i.title = " ".into());
+    bad(&|i| i.excerpt = " ".into());
+    bad(&|i| i.excerpt = "x".repeat(1001));
+    bad(&|i| i.url = "file:///etc/passwd".into());
+    bad(&|i| i.url = "alpha.com".into());
+    bad(&|i| i.observed_on = "2026-13-01".into());
+    bad(&|i| i.observed_on = "2999-01-01".into());
+
+    // No link is fine, and a link equal to a later search result does not hide that result.
+    let mut card = manual("Business card", "Met at the fair\nImporter");
+    card.url.clear();
+    add_source(path.clone(), id, card).unwrap();
+    let mut same = manual("Own site", "Seen by hand");
+    same.url = "https://alpha.com/about".into();
+    add_source(path.clone(), id, same).unwrap();
+    let results: Vec<(String, String)> = (0..60)
+        .map(|i| (format!("p{i}"), format!("https://alpha.com/{i}")))
+        .chain([("about".to_string(), "https://alpha.com/about".to_string())])
+        .collect();
+    saved_lead(
+        &path,
+        results
+            .iter()
+            .map(|(t, u)| (t.as_str(), u.as_str(), "d"))
+            .collect(),
+    );
+    let candidate = crate::leads::list_candidates(path.clone())
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        (candidate.evidence_count, candidate.manual_sources.len()),
+        (50, 2)
+    );
+    assert_eq!(candidate.evidence[0].url, "https://alpha.com/about");
+
+    for i in 0..18 {
+        add_source(path.clone(), id, manual(&format!("s{i}"), "x")).unwrap();
+    }
+    assert!(add_source(path.clone(), id, manual("one more", "x"))
+        .unwrap_err()
+        .contains("最多补充 20 条"));
+    crate::leads::set_candidate_status(path.clone(), id, CandidateStatus::Ignored).unwrap();
+    assert!(add_source(path.clone(), id, manual("ignored", "x"))
+        .unwrap_err()
+        .contains("已忽略"));
+    let source = candidate.manual_sources[0].clone();
+    assert!(delete_source(path, id, source)
+        .unwrap_err()
+        .contains("已忽略"));
+}
+
+#[test]
+fn evidence_stored_before_manual_sources_keeps_its_fingerprint() {
+    let old = r#"[{"title":"A","url":"https://alpha.de/","description":"d","retrievedAt":"t","query":"q"}]"#;
+    let evidence: Vec<Evidence> = serde_json::from_str(old).unwrap();
+    assert!(!evidence[0].manual);
+    assert_eq!(serde_json::to_string(&evidence).unwrap(), old);
+}
+
+#[test]
+fn the_name_of_a_manual_source_is_not_evidence() {
+    let conditions = profile("DE", BuyerType::Importer);
+    let label = Evidence {
+        manual: true,
+        ..evidence(
+            "Germany Importers Directory: vacuum flask",
+            "Alpha BV, Rotterdam",
+        )
+    };
+    // Manual first, as after older search sources were dropped.
+    let a = assess(
+        &conditions,
+        "alpha.nl",
+        &[label.clone(), evidence("Alpha", "")],
+    );
+    assert_eq!(status_of(&a, Dimension::Product), FindingStatus::Unknown);
+    assert_eq!(status_of(&a, Dimension::BuyerType), FindingStatus::Unknown);
+    assert_eq!(status_of(&a, Dimension::Market), FindingStatus::Conflict);
+    let site = &a.findings[1].citations[0];
+    assert_eq!((site.evidence_index, site.manual), (1, false));
+    // Only a search finds the company's own site.
+    assert_eq!(status_of(&a, Dimension::Verifiable), FindingStatus::Unknown);
+}
+
+#[test]
+fn manual_source_names_do_not_suggest_duplicate_customers() {
+    let dir = setup();
+    let path = dir.path().to_path_buf();
+    let id = saved_lead(&path, vec![("Alpha", "https://alpha.com/", "x")]);
+    {
+        let conn = storage::open(path.clone()).unwrap();
+        conn.execute(
+            "INSERT INTO customers(name,company,email,phone,country,source,notes)
+             VALUES('Jan','Beta Trading House','','','','','')",
+            [],
+        )
+        .unwrap();
+    }
+    let change = add_source(path.clone(), id, manual("Beta Trading House list", "x")).unwrap();
+    assert!(change.candidate.customer_matches.is_empty());
+    assert!(preview_conversion(path, id).unwrap().duplicates.is_empty());
 }

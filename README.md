@@ -38,13 +38,13 @@
 
 ## 当前范围
 
-TradeQuill 已提供第一条本地业务主线：客户档案、询盘统一归档与四维组合筛选、报价历史、样品进度历史，以及跟进日历、今日/逾期待办和每日系统提醒。完整规则见 [客户与跟进工作流](docs/customer-workflow.md)。产品档案与轻量知识库支持维护参数、MOQ、交期，录入文本/FAQ、预览导入 TXT/Markdown/含文本 PDF，以及本地检索和版本管理，见 [产品与知识库](docs/catalog-workflow.md)。本地问答草稿可按所选产品查找资料、引用原文、人工编辑与保存，见 [取材与草稿规则](docs/knowledge-answers.md)。竞品对比可手动整理本方产品与竞品的逐格来源、由平台判断价格是否同口径可比并本地保存报告，不联网、不调用 AI，见 [竞品对比规则](docs/competitor-analysis.md)。
+TradeQuill 已提供第一条本地业务主线：客户档案、询盘统一归档与四维组合筛选、报价历史、样品进度历史，以及跟进日历、今日/逾期待办和每日系统提醒。完整规则见 [客户与跟进工作流](docs/customer-workflow.md)。产品档案与轻量知识库支持维护参数、MOQ、交期，录入文本/FAQ、预览导入 TXT/Markdown/含文本 PDF，以及本地检索和版本管理，见 [产品与知识库](docs/catalog-workflow.md)。问答草稿可按所选产品本地查找资料、引用原文，或单独审阅并发送已选片段生成模型预览，再人工编辑与保存，见 [取材与草稿规则](docs/knowledge-answers.md)。竞品对比可手动整理本方产品与竞品的逐格来源、由平台判断价格是否同口径可比并本地保存报告；竞品可用公开搜索取证（只发送用户确认的语句，不打开网页，摘要作为带出处的证据）；可选让已配置的模型根据已保存的单元格起草差异总结，每条结论须引用单元格，采用后再人工编辑，见 [竞品对比规则](docs/competitor-analysis.md)。
 
 供应商、结构化报价/PDF、订单、成本利润与期间统计见 [交易业务工作流](docs/commerce-workflow.md)。产品与知识库和交易共用产品档案。
 
 数据管理提供完整备份的创建、校验与整体恢复；CSV / Excel 导入导出仍未实现。第一版不接入 AI、云端同步、遥测或远程字体，不需要数据库服务器；完全退出应用后不会在后台发送提醒。
 
-后续版本在设置页增加可选的 AI 模型服务（Anthropic 或 OpenAI 兼容接口），默认关闭，目前提供模型配置、凭据保存和连接测试，以及独立启用的 Brave Search API 搜索连接测试（固定公开查询，展示真实来源摘要，不读取网页正文）。客户管理中的「线索智搜」可按产品、国家、买家类型生成可编辑的搜索语句，经 Brave 搜索公开企业，按网站归组、与已有客户查重并保存到本地线索池，不读取网站、不自动建客户，见 [线索智搜规则](docs/lead-search.md)。线索池中的线索可按公开规则评估（匹配度与证据充分度分开、每项附来源），记录人工优先级，确认后关联或创建客户，见 [线索评估规则](docs/lead-evaluation.md)。竞品的搜索取证与模型总结，以及模型生成知识问答等 AI 业务功能尚未实现。数据流与限制见 [AI 服务设置](docs/ai-settings.md)。
+后续版本在设置页增加可选的 AI 模型服务（DeepSeek、ChatGPT/OpenAI、Claude/Anthropic 三家厂商，分页签保存各自 API Key 并从厂商模型列表中选择模型），默认关闭，目前提供模型配置、凭据保存、连接测试与知识问答的可选模型预览，以及独立启用的 Brave Search API 搜索连接测试（固定公开查询，展示真实来源摘要，不读取网页正文）。客户管理中的「线索智搜」可按产品、国家、买家类型生成可编辑的搜索语句（条件可选由模型从一句话描述中整理，采用后才填入表单），经 Brave 搜索公开企业，按网站归组、与已有客户查重并保存到本地线索池，不读取网站、不自动建客户，见 [线索智搜规则](docs/lead-search.md)。线索池中的线索可按公开规则评估（匹配度与证据充分度分开、每项附来源），记录人工优先级，确认后关联或创建客户；可选让模型根据已保存的搜索摘要列出待核实事项（逐字摘录、不打分、不做跟进决定），采用后与人工备注分开保存，见 [线索评估规则](docs/lead-evaluation.md)。竞品搜索取证的真实 Brave 搜索与 Windows 尚待验收；模型问答、竞品总结、线索核实要点与智搜条件整理的效果尚待系统验收。数据流与限制见 [AI 服务设置](docs/ai-settings.md)。
 
 设置页还提供外部 Agent 接入：登记 Claude Code、Codex、DeepSeek Harness，经本机 MCP 服务（仅监听 127.0.0.1，目前只有 `whoami`）和复制式配置片段连接，并可保存卖家精灵 MCP 授权做连接测试；真实客户端连接待桌面验收，见 [Agent 接入](docs/agent-access.md)。
 
@@ -102,6 +102,7 @@ pnpm exec shadcn add input dialog table
 - `src-tauri/src/storage.rs`：应用目录、SQLite 事务迁移、业务校验和持久化。
 - `src-tauri/src/storage/commerce/`：产品、报价、订单、定点计算与统计。
 - `src-tauri/src/quote_pdf.rs`：从交易快照生成离线中文/英文 PDF。
+- `src-tauri/amazon-ops/`：亚马逊运营的本机存储与审计。
 - `src-tauri/src/lib.rs`：异步桌面命令，磁盘操作在阻塞任务池执行。
 - `.github/workflows/package.yml`：Windows/macOS 安装包矩阵构建与产物上传。
 - `scripts/build-desktop-all.mjs`：触发远端打包、等待结果并下载全部产物。
@@ -114,7 +115,7 @@ Tauri 按 `com.tradequill.desktop` 标识确定应用数据目录，设置页显
 - macOS：`~/Library/Application Support/com.tradequill.desktop/`。
 - Windows：`%APPDATA%/com.tradequill.desktop/`。
 
-目录内包含 `tradequill.sqlite3`、`attachments/`，以及加载数据库时生成的 `safety-backups/`（恢复前安全备份，`.tqbackup` 格式的未加密完整副本，保留最近 3 份）。schema 7 保留客户、询盘、报价、样品进度、跟进任务和每日提醒去重记录，包含产品档案、轻量知识库、供应商、报价版本、订单及成本历史，并追加独立保存的人工问答与引用快照，以及人工竞品对比报告。知识资料原件、解析文本与版本保存在 SQLite 中，未改变的内容由版本共享引用，元数据修订不重复占用内容容量；资料删除只清除无引用内容。存储、迁移与回退规则见 [内容复用方案](docs/knowledge-content-storage.md)。迁移通过事务和 `PRAGMA user_version` 控制；高于当前支持版本的数据会被拒绝，不做降级覆盖。再次启动不会清空数据。当前数据库没有应用层加密。
+目录内包含 `tradequill.sqlite3`、`attachments/`，以及加载数据库时生成的 `safety-backups/`（恢复前安全备份，`.tqbackup` 格式的未加密完整副本，保留最近 3 份）。schema 12 保留客户、询盘、报价、样品进度、跟进任务和每日提醒去重记录，包含产品档案、轻量知识库、供应商、报价版本、订单及成本历史，并追加独立保存的问答与引用快照、竞品对比报告，以及线索池、线索评估、人工复核、模型核实要点与客户关联；竞品公开搜索的摘要快照也保存在本机。亚马逊运营的任务、证据、指标、参数、计算记录与审计表已建立但尚无界面使用，见 [运营本机存储](docs/amazon-ops-storage.md)。知识资料原件、解析文本与版本保存在 SQLite 中，未改变的内容由版本共享引用，元数据修订不重复占用内容容量；资料删除只清除无引用内容。存储、迁移与回退规则见 [内容复用方案](docs/knowledge-content-storage.md)。迁移通过事务和 `PRAGMA user_version` 控制；高于当前支持版本的数据会被拒绝，不做降级覆盖。再次启动不会清空数据。当前数据库没有应用层加密。
 
 主题偏好存于本机 WebView localStorage，不纳入备份；业务数据只经 Rust 访问 SQLite。完整备份使用 `.tqbackup`，包含数据库和 `attachments/`，覆盖客户、交易、资料原件、版本与提醒去重记录，不包含系统钥匙串中的密钥。CSV / Excel 导出不能替代完整备份。
 

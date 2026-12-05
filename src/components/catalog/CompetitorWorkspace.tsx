@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Copy, Plus, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -23,24 +29,45 @@ import {
   removeAxis,
   reportMarkdown,
   roleLabels,
+  generateCompetitorSummary,
   saveCompetitorReport,
+  searchDate,
   statusLabels,
+  summaryProvenance,
   subjectLabel,
   type Cell,
   type CellStatus,
   type DimensionKind,
   type EvidenceKind,
+  type PriceTier,
   type ProductFact,
   type Report,
   type ReportView,
+  type CompetitorSummaryPreview,
+  type SummaryState,
 } from "@/lib/competitors";
 import { ErrorNotice, Field } from "./CatalogForms";
+import { ModelPreview } from "./AnswerGeneration";
+import { CompetitorSearch } from "./CompetitorSearch";
 
 interface Editor {
   id: number | null;
   revision: number | null;
   requestKey: string;
   report: Report;
+  /** The saved summary's state; describes `report.summaryDigest` as opened. */
+  summaryState: SummaryState | null;
+  savedSummaryDigest: string | null;
+}
+
+/** What the model reads; changes here make a saved summary's basis unsaved. */
+function summaryInput(report: Report) {
+  return JSON.stringify([
+    report.title,
+    report.subjects,
+    report.dimensions,
+    report.cells,
+  ]);
 }
 
 type Position = { subject: number; dimension: number };
@@ -86,17 +113,22 @@ export function CompetitorWorkspace({
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [deleteId, setDeleteId] = useState<number | null>(null);
+  const [modelBusy, setModelBusy] = useState(false);
   const factsRequest = useRef(0);
   const editorInitial = useRef("");
+  const editorInitialInput = useRef("");
 
   useEffect(() => {
     onEditing(editor !== null);
   }, [editor, onEditing]);
+  const dirty =
+    editor !== null && JSON.stringify(editor.report) !== editorInitial.current;
+  const inputDirty =
+    editor !== null &&
+    summaryInput(editor.report) !== editorInitialInput.current;
   useUnsavedChanges({
-    dirty:
-      editor !== null &&
-      JSON.stringify(editor.report) !== editorInitial.current,
-    busy: editor !== null && busy,
+    dirty,
+    busy: editor !== null && (busy || modelBusy),
     save: () => save(),
   });
   useEffect(() => () => onEditing(false), [onEditing]);
@@ -138,6 +170,7 @@ export function CompetitorWorkspace({
     setSelected(null);
     const report = view ? structuredClone(view.report) : newReport();
     editorInitial.current = JSON.stringify(report);
+    editorInitialInput.current = summaryInput(report);
     setEditor(
       view
         ? {
@@ -145,12 +178,16 @@ export function CompetitorWorkspace({
             revision: view.revision,
             requestKey: crypto.randomUUID(),
             report,
+            summaryState: view.summaryState,
+            savedSummaryDigest: view.report.summaryDigest ?? null,
           }
         : {
             id: null,
             revision: null,
             requestKey: crypto.randomUUID(),
             report,
+            summaryState: null,
+            savedSummaryDigest: null,
           },
     );
   };
@@ -227,6 +264,8 @@ export function CompetitorWorkspace({
     return (
       <ReportEditor
         editor={editor}
+        inputDirty={inputDirty}
+        onModelBusy={setModelBusy}
         products={products}
         facts={facts}
         selected={selected}
@@ -248,8 +287,7 @@ export function CompetitorWorkspace({
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <p className="max-w-2xl text-sm leading-6 text-muted-foreground">
-          手动整理本方产品与竞品的同口径对比，每个已知内容都附来源、摘录和日期。本页不联网、不调用
-          AI，网址只作记录不会打开。
+          手动整理本方产品与竞品的同口径对比，每个已知内容都附来源、摘录和日期。公开搜索和模型总结都由你单独发起，发送前显示内容；网址只作记录，不会打开。
         </p>
         <Button onClick={() => open(null)}>
           <Plus aria-hidden="true" />
@@ -362,6 +400,8 @@ export function CompetitorWorkspace({
 
 function ReportEditor({
   editor,
+  inputDirty,
+  onModelBusy,
   products,
   facts,
   selected,
@@ -373,6 +413,8 @@ function ReportEditor({
   onCancel,
 }: {
   editor: Editor;
+  inputDirty: boolean;
+  onModelBusy: (busy: boolean) => void;
   products: ProductRecord[];
   facts: ProductFact[];
   selected: Position | null;
@@ -545,6 +587,15 @@ function ReportEditor({
                 </Field>
               )}
             </div>
+            {subject.role !== "own" && (
+              <SearchDetails label="公开搜索：确认企业和网址">
+                <CompetitorSearch
+                  subject={subject}
+                  disabled={busy}
+                  onSetWebsite={(website) => setSubject(index, { website })}
+                />
+              </SearchDetails>
+            )}
             {subject.role !== "own" && competitors > 1 && (
               <Button
                 variant="ghost"
@@ -706,6 +757,10 @@ function ReportEditor({
           report.dimensions[selected.dimension] && (
             <CellEditor
               key={`${selected.subject}-${selected.dimension}`}
+              disabled={busy}
+              onSetWebsite={(website) =>
+                setSubject(selected.subject, { website })
+              }
               report={report}
               position={selected}
               cell={report.cells[cellAt(selected)] ?? null}
@@ -718,7 +773,11 @@ function ReportEditor({
 
       <Field
         id="competitor-summary"
-        label="差异摘要（人工撰写）"
+        label={
+          report.summaryGeneration
+            ? "差异摘要（模型辅助起草，需人工核对）"
+            : "差异摘要（人工撰写）"
+        }
         hint="写有证据的相同点、差异点和定位建议；营销自述和已核实事实请分开说明。"
       >
         <Textarea
@@ -728,6 +787,54 @@ function ReportEditor({
           onChange={(e) => update((r) => ({ ...r, summary: e.target.value }))}
         />
       </Field>
+      {report.summaryGeneration && (
+        <div className="space-y-2 text-xs text-muted-foreground">
+          <p className="break-words">
+            模型 {report.summaryGeneration.model}（服务返回{" "}
+            {report.summaryGeneration.reportedModel ?? "未提供"}）· 生成于{" "}
+            {report.summaryGeneration.generatedAt} ·{" "}
+            {report.summaryDigest === editor.savedSummaryDigest
+              ? summaryProvenance(editor.summaryState)
+              : "本次采用，保存后显示是否经人工修改"}
+          </p>
+          {report.summaryDigest === editor.savedSummaryDigest &&
+            editor.summaryState?.outdated && (
+              <p role="status" className="text-foreground">
+                生成总结后单元格已有改动，摘要中的结论可能已不成立。请核对，或保存后重新生成。
+              </p>
+            )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() =>
+              update((r) => ({
+                ...r,
+                summaryGeneration: null,
+                summaryBasis: null,
+                summaryDigest: null,
+              }))
+            }
+          >
+            清除模型标记（摘要改为人工撰写）
+          </Button>
+        </div>
+      )}
+      <SummaryGeneration
+        editor={editor}
+        inputDirty={inputDirty}
+        busy={busy}
+        onBusy={onModelBusy}
+        onAdopt={(preview) =>
+          update((r) => ({
+            ...r,
+            summary: preview.body,
+            summaryGeneration: preview.generation,
+            summaryBasis: preview.basis,
+            summaryDigest: preview.bodyDigest,
+          }))
+        }
+      />
       <Field id="competitor-questions" label="待核实问题">
         <Textarea
           id="competitor-questions"
@@ -754,7 +861,90 @@ function ReportEditor({
   );
 }
 
+const noCatalogVersion = {};
+
+/** Optional model summary of the saved revision; offered only when nothing is unsaved. */
+function SummaryGeneration({
+  editor,
+  inputDirty,
+  busy,
+  onBusy,
+  onAdopt,
+}: {
+  editor: Editor;
+  inputDirty: boolean;
+  busy: boolean;
+  onBusy: (busy: boolean) => void;
+  onAdopt: (preview: CompetitorSummaryPreview) => void;
+}) {
+  const { id, revision } = editor;
+  if (id === null || revision === null) {
+    return (
+      <p className="text-xs leading-6 text-muted-foreground">
+        保存报告后，可以让模型根据已保存的单元格起草差异总结。
+      </p>
+    );
+  }
+  const known = editor.report.cells.filter((c) => c.status === "known").length;
+  return (
+    <ModelPreview
+      // Editing the report changes the key, which cancels a running request.
+      contextKey={`${id}:${revision}:${inputDirty}`}
+      catalogVersion={noCatalogVersion}
+      disabled={busy || inputDirty}
+      canReview={!inputDirty && known > 0}
+      intro={
+        inputDirty
+          ? "标题、对象、对比项或单元格有未保存的修改。模型只总结已保存的报告，请先保存再生成。"
+          : "可选：让已配置的模型根据已保存的单元格起草差异总结。发送：报告标题；对象名称、型号、企业与角色；已知单元格的内容、证据类型、日期及过期/档案变化标记；未知单元格的名称；平台的价格可比性结论与原因。不发送网址、来源名称与摘录、产品档案编号、差异摘要或其他业务资料，不调用搜索。"
+      }
+      scope={
+        <p>
+          将发送已保存版本（第 {revision} 版）中的 {known}{" "}
+          个已知单元格及未知项列表。
+        </p>
+      }
+      limits="最多 48 KiB 上下文、8192 输出 token（含推理模型的推理部分）、90 秒，不自动重试。每条结论和矛盾须引用单元格，数字须出自所引单元格；提到份额、销量、客户、排名，或对平台未判定可比的价格分高低的，整个结果被拒绝。"
+      sendLabel="发送已保存报告并生成总结预览"
+      kept="报告未更改"
+      target="差异摘要"
+      successMessage="已校验每条结论引用的单元格和数字。证据类型、过期来源和价格可比性由平台标注；结论仍需人工核对，报告未更改。"
+      request={(expectedSettings) =>
+        generateCompetitorSummary({
+          id,
+          expectedRevision: revision,
+          expectedSettings,
+        })
+      }
+      onBusy={onBusy}
+      onAdopt={onAdopt}
+    />
+  );
+}
+
+/** Mounts its content only while open, so nothing is read for closed panels. */
+function SearchDetails({
+  label,
+  children,
+}: {
+  label: string;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details
+      className="space-y-2"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary className="cursor-pointer text-sm font-medium">{label}</summary>
+      {open && children}
+    </details>
+  );
+}
+
 function CellEditor({
+  disabled,
+  onSetWebsite,
   report,
   position,
   cell,
@@ -762,6 +952,8 @@ function CellEditor({
   onChange,
   onClose,
 }: {
+  disabled: boolean;
+  onSetWebsite: (url: string) => void;
   report: Report;
   position: Position;
   cell: Cell | null;
@@ -777,8 +969,11 @@ function CellEditor({
   const evidenceOptions = (Object.keys(evidenceLabels) as EvidenceKind[])
     .filter(
       (kind) =>
-        kind !== "product-archive" ||
-        (archiveAllowed && dimension.kind === "text"),
+        (kind !== "product-archive" ||
+          (archiveAllowed && dimension.kind === "text")) &&
+        // Snippets come from a saved search, so they cannot be chosen by hand.
+        (kind !== "search-snippet" ||
+          cell?.evidence?.kind === "search-snippet"),
     )
     .map((value) => ({ value, label: evidenceLabels[value] }));
 
@@ -822,6 +1017,30 @@ function CellEditor({
           }}
         />
       </div>
+      {cell?.status === "known" && subject.role !== "own" && (
+        <SearchDetails label="从公开搜索引用">
+          <CompetitorSearch
+            subject={subject}
+            disabled={disabled}
+            replacesSource={
+              cell.evidence?.kind !== "search-snippet" &&
+              (cell.evidence?.source.trim() ?? "") !== ""
+            }
+            onSetWebsite={onSetWebsite}
+            onCite={(result, snapshot) =>
+              set({
+                evidence: {
+                  kind: "search-snippet",
+                  source: result.url,
+                  excerpt: result.description || result.title,
+                  observedOn: searchDate(snapshot.retrievedAt),
+                  searchId: snapshot.id,
+                },
+              })
+            }
+          />
+        </SearchDetails>
+      )}
       {cell?.status === "known" && (
         <>
           {archiveAllowed && dimension.kind === "text" && facts.length > 0 && (
@@ -920,6 +1139,19 @@ function CellEditor({
                   }
                 />
               </Field>
+              <PriceTiers
+                id={id}
+                tiers={cell.price.tiers ?? []}
+                onChange={(tiers) =>
+                  set({
+                    price: {
+                      ...cell.price!,
+                      // Removing the last tier restores the original form.
+                      tiers: tiers.length ? tiers : undefined,
+                    },
+                  })
+                }
+              />
             </div>
           ) : (
             <Field id={`${id}-value`} label="内容">
@@ -1005,6 +1237,87 @@ function CellEditor({
         完成此单元格
       </Button>
     </div>
+  );
+}
+
+/** Higher quantity tiers in the same currency, unit and terms as the first price. */
+function PriceTiers({
+  id,
+  tiers,
+  onChange,
+}: {
+  id: string;
+  tiers: PriceTier[];
+  onChange: (tiers: PriceTier[]) => void;
+}) {
+  const add = useRef<HTMLButtonElement>(null);
+  const full = tiers.length >= 9;
+  const update = (index: number, change: Partial<PriceTier>) =>
+    onChange(tiers.map((t, i) => (i === index ? { ...t, ...change } : t)));
+  return (
+    <fieldset className="space-y-2 lg:col-span-2">
+      <legend className="text-sm font-medium">数量阶梯价（可选）</legend>
+      <p className="text-xs leading-5 text-muted-foreground">
+        上面是第一档。数量需逐档增大，币种、单位和条件与第一档相同；来源中没有的档位不要填写。
+      </p>
+      {tiers.map((tier, index) => (
+        <div
+          key={index}
+          className="grid items-end gap-3 sm:grid-cols-[1fr_1fr_auto]"
+        >
+          <Field
+            id={`${id}-tier-${index}-quantity`}
+            label={`第 ${index + 2} 档起订数量`}
+          >
+            <Input
+              id={`${id}-tier-${index}-quantity`}
+              inputMode="numeric"
+              value={tier.minQuantity || ""}
+              onChange={(e) =>
+                update(index, {
+                  minQuantity: Number(e.target.value.replace(/\D/g, "")),
+                })
+              }
+            />
+          </Field>
+          <Field
+            id={`${id}-tier-${index}-amount`}
+            label={`第 ${index + 2} 档金额`}
+          >
+            <Input
+              id={`${id}-tier-${index}-amount`}
+              inputMode="decimal"
+              value={tier.amount}
+              onChange={(e) => update(index, { amount: e.target.value })}
+            />
+          </Field>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              onChange(tiers.filter((_, i) => i !== index));
+              add.current?.focus();
+            }}
+          >
+            删除第 {index + 2} 档
+          </Button>
+        </div>
+      ))}
+      <Button
+        ref={add}
+        type="button"
+        size="sm"
+        variant="outline"
+        className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
+        aria-disabled={full || undefined}
+        onClick={() => {
+          if (!full) onChange([...tiers, { minQuantity: 0, amount: "" }]);
+        }}
+      >
+        添加一档
+      </Button>
+    </fieldset>
   );
 }
 

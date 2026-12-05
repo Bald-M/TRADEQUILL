@@ -65,6 +65,9 @@ pub struct Citation {
     pub url: String,
     pub retrieved_at: String,
     pub excerpt: String,
+    /// The source was added by the user, not found by a search.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -186,7 +189,41 @@ pub struct LeadReview {
     pub candidate_id: i64,
     pub evaluation: Option<StoredEvaluation>,
     pub review: Option<Review>,
+    /// A model-drafted verification brief the user adopted; kept apart from the
+    /// human note and never part of the rule score.
+    pub brief: Option<SavedBrief>,
     pub link: Option<CustomerLink>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedBrief {
+    pub body: String,
+    pub generation: crate::ai::generation::Metadata,
+    /// The evaluation the brief was generated from.
+    pub evaluated_at: String,
+    /// The text differs from the adopted preview.
+    pub edited: bool,
+    /// The lead was re-evaluated, or its evidence or rules changed, since generation.
+    pub outdated: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BriefInput {
+    pub body: String,
+    pub generation: crate::ai::generation::Metadata,
+    pub evaluated_at: String,
+    /// The digest of a newly adopted preview; `None` keeps the stored one when the
+    /// user saves edits to the brief already on record.
+    pub adopted_digest: Option<String>,
+}
+
+const MAX_BRIEF_BODY: usize = 3000;
+
+pub fn brief_digest(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
 #[derive(Debug, Serialize)]
@@ -231,6 +268,20 @@ pub(crate) fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
             mode TEXT NOT NULL CHECK (mode IN ('created','linked')),
             linked_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+         );",
+    )
+}
+
+/// schema 10: adopted model briefs, stored apart from the human review.
+pub(crate) fn migrate_briefs(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE lead_briefs (
+            candidate_id INTEGER PRIMARY KEY REFERENCES lead_candidates(id) ON DELETE CASCADE,
+            body TEXT NOT NULL,
+            generation TEXT NOT NULL,
+            evaluated_at TEXT NOT NULL,
+            adopted_digest TEXT NOT NULL,
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
          );",
     )
 }
@@ -284,8 +335,17 @@ const BUYER_WORDS: [(BuyerType, &[&str]); 5] = [
 
 const STOP_WORDS: [&str; 8] = ["and", "for", "the", "with", "of", "pro", "new", "set"];
 
+/// What the source itself says. The name of a manual source is the user's own label.
+fn source_words(evidence: &Evidence) -> String {
+    if evidence.manual {
+        evidence.description.clone()
+    } else {
+        format!("{} {}", evidence.title, evidence.description)
+    }
+}
+
 fn text_of(evidence: &Evidence) -> String {
-    format!(" {} {} ", evidence.title, evidence.description).to_lowercase()
+    format!(" {} ", source_words(evidence)).to_lowercase()
 }
 
 /// Singular form for matching: "bottles" and "bottle" compare equal.
@@ -323,7 +383,7 @@ fn contains_phrase(text: &str, phrase: &str) -> bool {
 }
 
 fn cite(index: usize, evidence: &Evidence, needle: &str) -> Citation {
-    let haystack = format!("{} {}", evidence.title, evidence.description);
+    let haystack = source_words(evidence);
     let lower = haystack.to_lowercase();
     // Byte offsets only line up when lowercasing kept every character's length.
     let found = (lower.len() == haystack.len())
@@ -351,6 +411,15 @@ fn cite(index: usize, evidence: &Evidence, needle: &str) -> Citation {
         url: evidence.url.clone(),
         retrieved_at: evidence.retrieved_at.clone(),
         excerpt,
+        manual: evidence.manual,
+    }
+}
+
+fn origin(evidence: &Evidence) -> &'static str {
+    if evidence.manual {
+        "人工补充来源"
+    } else {
+        "搜索摘要"
     }
 }
 
@@ -382,6 +451,11 @@ fn finding(
 /// Pure, recomputable rule evaluation of one candidate's evidence against a profile.
 pub fn assess(profile: &Criteria, domain: &str, evidence: &[Evidence]) -> Assessment {
     let texts: Vec<String> = evidence.iter().map(text_of).collect();
+    let checked = if evidence.iter().any(|e| e.manual) {
+        "现有摘要和人工补充来源"
+    } else {
+        "现有摘要"
+    };
     let mut findings = Vec::new();
 
     // Product: most profile terms appear in one evidence item.
@@ -401,13 +475,13 @@ pub fn assess(profile: &Criteria, domain: &str, evidence: &[Evidence]) -> Assess
         (false, Some((i, hits))) => finding(
             Dimension::Product,
             FindingStatus::Matched,
-            format!("搜索摘要提到 {}。", hits.join("、")),
+            format!("{}提到 {}。", origin(&evidence[i]), hits.join("、")),
             vec![cite(i, &evidence[i], &hits[0])],
         ),
         (false, None) => finding(
             Dimension::Product,
             FindingStatus::Unknown,
-            format!("现有摘要未提到 {}。", terms.join("、")),
+            format!("{checked}未提到 {}。", terms.join("、")),
             vec![],
         ),
     });
@@ -434,13 +508,16 @@ pub fn assess(profile: &Criteria, domain: &str, evidence: &[Evidence]) -> Assess
         // The domain itself is the evidence for domain-based conclusions.
         let site = |explanation: String, status| {
             let citations = evidence
-                .first()
-                .map(|e| Citation {
-                    evidence_index: 0,
+                .iter()
+                .enumerate()
+                .find(|(_, e)| !e.manual)
+                .map(|(i, e)| Citation {
+                    evidence_index: i,
                     title: e.title.clone(),
                     url: e.url.clone(),
                     retrieved_at: e.retrieved_at.clone(),
                     excerpt: format!("网站域名：{domain}"),
+                    manual: false,
                 })
                 .into_iter()
                 .collect();
@@ -454,19 +531,19 @@ pub fn assess(profile: &Criteria, domain: &str, evidence: &[Evidence]) -> Assess
             (false, Some(i), _) => finding(
                 Dimension::Market,
                 FindingStatus::Matched,
-                format!("搜索摘要提到 {name}。"),
+                format!("{}提到 {name}。", origin(&evidence[i])),
                 vec![cite(i, &evidence[i], &name.to_lowercase())],
             ),
             (false, None, Some(other)) => site(
                 format!(
-                    "网站使用 .{tld}（{other}）域名，摘要未提到目标国家 {name}；可能只是所在国不同，请核实是否经营 {name} 市场。"
+                    "网站使用 .{tld}（{other}）域名，{checked}未提到目标国家 {name}；可能只是所在国不同，请核实是否经营 {name} 市场。"
                 ),
                 FindingStatus::Conflict,
             ),
             (false, None, None) => finding(
                 Dimension::Market,
                 FindingStatus::Unknown,
-                format!("现有摘要无法确认是否在 {name} 经营。"),
+                format!("{checked}无法确认是否在 {name} 经营。"),
                 vec![],
             ),
         }
@@ -492,13 +569,13 @@ pub fn assess(profile: &Criteria, domain: &str, evidence: &[Evidence]) -> Assess
                     Some((i, word)) => finding(
                         Dimension::BuyerType,
                         FindingStatus::Matched,
-                        format!("搜索摘要出现「{word}」。"),
+                        format!("{}出现「{word}」。", origin(&evidence[i])),
                         vec![cite(i, &evidence[i], word)],
                     ),
                     None => finding(
                         Dimension::BuyerType,
                         FindingStatus::Unknown,
-                        "现有摘要无法确认买家类型。".into(),
+                        format!("{checked}无法确认买家类型。"),
                         vec![],
                     ),
                 }
@@ -506,15 +583,18 @@ pub fn assess(profile: &Criteria, domain: &str, evidence: &[Evidence]) -> Assess
         },
     );
 
-    // Verifiable: an own company site with a described page.
+    // Verifiable: an own company site with a described page; only a search finds that.
     let described = evidence
         .iter()
-        .position(|e| !e.description.trim().is_empty());
+        .position(|e| !e.manual && !e.description.trim().is_empty());
     findings.push(match (DIRECTORIES.contains(&domain), described) {
         (false, Some(i)) => finding(
             Dimension::Verifiable,
             FindingStatus::Matched,
-            format!("有企业网站 {domain}，共 {} 条搜索来源。", evidence.len()),
+            format!(
+                "有企业网站 {domain}，共 {} 条搜索来源。",
+                evidence.iter().filter(|e| !e.manual).count()
+            ),
             vec![cite(i, &evidence[i], "")],
         ),
         _ => finding(
@@ -723,10 +803,43 @@ fn review_view(conn: &Connection, candidate_id: i64) -> Result<LeadReview, Strin
         )
         .optional()
         .map_err(db_error)?;
+    let current = evaluation
+        .as_ref()
+        .filter(|e| !e.stale)
+        .map(|e| e.evaluated_at.clone());
+    let brief = conn
+        .query_row(
+            "SELECT body,generation,evaluated_at,adopted_digest,updated_at FROM lead_briefs
+             WHERE candidate_id=?1",
+            [candidate_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(db_error)?
+        // Like evaluations, an unreadable record shows as absent instead of failing.
+        .and_then(|(body, generation, evaluated_at, digest, updated_at)| {
+            Some(SavedBrief {
+                generation: serde_json::from_str(&generation).ok()?,
+                edited: brief_digest(&body) != digest,
+                outdated: current.as_deref() != Some(evaluated_at.as_str()),
+                body,
+                evaluated_at,
+                updated_at,
+            })
+        });
     Ok(LeadReview {
         candidate_id,
         evaluation,
         review,
+        brief,
         link: link_of(conn, candidate_id)?,
     })
 }
@@ -765,7 +878,8 @@ pub fn list_reviews(dir: PathBuf) -> Result<Vec<LeadReview>, String> {
         .prepare(
             "SELECT id FROM lead_candidates WHERE id IN
                (SELECT candidate_id FROM lead_evaluations UNION SELECT candidate_id FROM lead_reviews
-                UNION SELECT candidate_id FROM lead_customer_links)",
+                UNION SELECT candidate_id FROM lead_customer_links
+                UNION SELECT candidate_id FROM lead_briefs)",
         )
         .map_err(db_error)?
         .query_map([], |r| r.get::<_, i64>(0))
@@ -773,6 +887,318 @@ pub fn list_reviews(dir: PathBuf) -> Result<Vec<LeadReview>, String> {
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(db_error)?;
     ids.into_iter().map(|id| review_view(&conn, id)).collect()
+}
+
+/// What a model brief may read: the lead's own saved search snippets, the profile it
+/// was evaluated against and the rule findings. Scores, the grade, human priority,
+/// notes and customer records are not included.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BriefContext {
+    pub lead: String,
+    /// All snippets kept for the lead; at most `MAX_BRIEF_SOURCES` newest are sent.
+    pub total_sources: usize,
+    pub domain: String,
+    pub product: String,
+    pub country: String,
+    pub buyer_type: super::BuyerType,
+    pub findings: Vec<BriefFinding>,
+    pub sources: Vec<BriefSource>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BriefFinding {
+    pub dimension: Dimension,
+    pub label: String,
+    pub status: FindingStatus,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BriefSource {
+    pub id: usize,
+    pub title: String,
+    pub url: String,
+    pub description: String,
+    pub retrieved_at: String,
+}
+
+const MAX_BRIEF_SOURCES: usize = 40;
+const MAX_BRIEF_CONTEXT_BYTES: usize = 48 * 1024;
+
+pub fn dimension_label(dimension: Dimension) -> &'static str {
+    dimension.label()
+}
+
+/// Search snippets as plain text: markup such as Brave's `<strong>` around matched
+/// words is removed and common entities decoded, so a quote can match what is read.
+pub fn plain_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_tag = false;
+    let chars: Vec<char> = text.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        // Only "<b", "</b" and the like open a tag; "MOQ <100" stays text.
+        let opens = c == '<'
+            && chars
+                .get(i + 1)
+                .is_some_and(|n| n.is_ascii_alphabetic() || *n == '/');
+        match c {
+            '<' if opens && !in_tag => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    let decoded = out
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#x27;", "'")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&");
+    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Reads the current, non-stale evaluation the user is looking at.
+pub fn prepare_brief(
+    dir: PathBuf,
+    candidate_id: i64,
+    expected_evaluated_at: &str,
+) -> Result<BriefContext, String> {
+    let conn = open(dir)?;
+    require_saved(&conn, candidate_id)?;
+    let view = review_view(&conn, candidate_id)?;
+    let evaluation = view
+        .evaluation
+        .ok_or("这条线索还没有评估，请先按规则评估。")?;
+    if evaluation.stale || evaluation.evaluated_at != expected_evaluated_at {
+        return Err("线索的证据或评估已变化，请重新评估后再生成核实要点。".into());
+    }
+    let (domain, mut evidence) = all_evidence(&conn, candidate_id)?;
+    // What the user added by hand is never sent to a model.
+    evidence.retain(|e| !e.manual);
+    let lead: String = conn
+        .query_row(
+            "SELECT name FROM lead_candidates WHERE id=?1",
+            [candidate_id],
+            |r| r.get(0),
+        )
+        .map_err(db_error)?;
+    let context = BriefContext {
+        lead: plain_text(&lead),
+        domain,
+        product: evaluation.profile.product,
+        country: evaluation.profile.country,
+        buyer_type: evaluation.profile.buyer_type,
+        findings: evaluation
+            .assessment
+            .findings
+            .iter()
+            .map(|f| BriefFinding {
+                dimension: f.dimension,
+                label: f.label.clone(),
+                status: f.status,
+            })
+            .collect(),
+        total_sources: evidence.len(),
+        // Newest first, so a long history drops its oldest snippets.
+        sources: evidence
+            .iter()
+            .rev()
+            .take(MAX_BRIEF_SOURCES)
+            .enumerate()
+            .map(|(i, e)| BriefSource {
+                id: i + 1,
+                title: plain_text(&e.title),
+                url: e.url.clone(),
+                description: plain_text(&e.description),
+                retrieved_at: e.retrieved_at.clone(),
+            })
+            .collect(),
+    };
+    let size = serde_json::to_vec(&context).map_or(usize::MAX, |v| v.len());
+    if size > MAX_BRIEF_CONTEXT_BYTES {
+        return Err("这条线索的来源内容超过 48 KiB，无法发送给模型。".into());
+    }
+    Ok(context)
+}
+
+/// Stores the brief the user adopted and possibly edited; replaces any earlier one.
+pub fn save_brief(
+    dir: PathBuf,
+    candidate_id: i64,
+    input: BriefInput,
+) -> Result<LeadReview, String> {
+    let body = input.body.trim().replace("\r\n", "\n");
+    if body.is_empty() {
+        return Err("核实要点为空；不需要时请清除。".into());
+    }
+    if body.chars().count() > MAX_BRIEF_BODY {
+        return Err(format!("核实要点不能超过 {MAX_BRIEF_BODY} 字符。"));
+    }
+    input.generation.validate()?;
+    if chrono::DateTime::parse_from_rfc3339(&input.evaluated_at).is_err() {
+        return Err("核实要点的评估时间无效。".into());
+    }
+    let conn = open(dir)?;
+    require_saved(&conn, candidate_id)?;
+    let adopted_digest = match input.adopted_digest {
+        Some(digest) => digest,
+        None => conn
+            .query_row(
+                "SELECT adopted_digest FROM lead_briefs WHERE candidate_id=?1",
+                [candidate_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_error)?
+            .ok_or("没有已保存的核实要点可供修改，请重新生成。")?,
+    };
+    if adopted_digest.len() != 64 || !adopted_digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("核实要点记录无效，请重新生成。".into());
+    }
+    conn.execute(
+        "INSERT INTO lead_briefs(candidate_id,body,generation,evaluated_at,adopted_digest)
+         VALUES(?1,?2,?3,?4,?5)
+         ON CONFLICT(candidate_id) DO UPDATE SET body=excluded.body,
+           generation=excluded.generation, evaluated_at=excluded.evaluated_at,
+           adopted_digest=excluded.adopted_digest,
+           updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+        params![
+            candidate_id,
+            body,
+            serde_json::to_string(&input.generation).map_err(|_| "无法保存核实要点。")?,
+            input.evaluated_at,
+            adopted_digest.to_ascii_lowercase(),
+        ],
+    )
+    .map_err(db_error)?;
+    review_view(&conn, candidate_id)
+}
+
+pub fn clear_brief(dir: PathBuf, candidate_id: i64) -> Result<LeadReview, String> {
+    let conn = open(dir)?;
+    all_evidence(&conn, candidate_id)?;
+    conn.execute(
+        "DELETE FROM lead_briefs WHERE candidate_id=?1",
+        [candidate_id],
+    )
+    .map_err(db_error)?;
+    review_view(&conn, candidate_id)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualSourceInput {
+    pub title: String,
+    /// Optional; a business card or a call has no link.
+    pub url: String,
+    pub excerpt: String,
+    pub observed_on: String,
+}
+
+/// The lead and its review after its sources changed.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceChange {
+    pub candidate: Candidate,
+    pub review: LeadReview,
+}
+
+const MAX_MANUAL_SOURCES: usize = 20;
+
+fn store_evidence(
+    tx: &Transaction<'_>,
+    candidate_id: i64,
+    evidence: &[Evidence],
+) -> Result<SourceChange, String> {
+    tx.execute(
+        "UPDATE lead_candidates SET evidence=?1,
+         updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?2",
+        params![
+            serde_json::to_string(evidence).map_err(|_| "无法保存线索来源。")?,
+            candidate_id
+        ],
+    )
+    .map_err(db_error)?;
+    Ok(SourceChange {
+        candidate: read_candidate(tx, candidate_id)?,
+        review: review_view(tx, candidate_id)?,
+    })
+}
+
+/// Adds a source the user found themselves. The platform does not open the link.
+pub fn add_source(
+    dir: PathBuf,
+    candidate_id: i64,
+    input: ManualSourceInput,
+) -> Result<SourceChange, String> {
+    let title = super::clean(&input.title, "来源名称", 200, true)?;
+    let url = super::clean(&input.url, "来源网址", 2048, false)?;
+    if !url.is_empty()
+        && !url::Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
+    {
+        return Err("来源网址无效，请填写 http(s) 开头的完整地址，或留空。".into());
+    }
+    let excerpt = input.excerpt.trim().replace("\r\n", "\n");
+    if excerpt.is_empty() || excerpt.chars().count() > 1000 {
+        return Err("摘录不能为空，不能超过 1000 字符。".into());
+    }
+    let date = chrono::NaiveDate::parse_from_str(input.observed_on.trim(), "%Y-%m-%d")
+        .map_err(|_| "来源日期格式应为 YYYY-MM-DD。".to_string())?;
+    if date > chrono::Local::now().date_naive() {
+        return Err("来源日期不能晚于今天。".into());
+    }
+    let source = Evidence {
+        title,
+        url,
+        description: excerpt,
+        retrieved_at: date.format("%Y-%m-%d").to_string(),
+        query: String::new(),
+        manual: true,
+    };
+    let mut conn = open(dir)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_error)?;
+    require_saved(&tx, candidate_id)?;
+    let (_, mut evidence) = all_evidence(&tx, candidate_id)?;
+    if evidence.contains(&source) {
+        return Err("这条来源已经补充过。".into());
+    }
+    if evidence.iter().filter(|e| e.manual).count() >= MAX_MANUAL_SOURCES {
+        return Err(format!(
+            "每条线索最多补充 {MAX_MANUAL_SOURCES} 条来源，请先删除不需要的。"
+        ));
+    }
+    evidence.push(source);
+    let change = store_evidence(&tx, candidate_id, &evidence)?;
+    tx.commit().map_err(db_error)?;
+    Ok(change)
+}
+
+/// Removes one source the user added; search evidence cannot be removed here.
+pub fn delete_source(
+    dir: PathBuf,
+    candidate_id: i64,
+    source: Evidence,
+) -> Result<SourceChange, String> {
+    let mut conn = open(dir)?;
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_error)?;
+    require_saved(&tx, candidate_id)?;
+    let (_, mut evidence) = all_evidence(&tx, candidate_id)?;
+    let at = evidence
+        .iter()
+        .position(|e| e.manual && *e == source)
+        .ok_or("这条补充来源不存在，请刷新。")?;
+    evidence.remove(at);
+    let change = store_evidence(&tx, candidate_id, &evidence)?;
+    tx.commit().map_err(db_error)?;
+    Ok(change)
 }
 
 /// Human priority and reason, kept apart from the rule grade and never overwritten by it.

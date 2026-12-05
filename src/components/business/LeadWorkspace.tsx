@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input, Textarea } from "@/components/ui/input";
 import { SelectField } from "@/components/ui/select";
+import { ModelPreview } from "@/components/catalog/AnswerGeneration";
 import { Field, ErrorNotice } from "@/components/catalog/CatalogForms";
 import { catalogError } from "@/lib/catalog";
 import {
@@ -17,6 +18,7 @@ import {
   listLeadSearches,
   markLeadCandidate,
   parseExclusions,
+  parseLeadRequest,
   previewLeadQuery,
   searchLeads,
   setLeadCandidateStatus,
@@ -25,6 +27,7 @@ import {
   type CustomerMatch,
   type LeadCandidate,
   type LeadCriteria,
+  type LeadQueryPreview,
   type LeadSearch,
   type LeadSearchSummary,
   type ResultGroup,
@@ -48,6 +51,8 @@ export function LeadWorkspace() {
   const [countries, setCountries] = useState<[string, string][]>([]);
   const [criteria, setCriteria] = useState<LeadCriteria>(emptyCriteria);
   const [exclusionText, setExclusionText] = useState("");
+  // Parts of an adopted request that no condition covers.
+  const [unresolved, setUnresolved] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [queryFor, setQueryFor] = useState<string | null>(null);
   // The conditions the shown query was generated from; these are what a search sends.
@@ -296,6 +301,23 @@ export function LeadWorkspace() {
         </p>
       )}
 
+      <LeadRequest
+        onEdit={() => setUnresolved([])}
+        onAdopt={({ criteria: next, unresolved: rest }) => {
+          // Conditions the request does not state keep what the user already chose.
+          setCriteria((current) => ({
+            ...current,
+            product: next.product,
+            country: next.country || current.country,
+            buyerType:
+              next.buyerType === "any" ? current.buyerType : next.buyerType,
+          }));
+          if (next.exclusions.length)
+            setExclusionText(next.exclusions.join(", "));
+          setUnresolved(rest);
+        }}
+      />
+
       <Card className="shadow-none">
         <CardContent className="space-y-4 p-4">
           <div className="grid gap-4 lg:grid-cols-2">
@@ -355,6 +377,12 @@ export function LeadWorkspace() {
               />
             </Field>
           </div>
+          {unresolved.length > 0 && (
+            <p role="status" className="break-words text-sm">
+              描述中未放进条件的内容：{unresolved.join("、")}
+              。搜索不会包含这些要求，可自行修改条件或语句。
+            </p>
+          )}
           <Button variant="outline" onClick={() => void generate()}>
             生成搜索语句
           </Button>
@@ -580,6 +608,8 @@ export function LeadWorkspace() {
                         </p>
                         <p className="break-all text-xs text-muted-foreground">
                           {candidate.domain} · {candidate.evidenceCount} 条来源
+                          {candidate.manualSources.length > 0 &&
+                            ` + ${candidate.manualSources.length} 条人工补充`}{" "}
                           · 更新于 {formatTime(candidate.updatedAt)}
                         </p>
                       </div>
@@ -634,6 +664,14 @@ export function LeadWorkspace() {
                           candidate={candidate}
                           review={reviews.get(candidate.id) ?? null}
                           countries={countries}
+                          onCandidate={(next) =>
+                            setPool(
+                              (current) =>
+                                current?.map((c) =>
+                                  c.id === next.id ? next : c,
+                                ) ?? null,
+                            )
+                          }
                           onChanged={(next) =>
                             setReviews((current) =>
                               new Map(current).set(next.candidateId, next),
@@ -755,5 +793,68 @@ function ReviewSummary({ review }: { review: LeadReview | undefined }) {
       )}
       {review.link && <Badge variant="secondary">已转为客户</Badge>}
     </p>
+  );
+}
+
+const noCatalogVersion = {};
+const ignoreBusy = () => undefined;
+
+/** Optional: let the model read the search conditions out of a plain-language request. */
+function LeadRequest({
+  onEdit,
+  onAdopt,
+}: {
+  onEdit: () => void;
+  onAdopt: (preview: LeadQueryPreview) => void;
+}) {
+  const [request, setRequest] = useState("");
+  return (
+    <details className="rounded-md border p-3">
+      <summary className="cursor-pointer text-sm font-medium">
+        用一句话描述要找的客户（可选，由模型整理条件）
+      </summary>
+      <div className="mt-3 space-y-3">
+        <Field
+          id="lead-request"
+          label="需求描述"
+          hint={`${[...request].length}/500 字符。请勿写入客户资料；产品和排除词会原样取用，不翻译，请用目标市场的语言写。`}
+        >
+          <Textarea
+            id="lead-request"
+            rows={3}
+            value={request}
+            onChange={(e) => {
+              setRequest(e.target.value);
+              onEdit();
+            }}
+          />
+        </Field>
+        <ModelPreview
+          // Changing the request cancels a running reading and drops its preview.
+          contextKey={request}
+          catalogVersion={noCatalogVersion}
+          disabled={false}
+          canReview={request.trim() !== "" && [...request].length <= 500}
+          intro="可选：让已配置的模型把上面的描述整理成搜索条件。只发送这段描述和可选国家列表，不发送客户、线索或其他业务资料，不发起搜索。模型不写搜索语句，语句仍由平台按条件生成并先给你看。"
+          scope={
+            <p className="whitespace-pre-wrap break-words">
+              将发送描述：{request.trim()}
+            </p>
+          }
+          limits="最多 500 字符描述、8192 输出 token（含推理模型的推理部分）、90 秒，不自动重试。产品和排除词须是你原话中的文字；国家和买家类型须在可选范围内并指明依据的原话，否则整个结果被拒绝。平台不能判断原话是否被理解正确，请逐项核对。"
+          sendLabel="发送描述并整理条件"
+          kept="表单未更改"
+          target="搜索条件"
+          adoptLabel="填入搜索条件"
+          adoptedMessage="已填入下方搜索条件，未从原话确定的保留原有选择，可继续修改。尚未生成语句或发起搜索。"
+          successMessage="已核对产品、排除词和依据都来自你的原话。请检查国家、买家类型和未能放进条件的内容。"
+          request={(expectedSettings) =>
+            parseLeadRequest({ request, expectedSettings })
+          }
+          onBusy={ignoreBusy}
+          onAdopt={onAdopt}
+        />
+      </div>
+    </details>
   );
 }

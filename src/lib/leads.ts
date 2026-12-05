@@ -1,4 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { AiSettings } from "@/lib/ai";
+import type {
+  AnswerGenerationMetadata,
+  GeneratedAnswerPreview,
+} from "@/lib/knowledge-answers";
 
 export type BuyerType =
   | "any"
@@ -60,6 +65,15 @@ export interface LeadSearchSummary {
 export interface LeadEvidence extends LeadResult {
   retrievedAt: string;
   query: string;
+  /** Added by the user; `retrievedAt` is the day they saw it. */
+  manual?: boolean;
+}
+
+export interface LeadSourceInput {
+  title: string;
+  url: string;
+  excerpt: string;
+  observedOn: string;
 }
 
 export interface LeadCandidate {
@@ -67,9 +81,11 @@ export interface LeadCandidate {
   domain: string;
   name: string;
   status: CandidateStatus;
-  /** Newest few sources, newest first. */
+  /** Newest few search sources, newest first. */
   evidence: LeadEvidence[];
   evidenceCount: number;
+  /** Every source the user added, newest first. */
+  manualSources: LeadEvidence[];
   customerMatches: CustomerMatch[];
   createdAt: string;
   updatedAt: string;
@@ -166,6 +182,7 @@ export interface Citation {
   url: string;
   retrievedAt: string;
   excerpt: string;
+  manual?: boolean;
 }
 
 export interface Finding {
@@ -217,7 +234,22 @@ export interface LeadReview {
     stale: boolean;
   } | null;
   review: Review | null;
+  /** An adopted model brief, kept apart from the human note. */
+  brief: SavedBrief | null;
   link: CustomerLink | null;
+}
+
+export interface SavedBrief {
+  body: string;
+  generation: AnswerGenerationMetadata;
+  evaluatedAt: string;
+  edited: boolean;
+  outdated: boolean;
+  updatedAt: string;
+}
+
+export interface LeadBriefPreview extends GeneratedAnswerPreview {
+  bodyDigest: string;
 }
 
 export interface CustomerDraft {
@@ -275,8 +307,70 @@ export async function evaluateLead(
   return invoke<LeadReview>("evaluate_lead", { candidateId, profile });
 }
 
+export interface LeadQueryPreview extends GeneratedAnswerPreview {
+  criteria: LeadCriteria;
+  /** Parts of the request the conditions cannot express. */
+  unresolved: string[];
+}
+
+/** Reads search conditions out of a plain-language request; sends and saves nothing else. */
+export async function parseLeadRequest(input: {
+  request: string;
+  expectedSettings: AiSettings;
+}): Promise<LeadQueryPreview> {
+  return invoke<LeadQueryPreview>("parse_lead_request", { input });
+}
+
+/** A model-drafted verification brief for the current evaluation; never saved by itself. */
+export async function generateLeadBrief(input: {
+  candidateId: number;
+  expectedEvaluatedAt: string;
+  expectedSettings: AiSettings;
+}): Promise<LeadBriefPreview> {
+  return invoke<LeadBriefPreview>("generate_lead_brief", { input });
+}
+
+export async function saveLeadBrief(
+  candidateId: number,
+  input: {
+    body: string;
+    generation: AnswerGenerationMetadata;
+    evaluatedAt: string;
+    /** The adopted preview's digest; null keeps the stored one when saving edits. */
+    adoptedDigest: string | null;
+  },
+): Promise<LeadReview> {
+  return invoke<LeadReview>("save_lead_brief", { candidateId, input });
+}
+
+export async function clearLeadBrief(candidateId: number): Promise<LeadReview> {
+  return invoke<LeadReview>("clear_lead_brief", { candidateId });
+}
+
 export async function listLeadReviews(): Promise<LeadReview[]> {
   return invoke<LeadReview[]>("list_lead_reviews");
+}
+
+export interface LeadSourceChange {
+  candidate: LeadCandidate;
+  review: LeadReview;
+}
+
+export async function addLeadSource(
+  candidateId: number,
+  input: LeadSourceInput,
+): Promise<LeadSourceChange> {
+  return invoke<LeadSourceChange>("add_lead_source", { candidateId, input });
+}
+
+export async function deleteLeadSource(
+  candidateId: number,
+  source: LeadEvidence,
+): Promise<LeadSourceChange> {
+  return invoke<LeadSourceChange>("delete_lead_source", {
+    candidateId,
+    source,
+  });
 }
 
 export async function saveLeadReview(

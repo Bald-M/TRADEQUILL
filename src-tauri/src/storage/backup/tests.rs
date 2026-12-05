@@ -185,6 +185,15 @@ pub(in crate::storage) fn synthetic_data() -> tempfile::TempDir {
     answers::save_answer(
         root.path().into(),
         SaveInput {
+            generation: Some(crate::ai::generation::Metadata {
+                provider: crate::ai::Provider::Openai,
+                model: "synthetic-backup-model".into(),
+                reported_model: None,
+                endpoint: "http://localhost:1234/v1".into(),
+                generated_at: "2026-12-01T00:00:00Z".into(),
+                input_tokens: Some(10),
+                output_tokens: Some(20),
+            }),
             id: None,
             expected_revision: None,
             request_key: "synthetic-backup-answer-0001".into(),

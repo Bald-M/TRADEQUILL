@@ -1,5 +1,6 @@
 mod agents;
 mod ai;
+mod amazon_ops_commands;
 mod backup_commands;
 mod catalog;
 mod leads;
@@ -480,6 +481,72 @@ async fn find_answer_sources(
 }
 
 #[tauri::command]
+async fn generate_knowledge_answer(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, ai::AiRuntime>,
+    input: catalog::answers::GenerationInput,
+) -> Result<ai::generation::Preview, String> {
+    let checked = input.clone();
+    let handle = app.clone();
+    let preview = ai::generation::run(&runtime, async move {
+        let expected = input.expected_settings.clone();
+        let plan = settings_blocking(&handle, move |dir| {
+            ai::generation::plan(&dir, &ai::KeyringStore, &expected)
+        })
+        .await?;
+        let context = catalog_task(handle, move |path| {
+            catalog::answers::prepare_generation(path, input)
+        })
+        .await?;
+        Ok((plan, context))
+    })
+    .await?;
+    // Do not accept an answer if its sources changed while the model was working.
+    catalog_task(app, move |path| {
+        catalog::answers::prepare_generation(path, checked)
+    })
+    .await?;
+    Ok(preview)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CompetitorSummaryInput {
+    id: i64,
+    expected_revision: i64,
+    expected_settings: ai::AiSettings,
+}
+
+#[tauri::command]
+async fn generate_competitor_summary(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, ai::AiRuntime>,
+    input: CompetitorSummaryInput,
+) -> Result<ai::generation::competitor::SummaryPreview, String> {
+    let (id, revision) = (input.id, input.expected_revision);
+    let handle = app.clone();
+    let preview = ai::generation::competitor::run(&runtime, async move {
+        let expected = input.expected_settings;
+        let plan = settings_blocking(&handle, move |dir| {
+            ai::generation::plan(&dir, &ai::KeyringStore, &expected)
+        })
+        .await?;
+        let context = catalog_task(handle, move |path| {
+            catalog::competitors::prepare_summary(path, id, revision)
+        })
+        .await?;
+        Ok((plan, context))
+    })
+    .await?;
+    // Do not offer a summary of a report that changed while the model was working.
+    catalog_task(app, move |path| {
+        catalog::competitors::prepare_summary(path, id, revision)
+    })
+    .await?;
+    Ok(preview)
+}
+
+#[tauri::command]
 async fn list_knowledge_answers(
     app: tauri::AppHandle,
 ) -> Result<Vec<catalog::answers::Answer>, String> {
@@ -580,30 +647,37 @@ async fn save_ai_settings(
     input: ai::AiSettings,
 ) -> Result<ai::AiSettings, String> {
     let saved = settings_blocking(&app, move |dir| ai::save_settings(&dir, input)).await?;
-    if !saved.enabled {
-        runtime.cancel();
-    }
+    runtime.cancel();
     Ok(saved)
 }
 
 #[tauri::command]
 async fn set_ai_credential(
     app: tauri::AppHandle,
+    runtime: tauri::State<'_, ai::AiRuntime>,
     provider: ai::Provider,
     key: String,
 ) -> Result<(), String> {
     settings_blocking(&app, move |_| {
         ai::set_credential(&ai::KeyringStore, provider, &key)
     })
-    .await
+    .await?;
+    runtime.cancel();
+    Ok(())
 }
 
 #[tauri::command]
-async fn clear_ai_credential(app: tauri::AppHandle, provider: ai::Provider) -> Result<(), String> {
+async fn clear_ai_credential(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, ai::AiRuntime>,
+    provider: ai::Provider,
+) -> Result<(), String> {
     settings_blocking(&app, move |_| {
         ai::clear_credential(&ai::KeyringStore, provider)
     })
-    .await
+    .await?;
+    runtime.cancel();
+    Ok(())
 }
 
 #[tauri::command]
@@ -618,6 +692,18 @@ async fn test_ai_connection(
 #[tauri::command]
 fn cancel_ai_test(runtime: tauri::State<'_, ai::AiRuntime>) -> bool {
     runtime.cancel()
+}
+
+#[tauri::command]
+async fn list_ai_models(
+    app: tauri::AppHandle,
+    provider: ai::Provider,
+) -> Result<Vec<ai::ModelOption>, String> {
+    let key = settings_blocking(&app, move |_| {
+        ai::model_list_key(&ai::KeyringStore, provider)
+    })
+    .await?;
+    ai::fetch_models(provider, provider.endpoint(), &key).await
 }
 
 #[tauri::command]
@@ -794,11 +880,157 @@ async fn evaluate_lead(
     .await
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LeadBriefInput {
+    candidate_id: i64,
+    expected_evaluated_at: String,
+    expected_settings: ai::AiSettings,
+}
+
+#[tauri::command]
+fn preview_competitor_query(
+    subject: catalog::competitors::search::SubjectInput,
+) -> Result<String, String> {
+    catalog::competitors::search::build_query(&subject)
+}
+
+#[tauri::command]
+async fn search_competitor(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, search::SearchRuntime>,
+    input: catalog::competitors::search::CompetitorSearchInput,
+) -> Result<catalog::competitors::search::Snapshot, String> {
+    let (subject, query) = catalog::competitors::search::web_query(&input)?;
+    let handle = app.clone();
+    let prepared = settings_blocking(&app, move |dir| {
+        handle
+            .state::<search::SearchRuntime>()
+            .prepare(&dir, &ai::KeyringStore)
+    })
+    .await?;
+    let text = query.q.clone();
+    let report = search::run_query(&runtime, prepared, query).await?;
+    catalog_task(app, move |dir| {
+        catalog::competitors::search::record(dir, subject, text, report)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn list_competitor_searches(
+    app: tauri::AppHandle,
+) -> Result<Vec<catalog::competitors::search::Snapshot>, String> {
+    catalog_task(app, catalog::competitors::search::list).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LeadQueryInput {
+    request: String,
+    expected_settings: ai::AiSettings,
+}
+
+#[tauri::command]
+async fn parse_lead_request(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, ai::AiRuntime>,
+    input: LeadQueryInput,
+) -> Result<ai::generation::lead_query::QueryPreview, String> {
+    ai::generation::lead_query::run(&runtime, async move {
+        let context = ai::generation::lead_query::prepare(&input.request)?;
+        let expected = input.expected_settings;
+        let plan = settings_blocking(&app, move |dir| {
+            ai::generation::plan(&dir, &ai::KeyringStore, &expected)
+        })
+        .await?;
+        Ok((plan, context))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn generate_lead_brief(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, ai::AiRuntime>,
+    input: LeadBriefInput,
+) -> Result<ai::generation::lead::BriefPreview, String> {
+    let (id, evaluated_at) = (input.candidate_id, input.expected_evaluated_at);
+    let checked = evaluated_at.clone();
+    let handle = app.clone();
+    let preview = ai::generation::lead::run(&runtime, async move {
+        let expected = input.expected_settings;
+        let plan = settings_blocking(&handle, move |dir| {
+            ai::generation::plan(&dir, &ai::KeyringStore, &expected)
+        })
+        .await?;
+        let context = catalog_task(handle, move |dir| {
+            leads::evaluation::prepare_brief(dir, id, &evaluated_at)
+        })
+        .await?;
+        Ok((plan, context))
+    })
+    .await?;
+    // Do not offer a brief for evidence or an evaluation that changed meanwhile.
+    catalog_task(app, move |dir| {
+        leads::evaluation::prepare_brief(dir, id, &checked)
+    })
+    .await?;
+    Ok(preview)
+}
+
+#[tauri::command]
+async fn save_lead_brief(
+    app: tauri::AppHandle,
+    candidate_id: i64,
+    input: leads::evaluation::BriefInput,
+) -> Result<leads::evaluation::LeadReview, String> {
+    catalog_task(app, move |dir| {
+        leads::evaluation::save_brief(dir, candidate_id, input)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn clear_lead_brief(
+    app: tauri::AppHandle,
+    candidate_id: i64,
+) -> Result<leads::evaluation::LeadReview, String> {
+    catalog_task(app, move |dir| {
+        leads::evaluation::clear_brief(dir, candidate_id)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn list_lead_reviews(
     app: tauri::AppHandle,
 ) -> Result<Vec<leads::evaluation::LeadReview>, String> {
     catalog_task(app, leads::evaluation::list_reviews).await
+}
+
+#[tauri::command]
+async fn add_lead_source(
+    app: tauri::AppHandle,
+    candidate_id: i64,
+    input: leads::evaluation::ManualSourceInput,
+) -> Result<leads::evaluation::SourceChange, String> {
+    catalog_task(app, move |dir| {
+        leads::evaluation::add_source(dir, candidate_id, input)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn delete_lead_source(
+    app: tauri::AppHandle,
+    candidate_id: i64,
+    source: leads::Evidence,
+) -> Result<leads::evaluation::SourceChange, String> {
+    catalog_task(app, move |dir| {
+        leads::evaluation::delete_source(dir, candidate_id, source)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1055,6 +1287,8 @@ pub fn run() {
             search_knowledge,
             check_knowledge_reference,
             find_answer_sources,
+            generate_knowledge_answer,
+            generate_competitor_summary,
             list_knowledge_answers,
             save_knowledge_answer,
             locate_answer_source,
@@ -1069,6 +1303,7 @@ pub fn run() {
             clear_ai_credential,
             test_ai_connection,
             cancel_ai_test,
+            list_ai_models,
             search_status,
             save_search_settings,
             set_search_credential,
@@ -1087,6 +1322,15 @@ pub fn run() {
             lead_default_profile,
             evaluate_lead,
             list_lead_reviews,
+            preview_competitor_query,
+            search_competitor,
+            list_competitor_searches,
+            parse_lead_request,
+            generate_lead_brief,
+            save_lead_brief,
+            clear_lead_brief,
+            add_lead_source,
+            delete_lead_source,
             save_lead_review,
             preview_lead_conversion,
             convert_lead,
@@ -1102,6 +1346,18 @@ pub fn run() {
             set_source_credential,
             clear_source_credential,
             test_source_connection,
+            amazon_ops_commands::list_ops_tasks,
+            amazon_ops_commands::create_ops_task,
+            amazon_ops_commands::update_ops_task,
+            amazon_ops_commands::list_ops_task_runs,
+            amazon_ops_commands::list_ops_candidates,
+            amazon_ops_commands::get_ops_evidence,
+            amazon_ops_commands::get_ops_calculation,
+            amazon_ops_commands::list_ops_params,
+            amazon_ops_commands::save_ops_param,
+            amazon_ops_commands::list_ops_suggestions,
+            amazon_ops_commands::decide_ops_suggestion,
+            amazon_ops_commands::list_ops_audit,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TradeQuill");

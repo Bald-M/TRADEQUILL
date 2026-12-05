@@ -57,6 +57,8 @@ import {
   importDatabase,
   type WorkspaceStatus,
 } from "@/lib/workspace";
+import { AmazonOpsOverview } from "@/components/amazon/AmazonOpsOverview";
+import { amazonPages } from "@/components/amazon/pages";
 import { CommerceWorkspace } from "@/components/commerce/CommerceWorkspace";
 import {
   getCommerceSnapshot,
@@ -65,14 +67,22 @@ import {
 } from "@/lib/commerce";
 import "./App.css";
 
-const pages = [
+const workspacePages = [
   { id: "overview", label: "工作台", icon: LayoutDashboard },
   { id: "customers", label: "客户管理", icon: Users },
   { id: "business", label: "业务管理", icon: BriefcaseBusiness },
   { id: "catalog", label: "产品与知识库", icon: BookOpen },
+] as const;
+const systemPages = [
   { id: "data", label: "数据管理", icon: FolderArchive },
   { id: "settings", label: "设置", icon: Settings2 },
 ] as const;
+const navGroups = [
+  { id: "workspace", label: "工作空间", pages: workspacePages },
+  { id: "amazon", label: "亚马逊运营 · 团队", pages: amazonPages },
+  { id: "system", label: "系统", pages: systemPages },
+] as const;
+const pages = [...workspacePages, ...amazonPages, ...systemPages];
 type Page = (typeof pages)[number]["id"];
 type StorageState =
   | { kind: "loading" }
@@ -154,6 +164,7 @@ function Workspace() {
 
   const { dark, toggleTheme } = useTheme();
   const activePage = pages.find((item) => item.id === page)!;
+  const amazonPage = amazonPages.find((item) => item.id === page);
   const workspaceBusy =
     backupBusy || reconnecting || importState.kind === "busy";
   const reminderMessage = useDailyReminder(
@@ -290,7 +301,7 @@ function Workspace() {
       >
         跳到主要内容
       </a>
-      <aside className="sticky top-0 flex h-screen w-56 shrink-0 flex-col overflow-y-auto border-r bg-sidebar p-4">
+      <aside className="sticky top-0 flex h-screen w-56 shrink-0 flex-col border-r bg-sidebar p-4">
         <div className="flex items-center gap-3 px-2 py-5">
           <div className="flex size-10 items-center justify-center rounded-xl bg-primary text-primary-foreground">
             <Feather className="size-5" aria-hidden="true" />
@@ -300,22 +311,37 @@ function Workspace() {
             <p className="text-xs text-muted-foreground">个人外贸工作台</p>
           </div>
         </div>
-        <p className="mt-7 mb-3 px-3 text-xs font-medium text-muted-foreground">
-          工作空间
-        </p>
-        <nav aria-label="主要导航" className="space-y-1">
-          {pages.map(({ id, label, icon: Icon }) => (
-            <Button
-              key={id}
-              variant={page === id ? "secondary" : "ghost"}
-              className="h-11 w-full justify-start gap-3"
-              aria-current={page === id ? "page" : undefined}
-              disabled={formSaving || workspaceBusy}
-              onClick={() => setPage(id)}
+        <nav
+          aria-label="主要导航"
+          className="-mx-1 min-h-0 flex-1 space-y-5 overflow-y-auto px-1 py-2 dark:scheme-dark"
+        >
+          {navGroups.map((group) => (
+            <div
+              key={group.id}
+              role="group"
+              aria-labelledby={`nav-${group.id}`}
+              className="space-y-1"
             >
-              <Icon className="size-4" aria-hidden="true" />
-              {label}
-            </Button>
+              <p
+                id={`nav-${group.id}`}
+                className="mb-2 px-3 text-xs font-medium text-muted-foreground"
+              >
+                {group.label}
+              </p>
+              {group.pages.map(({ id, label, icon: Icon }) => (
+                <Button
+                  key={id}
+                  variant={page === id ? "secondary" : "ghost"}
+                  className="h-11 w-full justify-start gap-3"
+                  aria-current={page === id ? "page" : undefined}
+                  disabled={formSaving || workspaceBusy}
+                  onClick={() => setPage(id)}
+                >
+                  <Icon className="size-4" aria-hidden="true" />
+                  {label}
+                </Button>
+              ))}
+            </div>
           ))}
         </nav>
         {formSaving && (
@@ -323,15 +349,15 @@ function Workspace() {
             正在处理当前输入，完成后可切换页面。
           </p>
         )}
-        <div className="mt-auto space-y-4 px-2">
+        <div className="shrink-0 space-y-4 px-2 pt-4">
           <div className="rounded-lg border bg-background p-3">
             <ShieldCheck
               className="mb-2 size-4 text-primary"
               aria-hidden="true"
             />
-            <p className="text-sm font-medium">你的数据，留在本机</p>
+            <p className="text-sm font-medium">客户与订单留在本机</p>
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-              个人工作空间 · 无云端同步
+              只有亚马逊运营同步到团队
             </p>
           </div>
           <p className="pb-1 text-xs text-muted-foreground">
@@ -343,15 +369,28 @@ function Workspace() {
       <div className="min-w-0 flex-1">
         <header className="flex h-16 items-center justify-between border-b px-8">
           <div className="flex items-center gap-2 text-sm">
-            <span className="text-muted-foreground">个人空间</span>
+            <span className="text-muted-foreground">
+              {amazonPage ? "团队空间" : "个人空间"}
+            </span>
             <ChevronRight
               className="size-3 text-muted-foreground"
               aria-hidden="true"
             />
+            {amazonPage && (
+              <>
+                <span className="text-muted-foreground">亚马逊运营</span>
+                <ChevronRight
+                  className="size-3 text-muted-foreground"
+                  aria-hidden="true"
+                />
+              </>
+            )}
             <span>{activePage.label}</span>
           </div>
           <div className="flex items-center gap-3">
-            <Badge variant="outline">本地模式</Badge>
+            <Badge variant="outline">
+              {amazonPage ? "未连接团队" : "本地模式"}
+            </Badge>
             <Button
               variant="ghost"
               size="icon"
@@ -385,8 +424,12 @@ function Workspace() {
                   : page === "business"
                     ? "维护产品、供应商、报价、订单与经营测算，安排后续跟进。"
                     : page === "catalog"
-                      ? "维护产品档案、确认资料并在本机检索。无需联网或 AI 服务。"
-                      : "一个专注、轻量的本地外贸工作空间。"}
+                      ? "维护产品档案、确认资料并在本机检索，整理竞品对比。公开搜索和 AI 均为可选，默认关闭。"
+                      : amazonPage
+                        ? page === "ops-overview"
+                          ? "每一步里，人、Agent、平台和数据源各自负责什么。"
+                          : "亚马逊运营模块的规划页面。"
+                        : "一个专注、轻量的本地外贸工作空间。"}
             </p>
           </div>
 
@@ -698,6 +741,19 @@ function Workspace() {
 
           {page === "catalog" && storage.kind === "ready" && (
             <CatalogWorkspace />
+          )}
+
+          {page === "ops-overview" && <AmazonOpsOverview />}
+
+          {amazonPage && page !== "ops-overview" && (
+            <Card className="shadow-none">
+              <CardHeader>
+                <CardTitle>{amazonPage.label}尚未实现</CardTitle>
+                <CardDescription className="leading-6">
+                  这里是规划中的页面，目前没有可用功能，也不读取或保存数据。
+                </CardDescription>
+              </CardHeader>
+            </Card>
           )}
 
           {page === "data" && (

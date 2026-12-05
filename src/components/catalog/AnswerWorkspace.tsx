@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useRef,
+  useMemo,
   useState,
   type FormEvent,
 } from "react";
@@ -36,15 +37,18 @@ import {
   referenceKey,
   referenceStateLabels,
   saveKnowledgeAnswer,
+  type AnswerGenerationMetadata,
   type AnswerScope,
   type AnswerSource,
   type KnowledgeAnswer,
   type LocatedAnswerSource,
 } from "@/lib/knowledge-answers";
 import { ErrorNotice, Field } from "./CatalogForms";
+import { AnswerGeneration } from "./AnswerGeneration";
 
 type ChosenSource = { source: AnswerSource; quote: string };
 type Editor = {
+  generation: AnswerGenerationMetadata | null;
   id: number | null;
   revision: number | null;
   requestKey: string;
@@ -56,6 +60,7 @@ type Editor = {
 
 function makeEditor(answer?: KnowledgeAnswer): Editor {
   return {
+    generation: answer?.generation ?? null,
     id: answer?.id ?? null,
     revision: answer?.revision ?? null,
     requestKey: crypto.randomUUID(),
@@ -118,7 +123,7 @@ export function AnswerWorkspace({
   const [sources, setSources] = useState<AnswerSource[] | null>(null);
   const [reachedLimit, setReachedLimit] = useState(false);
   const [busy, setBusy] = useState<
-    "finding" | "saving" | "deleting" | "copying" | null
+    "finding" | "saving" | "deleting" | "copying" | "generating" | null
   >(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -137,11 +142,18 @@ export function AnswerWorkspace({
   const popupTrigger = useRef<HTMLElement | null>(null);
   const popupClose = useRef<HTMLButtonElement>(null);
   const questionInput = useRef<HTMLTextAreaElement>(null);
+  const bodyInput = useRef<HTMLTextAreaElement>(null);
   const editorTrigger = useRef<HTMLElement | null>(null);
   const editorWasOpen = useRef(false);
   const messageElement = useRef<HTMLParagraphElement>(null);
   const guard = useGuardedNavigation();
   const editorInitial = useRef("");
+
+  const catalogVersion = useMemo(() => ({}), [products, documents]);
+  const modelBusy = useCallback((value: boolean) => {
+    operation.current = value;
+    setBusy(value ? "generating" : null);
+  }, []);
 
   useEffect(() => {
     onEditing(editor !== null);
@@ -307,6 +319,7 @@ export function AnswerWorkspace({
     setError("");
     try {
       const saved = await saveKnowledgeAnswer({
+        generation: editor.generation,
         id: editor.id,
         expectedRevision: editor.revision,
         requestKey: editor.requestKey,
@@ -367,7 +380,7 @@ export function AnswerWorkspace({
       const latest = records.find((record) => record.id === answer.id);
       if (!latest) throw new Error("问答已删除或列表已变化，请刷新后重试。");
       await writeText(answerCopyText(latest));
-      setMessage("已核对引用状态并复制人工草稿，请再次核对后使用。");
+      setMessage("已核对引用状态并复制草稿，请再次核对后使用。");
     } catch (failure) {
       setError(`复制失败：${catalogError(failure)}`);
     } finally {
@@ -440,9 +453,9 @@ export function AnswerWorkspace({
     <div className="space-y-5">
       <Card className="shadow-none">
         <CardHeader>
-          <CardTitle>本地问答草稿</CardTitle>
+          <CardTitle>产品知识问答草稿</CardTitle>
           <CardDescription className="leading-6">
-            选择产品、查找并引用实际原文，再人工整理答案。当前不调用模型或联网；这里只提供取材与草稿，不自动生成商业承诺。
+            选择产品、查找并引用实际原文，再整理答案。本地查找当前不调用模型或联网；可选模型只接收你确认发送的片段，输出需人工核对。
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -790,13 +803,48 @@ export function AnswerWorkspace({
                   将所选原文追加到草稿
                 </Button>
               </section>
+              <AnswerGeneration
+                context={{
+                  question: editor.question,
+                  scope: editor.scope,
+                  citations: editor.chosen.map(({ source, quote }) => ({
+                    reference: source.reference,
+                    fingerprint: source.fingerprint,
+                    quote,
+                  })),
+                }}
+                catalogVersion={catalogVersion}
+                // Its own request must not disable the button that started it.
+                disabled={busy !== null && busy !== "generating"}
+                onBusy={modelBusy}
+                onAdopt={(preview) => {
+                  setEditor((current) =>
+                    current
+                      ? {
+                          ...current,
+                          body: preview.body,
+                          generation: preview.generation,
+                        }
+                      : null,
+                  );
+                  bodyInput.current?.focus();
+                }}
+              />
+              {editor.generation && (
+                <p className="break-words text-xs text-muted-foreground">
+                  包含模型辅助内容：{editor.generation.model} · 生成时间{" "}
+                  {editor.generation.generatedAt}
+                  ；后续人工修改不会被重新生成覆盖。
+                </p>
+              )}
               <Field
                 id="answer-body"
                 label="答案草稿（人工编辑）"
-                hint="最多 12000 字符。正文由你编写；保存只校验引用原文，不认证正文事实或商业承诺。"
+                hint="最多 12000 字符。可人工编写或明确采用模型预览；保存只校验引用原文，不认证正文事实或商业承诺。"
               >
                 <Textarea
                   id="answer-body"
+                  ref={bodyInput}
                   rows={7}
                   maxLength={12000}
                   disabled={busy !== null}
@@ -851,12 +899,20 @@ export function AnswerWorkspace({
                   {answer.question}
                 </h3>
                 <Badge variant="outline">
-                  人工草稿 · 修订 {answer.revision}
+                  {answer.generation ? "模型辅助、人工核对草稿" : "人工草稿"} ·
+                  修订 {answer.revision}
                 </Badge>
               </div>
               <p className="text-xs text-muted-foreground">
                 保存时间 {answer.updatedAt} · {answer.citations.length} 个引用
               </p>
+              {answer.generation && (
+                <p className="break-words text-xs text-muted-foreground">
+                  模型 {answer.generation.model}（服务返回{" "}
+                  {answer.generation.reportedModel ?? "未提供"}）· 生成时间{" "}
+                  {answer.generation.generatedAt} · 后续编辑仍需核对引用
+                </p>
+              )}
               {answer.referenceStates.some((state) => state !== "current") && (
                 <p className="text-sm">
                   存在失效或过期引用，请重新核对后使用。
@@ -941,7 +997,7 @@ export function AnswerWorkspace({
                     </div>
                   ))}
                   <p className="text-xs leading-6 text-muted-foreground">
-                    问答是独立人工记录。删除来源不会清除这些已保存文字，引用会标记失效；可另行删除本问答。
+                    问答是独立的人工核对记录。删除来源不会清除这些已保存文字，引用会标记失效；可另行删除本问答。
                   </p>
                 </div>
               )}
