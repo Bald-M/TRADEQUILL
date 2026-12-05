@@ -229,6 +229,8 @@ export interface CustomerLink {
 
 export interface LeadReview {
   candidateId: number;
+  /** A stored evaluation could not be read; never use a search target as its replacement. */
+  evaluationError: string | null;
   evaluation: {
     profile: LeadCriteria;
     assessment: Assessment;

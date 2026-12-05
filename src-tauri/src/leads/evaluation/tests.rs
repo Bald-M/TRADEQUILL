@@ -463,13 +463,43 @@ fn stale_rule_versions_and_unreadable_records_do_not_break_the_pool() {
             .unwrap()
             .stale
     );
+    save_review(
+        dir.path().to_path_buf(),
+        id,
+        ReviewInput {
+            priority: Priority::High,
+            reason: "保留理由".into(),
+            note: "保留人工备注".into(),
+        },
+    )
+    .unwrap();
     conn.execute("UPDATE lead_evaluations SET result='{\"old\":true}'", [])
         .unwrap();
     let listed = list_reviews(dir.path().to_path_buf()).unwrap();
     assert!(
         listed[0].evaluation.is_none(),
-        "shown as not evaluated, not an error"
+        "the unreadable record has no usable assessment"
     );
+    assert!(listed[0]
+        .evaluation_error
+        .as_ref()
+        .unwrap()
+        .contains("无法读取"));
+    assert_eq!(listed[0].review.as_ref().unwrap().note, "保留人工备注");
+    conn.execute("UPDATE lead_evaluations SET profile='{}'", [])
+        .unwrap();
+    assert!(list_reviews(dir.path().to_path_buf()).unwrap()[0]
+        .evaluation_error
+        .is_some());
+    let repaired = evaluate(
+        dir.path().to_path_buf(),
+        id,
+        profile("DE", BuyerType::Importer),
+    )
+    .unwrap();
+    assert!(repaired.evaluation.is_some());
+    assert!(repaired.evaluation_error.is_none());
+    assert_eq!(repaired.review.unwrap().note, "保留人工备注");
 }
 
 #[test]

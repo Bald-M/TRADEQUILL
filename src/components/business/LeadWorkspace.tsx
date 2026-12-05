@@ -269,16 +269,19 @@ export function LeadWorkspace() {
   ];
   const visiblePool = (pool ?? []).filter((c) => {
     const review = reviews.get(c.id);
-    const profile = reviewsLoaded
-      ? (review?.evaluation?.profile ?? c.searchProfile)
-      : null;
+    const profile =
+      reviewsLoaded && !review?.evaluationError
+        ? (review?.evaluation?.profile ?? c.searchProfile)
+        : null;
     const assessment = review?.evaluation?.assessment;
     const grade = assessment?.grade;
-    const pending = Boolean(
-      assessment?.findings.some(
-        (f) => f.status === "unknown" || f.status === "conflict",
-      ),
-    );
+    const pending =
+      Boolean(review?.evaluationError) ||
+      Boolean(
+        assessment?.findings.some(
+          (f) => f.status === "unknown" || f.status === "conflict",
+        ),
+      );
     // The lead being evaluated stays visible even if the result no longer fits the filter.
     if (c.id === expanded && c.status === poolTab) return true;
     return (
@@ -296,7 +299,7 @@ export function LeadWorkspace() {
         .includes(poolFilter.trim().toLowerCase()) &&
       (gradeFilter === "" ||
         (gradeFilter === "none"
-          ? !grade
+          ? !grade && !review?.evaluationError
           : gradeFilter === "pending"
             ? pending
             : grade === gradeFilter)) &&
@@ -312,6 +315,9 @@ export function LeadWorkspace() {
       (profileBuyer === "" || profile?.buyerType === profileBuyer)
     );
   });
+  const unreadableReviews = [...reviews.values()].filter(
+    (review) => review.evaluationError,
+  ).length;
   const filtering = Boolean(
     poolFilter.trim() ||
     gradeFilter ||
@@ -705,6 +711,12 @@ export function LeadWorkspace() {
         <p className="text-xs leading-5 text-muted-foreground">
           按最近一次已保存评估的画像筛选（包括已过期评估）；未评估时使用最近保留的搜索目标。两者都没有时不猜测画像，启用目标筛选后不匹配。这是搜索或评估的目标，不代表企业实际产品、所在国家或买家身份。正在编辑的线索保持显示，收起后应用筛选。
         </p>
+        {reviewsLoaded && unreadableReviews > 0 && (
+          <p role="status" className="text-sm">
+            有 {unreadableReviews}{" "}
+            条已有评估无法读取，目标条件筛选不会用搜索目标替代。可清除目标筛选或选择「有待核实项」，重新确认画像并评估；原记录和人工复核保留。
+          </p>
+        )}
         {reviewsError && (
           <div
             role="alert"
@@ -935,6 +947,9 @@ function ReviewSummary({ review }: { review: LeadReview | undefined }) {
   const assessment = review.evaluation?.assessment;
   return (
     <p className="flex flex-wrap gap-2 text-xs">
+      {review.evaluationError && (
+        <span role="status">{review.evaluationError}</span>
+      )}
       {assessment && (
         <Badge variant="outline">
           规则：{gradeLabels[assessment.grade]} · 匹配 {assessment.matchScore} ·

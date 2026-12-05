@@ -79,6 +79,7 @@ const profile: leads.LeadCriteria = {
 
 const evaluated: leads.LeadReview = {
   candidateId: 9,
+  evaluationError: null,
   evaluation: {
     profile,
     evaluatedAt: "2026-11-30T04:00:00Z",

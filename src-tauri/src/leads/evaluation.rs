@@ -188,6 +188,8 @@ pub struct StoredEvaluation {
 pub struct LeadReview {
     pub candidate_id: i64,
     pub evaluation: Option<StoredEvaluation>,
+    /// A saved row exists but its payload cannot be read; this is not "never evaluated".
+    pub evaluation_error: Option<String>,
     pub review: Option<Review>,
     /// A model-drafted verification brief the user adopted; kept apart from the
     /// human note and never part of the rule score.
@@ -775,7 +777,7 @@ pub fn evaluate(dir: PathBuf, candidate_id: i64, profile: Criteria) -> Result<Le
 
 fn review_view(conn: &Connection, candidate_id: i64) -> Result<LeadReview, String> {
     let (_, evidence) = all_evidence(conn, candidate_id)?;
-    let evaluation = conn
+    let saved_evaluation = conn
         .query_row(
             "SELECT profile,evidence_hash,rule_version,result,evaluated_at FROM lead_evaluations
              WHERE candidate_id=?1",
@@ -791,17 +793,19 @@ fn review_view(conn: &Connection, candidate_id: i64) -> Result<LeadReview, Strin
             },
         )
         .optional()
-        .map_err(db_error)?
-        // An unreadable record (e.g. an older rule format) never blocks the lead pool;
-        // it simply shows as not evaluated and can be evaluated again.
-        .and_then(|(profile, hash, version, result, evaluated_at)| {
-            Some(StoredEvaluation {
-                profile: serde_json::from_str(&profile).ok()?,
-                assessment: serde_json::from_str(&result).ok()?,
-                stale: hash != evidence_hash(&evidence) || version != RULE_VERSION,
-                evaluated_at,
-            })
-        });
+        .map_err(db_error)?;
+    let had_evaluation = saved_evaluation.is_some();
+    let evaluation = saved_evaluation.and_then(|(profile, hash, version, result, evaluated_at)| {
+        Some(StoredEvaluation {
+            profile: super::normalize_criteria(serde_json::from_str(&profile).ok()?).ok()?,
+            assessment: serde_json::from_str(&result).ok()?,
+            stale: hash != evidence_hash(&evidence) || version != RULE_VERSION,
+            evaluated_at,
+        })
+    });
+    let evaluation_error = (had_evaluation && evaluation.is_none()).then(|| {
+        "已有评估记录无法读取；原记录与人工复核已保留，请重新确认目标画像后评估。".to_string()
+    });
     let review = conn
         .query_row(
             "SELECT priority,reason,note,updated_at FROM lead_reviews WHERE candidate_id=?1",
@@ -852,6 +856,7 @@ fn review_view(conn: &Connection, candidate_id: i64) -> Result<LeadReview, Strin
     Ok(LeadReview {
         candidate_id,
         evaluation,
+        evaluation_error,
         review,
         brief,
         link: link_of(conn, candidate_id)?,

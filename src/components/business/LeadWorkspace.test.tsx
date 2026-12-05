@@ -28,6 +28,7 @@ vi.mock("@/lib/leads", async (original) => ({
   setLeadCandidateStatus: vi.fn(),
   listLeadCandidates: vi.fn(),
   listLeadReviews: vi.fn(),
+  getLeadDefaultProfile: vi.fn(),
   parseLeadRequest: vi.fn(),
   addLeadSource: vi.fn(),
 }));
@@ -145,6 +146,7 @@ beforeEach(() => {
   vi.mocked(leads.listLeadSearches).mockResolvedValue([]);
   vi.mocked(leads.listLeadCandidates).mockResolvedValue([]);
   vi.mocked(leads.listLeadReviews).mockResolvedValue([]);
+  vi.mocked(leads.getLeadDefaultProfile).mockResolvedValue(null);
   vi.mocked(leads.markLeadCandidate).mockResolvedValue(candidate);
   vi.mocked(leads.setLeadCandidateStatus).mockResolvedValue({
     ...candidate,
@@ -545,6 +547,7 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     vi.mocked(leads.listLeadReviews).mockResolvedValue([
       {
         candidateId: 9,
+        evaluationError: null,
         review: null,
         brief: null,
         link: null,
@@ -604,6 +607,7 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
       candidate: { ...candidate, manualSources: [source] },
       review: {
         candidateId: 9,
+        evaluationError: null,
         evaluation: null,
         review: null,
         brief: null,
@@ -693,6 +697,7 @@ function profileReview(
 ): leads.LeadReview {
   return {
     candidateId: id,
+    evaluationError: null,
     review: null,
     brief: null,
     link: null,
@@ -920,6 +925,71 @@ it("does not replace an unreadable evaluation with a different search target and
       { name: "人工优先级" },
     ),
   ).toHaveTextContent("优先跟进");
+  await user.click(screen.getByRole("button", { name: "收起评估" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+it("keeps an unreadable saved assessment distinct from never evaluated and preserves manual review", async () => {
+  const user = userEvent.setup();
+  vi.mocked(leads.getLeadCountries).mockResolvedValue([
+    ["DE", "Germany"],
+    ["GB", "United Kingdom"],
+  ]);
+  vi.mocked(leads.listLeadCandidates).mockResolvedValue([
+    {
+      ...candidate,
+      searchProfile: {
+        product: "vacuum flask",
+        country: "GB",
+        buyerType: "importer",
+        exclusions: [],
+      },
+    },
+  ]);
+  vi.mocked(leads.listLeadReviews).mockResolvedValue([
+    {
+      candidateId: candidate.id,
+      evaluation: null,
+      evaluationError: "已有评估记录无法读取；请重新确认画像。",
+      brief: null,
+      link: null,
+      review: {
+        priority: "high",
+        reason: "保存的理由",
+        note: "保留原备注",
+        updatedAt: "2026-12-05T00:00:00Z",
+      },
+    },
+  ]);
+  render(
+    <UnsavedChangesProvider>
+      <LeadWorkspace />
+    </UnsavedChangesProvider>,
+  );
+  expect(await screen.findByText(/有 1 条已有评估无法读取/)).toBeVisible();
+  await chooseSelectOption("按目标国家筛选", "United Kingdom（GB）");
+  expect(
+    screen.queryByText(/^alpha-trading\.de · 1 条来源/),
+  ).not.toBeInTheDocument();
+  expect(screen.getByText(/有 1 条已有评估无法读取/)).toBeVisible();
+  await chooseSelectOption("按目标国家筛选", "全部目标国家");
+  await chooseSelectOption("评估分级", "未评估");
+  expect(
+    screen.queryByText(/^alpha-trading\.de · 1 条来源/),
+  ).not.toBeInTheDocument();
+  await chooseSelectOption("评估分级", "有待核实项");
+  expect(
+    await screen.findByText(/^alpha-trading\.de · 1 条来源/),
+  ).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "评估与转为客户" }));
+  expect(
+    within(screen.getByRole("group", { name: "目标客户画像" })).getByLabelText(
+      "产品或服务",
+    ),
+  ).toHaveValue("");
+  expect(leads.getLeadDefaultProfile).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("人工备注")).toHaveValue("保留原备注");
+  expect(screen.getByLabelText("调整理由")).toHaveValue("保存的理由");
   await user.click(screen.getByRole("button", { name: "收起评估" }));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
