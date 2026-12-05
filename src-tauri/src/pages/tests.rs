@@ -214,13 +214,13 @@ fn reads_text_only_and_sends_nothing_private() {
 
 #[test]
 fn broken_markup_never_panics_and_unclosed_scripts_stay_hidden() {
-    let (_, text, _) = extract("<p>a<script>x()", true);
+    let (_, text, _) = extract("<p>a<script>x()", true).unwrap();
     assert_eq!(text, "a");
-    let (_, text, _) = extract("</p><<<>a<b <c>d</title><td", true);
+    let (_, text, _) = extract("</p><<<>a<b <c>d</title><td", true).unwrap();
     assert!(text.contains('a'));
-    let (title, text, _) = extract("<title>only", true);
+    let (title, text, _) = extract("<title>only", true).unwrap();
     assert_eq!((title.as_str(), text.as_str()), ("only", ""));
-    let (_, text, truncated) = extract(&"字".repeat(MAX_TEXT_CHARS + 1), false);
+    let (_, text, truncated) = extract(&"字".repeat(MAX_TEXT_CHARS + 1), false).unwrap();
     assert_eq!((text.chars().count(), truncated), (MAX_TEXT_CHARS, true));
 }
 
@@ -267,10 +267,8 @@ fn redirects_stay_on_the_site_and_are_limited() {
         listener.accept().is_err()
     });
     let error = fetch_at(addr, "/").unwrap_err();
-    assert!(
-        error.contains("另一个网站") && error.contains("evil-example.org"),
-        "{error}"
-    );
+    assert!(error.contains("另一个网站（evil-example.org）"), "{error}");
+    assert!(!error.contains("://"), "only the host is shown: {error}");
     assert!(server.join().unwrap(), "the other site was contacted");
 
     for to in [
@@ -377,5 +375,101 @@ fn reading_is_off_by_default_single_and_cancellable() {
     assert!(
         tauri::async_runtime::block_on(read(&runtime, prepared, "https://localhost/")).is_err()
     );
+    // A finished read stays active until handed over, so a cancel before saving drops it.
+    let (addr, server) = serve(vec![html("<p>done</p>")]);
+    let prepared = runtime.prepare(dir.path()).unwrap();
+    let done = tauri::async_runtime::block_on(read_with(
+        &runtime,
+        prepared,
+        &format!("http://shop.example.com:{}/", addr.port()),
+        &local(addr),
+    ))
+    .ok()
+    .unwrap();
+    server.join().unwrap();
+    assert!(runtime.prepare(dir.path()).is_err());
+    assert!(runtime.cancel().unwrap());
+    assert!(runtime.complete(done).err().unwrap().contains("已取消"));
+    let (addr, server) = serve(vec![html("<p>done</p>")]);
+    let prepared = runtime.prepare(dir.path()).unwrap();
+    let done = tauri::async_runtime::block_on(read_with(
+        &runtime,
+        prepared,
+        &format!("http://shop.example.com:{}/", addr.port()),
+        &local(addr),
+    ))
+    .unwrap();
+    server.join().unwrap();
+    assert_eq!(runtime.complete(done).unwrap().text, "done");
     assert!(runtime.prepare(dir.path()).is_ok());
+}
+
+#[test]
+fn hostile_markup_and_hidden_characters_are_refused_or_removed() {
+    let attrs: String = (0..20_000).map(|i| format!(" a{i}")).collect();
+    let huge = format!("<p>x</p><a{attrs}>y</a>");
+    assert!(extract(&huge, true).err().unwrap().contains("标签过长"));
+    // A ">" inside a quoted value does not end the tag.
+    let quoted = format!("<a title=\"{}>\"{attrs}>y</a>", "x");
+    assert!(extract(&quoted, true).is_err());
+    // Long text and long scripts are fine.
+    let long = format!(
+        "<p>{}</p><script>{}</script>",
+        "a ".repeat(200_000),
+        "x<y;".repeat(50_000)
+    );
+    assert!(extract(&long, true).is_ok());
+    let (title, text, _) = extract(
+        "<title>a\u{202E}moc.evil\u{200B}</title><p>x\u{2066}y\u{FEFF}</p>",
+        true,
+    )
+    .unwrap();
+    assert_eq!((title.as_str(), text.as_str()), ("amoc.evil", "xy"));
+}
+
+#[test]
+fn redirects_stay_on_the_same_host_even_on_shared_hosting() {
+    let hop = |to: &str| reply("302 Found", &format!("location: {to}\r\n"), b"");
+    let at = |host: &str, addr: SocketAddr| format!("http://{host}:{}/", addr.port());
+    // The bare host and its www. form are one site.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let bare = at("shop.example.com", addr);
+    let server = thread::spawn(move || {
+        let mut requests = Vec::new();
+        for reply in [hop(&bare), html("<p>ok</p>")] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0; 4096];
+            let read = stream.read(&mut buf).unwrap();
+            requests.push(String::from_utf8_lossy(&buf[..read]).to_lowercase());
+            let _ = stream.write_all(&reply);
+        }
+        requests
+    });
+    let page =
+        tauri::async_runtime::block_on(fetch(&at("www.shop.example.com", addr), &local(addr)))
+            .unwrap();
+    assert_eq!(page.text, "ok");
+    assert!(server.join().unwrap()[1].contains("host: shop.example.com"));
+    // Another subdomain of the same domain belongs to someone else on shared hosting.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let target = at("victim.pages.example", addr);
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0; 4096];
+        let _ = stream.read(&mut buf);
+        let _ = stream.write_all(&hop(&target));
+        listener.set_nonblocking(true).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        listener.accept().is_err()
+    });
+    let error =
+        tauri::async_runtime::block_on(fetch(&at("attacker.pages.example", addr), &local(addr)))
+            .unwrap_err();
+    assert!(
+        error.contains("另一个网站（victim.pages.example）"),
+        "{error}"
+    );
+    assert!(server.join().unwrap(), "the other host was contacted");
 }

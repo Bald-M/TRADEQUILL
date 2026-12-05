@@ -533,7 +533,8 @@ describe("CompetitorWorkspace", { timeout: 15_000 }, () => {
       expect(cite).toBeDisabled();
       const from = page.text.indexOf("Capacity");
       text.focus();
-      text.setSelectionRange(from, from + "Capacity 500 mL".length);
+      // Starting mid-word, the selection is widened to the whole word.
+      text.setSelectionRange(from + 2, from + "Capacity 500 mL".length);
       fireEvent.select(text);
       await userEvent.click(cite);
       expect(screen.getByLabelText("来源摘录")).toHaveValue("Capacity 500 mL");

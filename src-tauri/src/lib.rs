@@ -725,7 +725,9 @@ async fn save_search_settings(
             .state::<search::SearchRuntime>()
             .update(|| search::save_settings(&dir, input))?;
         // A page being read was allowed by the old setting.
-        handle.state::<pages::PageRuntime>().cancel()?;
+        if !saved.read_pages {
+            handle.state::<pages::PageRuntime>().cancel()?;
+        }
         Ok(saved)
     })
     .await
@@ -937,7 +939,9 @@ async fn read_competitor_page(
         handle.state::<pages::PageRuntime>().prepare(&dir)
     })
     .await?;
-    let page = pages::read(&runtime, prepared, &input.url).await?;
+    let read = pages::read(&runtime, prepared, &input.url).await?;
+    // A cancel that arrived while the page was being read drops it here.
+    let page = runtime.complete(read)?;
     catalog_task(app, move |dir| {
         catalog::competitors::pages::record(dir, subject, page)
     })

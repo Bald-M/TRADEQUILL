@@ -52,14 +52,25 @@ pub struct Prepared {
 }
 
 const BUSY: &str = "网页读取状态不可用。";
+const CANCELLED: &str = "已取消读取网页。";
+/// A start tag this long is an attack on the parser, whose attribute check is quadratic.
+const MAX_TAG_BYTES: usize = 64 * 1024;
+
+/// A page that was read but not yet handed over; see [`PageRuntime::complete`].
+#[derive(Debug)]
+pub struct Read {
+    id: u64,
+    page: Page,
+}
 
 impl PageRuntime {
     pub fn cancel(&self) -> Result<bool, String> {
         let mut state = self.0.lock().map_err(|_| BUSY)?;
-        Ok(state
-            .active
-            .take()
-            .is_some_and(|(_, tx)| tx.send(()).is_ok()))
+        // A read that already finished is dropped by `complete`, so this still counts.
+        Ok(state.active.take().is_some_and(|(_, tx)| {
+            let _ = tx.send(());
+            true
+        }))
     }
 
     /// Checks the setting before anything is resolved or sent.
@@ -76,6 +87,16 @@ impl PageRuntime {
         let (tx, cancelled) = oneshot::channel();
         state.active = Some((id, tx));
         Ok(Prepared { id, cancelled })
+    }
+
+    /// Hands over a finished read for saving; a read cancelled meanwhile is dropped.
+    pub fn complete(&self, read: Read) -> Result<Page, String> {
+        let mut state = self.0.lock().map_err(|_| BUSY)?;
+        if !state.active.as_ref().is_some_and(|(a, _)| *a == read.id) {
+            return Err(CANCELLED.into());
+        }
+        state.active = None;
+        Ok(read.page)
     }
 
     fn finish(&self, id: u64) {
@@ -140,10 +161,15 @@ fn is_public(ip: IpAddr) -> bool {
 /// A public page address: https on the default port, a real domain, nothing secret in it.
 fn check_url(value: &str, policy: &Policy) -> Result<url::Url, String> {
     let invalid = "网址无效：只支持公开网站的完整 https 地址，不含账号密码和端口。";
+    let too_long = format!("网址不能超过 {MAX_URL} 字符。");
     if value.len() > MAX_URL {
-        return Err(format!("网址不能超过 {MAX_URL} 字符。"));
+        return Err(too_long);
     }
     let mut url = url::Url::parse(value.trim()).map_err(|_| invalid)?;
+    // Encoding can lengthen it; a citation's source is limited to the same length.
+    if url.as_str().len() > MAX_URL {
+        return Err(too_long);
+    }
     let host = match url.host() {
         Some(url::Host::Domain(host)) => host,
         _ => return Err(invalid.into()),
@@ -335,15 +361,72 @@ impl TokenSink for Text {
     }
 }
 
+/// Invisible and direction-changing characters, which could disguise a title.
+fn is_hidden(c: char) -> bool {
+    matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
+        | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}'
+        | '\u{FFF9}'..='\u{FFFB}')
+}
+
 fn one_line(text: &str) -> String {
+    let text: String = text.chars().filter(|c| !is_hidden(*c)).collect();
     text.split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
 }
 
+/// Whether a start tag runs on for longer than any real page needs. Quoted attribute
+/// values may hold ">", so quotes are followed; script and style contents are skipped as
+/// the parser skips them. Linear in the input.
+fn has_huge_tag(source: &str) -> bool {
+    let lower = source.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'<' || !bytes.get(i + 1).is_some_and(u8::is_ascii_alphabetic) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut quote = None;
+        let end = loop {
+            i += 1;
+            if i - start > MAX_TAG_BYTES {
+                return true;
+            }
+            match (quote, bytes.get(i)) {
+                (_, None) => return false,
+                (Some(q), Some(&b)) if b == q => quote = None,
+                (Some(_), _) => {}
+                (None, Some(&b)) if b == b'"' || b == b'\'' => quote = Some(b),
+                (None, Some(b'>')) => break i,
+                _ => {}
+            }
+        };
+        let name: String = lower[start + 1..end]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .collect();
+        i = end + 1;
+        if matches!(
+            name.as_str(),
+            "script" | "style" | "textarea" | "title" | "xmp" | "iframe" | "noembed" | "noframes"
+        ) {
+            match lower[i..].find(&format!("</{name}")) {
+                Some(at) => i += at,
+                None => return false,
+            }
+        }
+    }
+    false
+}
+
 /// Plain lines of text; scripts, styles and markup are dropped, nothing is executed.
-fn extract(source: &str, html: bool) -> (String, String, bool) {
+fn extract(source: &str, html: bool) -> Result<(String, String, bool), String> {
+    if html && has_huge_tag(source) {
+        return Err("网页结构异常（单个标签过长），已停止读取。可手动填写材料。".into());
+    }
     let (title, body) = if html {
         let input = BufferQueue::default();
         input.push_back(source.into());
@@ -364,7 +447,7 @@ fn extract(source: &str, html: bool) -> (String, String, bool) {
     let truncated = lines.chars().count() > MAX_TEXT_CHARS;
     let text = lines.chars().take(MAX_TEXT_CHARS).collect();
     let title = one_line(&title).chars().take(300).collect();
-    (title, text, truncated)
+    Ok((title, text, truncated))
 }
 
 enum Step {
@@ -434,7 +517,11 @@ async fn step(url: &url::Url, policy: &Policy) -> Result<Step, String> {
         }
         body.extend_from_slice(&chunk);
     }
-    let (title, text, truncated) = extract(&decode(&body, &content_type), html);
+    // Off the async threads, so the time limit and cancelling still apply.
+    let (title, text, truncated) =
+        tauri::async_runtime::spawn_blocking(move || extract(&decode(&body, &content_type), html))
+            .await
+            .map_err(|_| "无法解析网页。".to_string())??;
     if text.is_empty() {
         return Err(
             "网页没有可读取的文字（可能需要登录，或内容由脚本生成）。可手动填写材料。".into(),
@@ -455,12 +542,17 @@ async fn fetch(address: &str, policy: &Policy) -> Result<Page, String> {
         match step(&url, policy).await? {
             Step::Page(page) => return Ok(page),
             Step::Redirect(next) => {
-                let shown: String = next.as_str().chars().take(200).collect();
                 let next = check_url(next.as_str(), policy)
                     .map_err(|_| "网站跳转到不支持的地址，已停止读取。".to_string())?;
-                if crate::leads::domain_of(next.as_str()) != crate::leads::domain_of(url.as_str()) {
+                // Same host only: shared hosting puts different owners under one domain.
+                let host = |u: &url::Url| {
+                    let h = u.host_str().unwrap_or_default();
+                    h.strip_prefix("www.").unwrap_or(h).to_string()
+                };
+                if host(&next) != host(&url) {
                     return Err(format!(
-                        "网站跳转到另一个网站：{shown}。已停止读取，核对后可直接填写该网址。"
+                        "网站跳转到另一个网站（{}），已停止读取。如需读取，请核对后直接填写该网站的网址。",
+                        next.host_str().unwrap_or_default()
                     ));
                 }
                 url = next;
@@ -470,12 +562,13 @@ async fn fetch(address: &str, policy: &Policy) -> Result<Page, String> {
     Err(format!("网站跳转超过 {MAX_REDIRECTS} 次，已停止读取。"))
 }
 
-/// Reads the page the user asked for, within one overall time limit.
+/// Reads the page the user asked for, within one overall time limit. Pass the result to
+/// [`PageRuntime::complete`] before saving it.
 pub async fn read(
     runtime: &PageRuntime,
     prepared: Prepared,
     address: &str,
-) -> Result<Page, String> {
+) -> Result<Read, String> {
     read_with(runtime, prepared, address, &PUBLIC_WEB).await
 }
 
@@ -484,17 +577,23 @@ async fn read_with(
     prepared: Prepared,
     address: &str,
     policy: &Policy,
-) -> Result<Page, String> {
+) -> Result<Read, String> {
     let Prepared { id, mut cancelled } = prepared;
     let result = tokio::select! {
         biased;
-        _ = &mut cancelled => Err("已取消读取网页。".into()),
+        _ = &mut cancelled => Err(CANCELLED.into()),
         result = tokio::time::timeout(TIMEOUT, fetch(address, policy)) => {
             result.unwrap_or_else(|_| Err("读取网页超时，请稍后重试或手动填写材料。".into()))
         }
     };
-    runtime.finish(id);
-    result
+    match result {
+        // Still active until handed over, so a cancel before saving drops it.
+        Ok(page) => Ok(Read { id, page }),
+        Err(error) => {
+            runtime.finish(id);
+            Err(error)
+        }
+    }
 }
 
 #[cfg(test)]

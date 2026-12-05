@@ -22,6 +22,14 @@ function notReady(status: SearchStatus | null) {
   return "";
 }
 
+/** Widens a selection to whole words and numbers, as citations must not cut them. */
+function wholeWords(text: string, start: number, end: number) {
+  const joins = (c: string | undefined) => !!c && /[A-Za-z0-9]/.test(c);
+  while (start > 0 && joins(text[start - 1]) && joins(text[start])) start--;
+  while (end < text.length && joins(text[end]) && joins(text[end - 1])) end++;
+  return [start, end] as const;
+}
+
 /**
  * Reads one public page for a competitor and quotes its text. Pages are shown as plain
  * text only; nothing on them runs or is followed.
@@ -51,8 +59,14 @@ export function CompetitorPage({
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [status, setStatus] = useState<SearchStatus | null>(null);
+  const [listing, setListing] = useState(true);
   const request = useRef(0);
+  const listRequest = useRef(0);
   const active = useRef(false);
+  const cancelled = useRef(false);
+
+  // The address follows the subject's website when it changes.
+  useEffect(() => setUrl(website), [website]);
 
   useEffect(() => {
     getSearchStatus().then(setStatus, (failure: unknown) =>
@@ -62,29 +76,39 @@ export function CompetitorPage({
 
   // Another subject has its own pages; a read for the old one is cancelled.
   useEffect(() => {
-    const id = ++request.current;
+    request.current += 1;
+    const list = ++listRequest.current;
     setRunning(false);
     setPage(null);
     setHistory([]);
     setExcerpt("");
     setError("");
     setMessage("");
+    setListing(Boolean(name));
     const timer = setTimeout(() => {
       if (!name) return;
       listCompetitorPages({ name, model, company }).then(
-        (list) => {
-          if (id !== request.current) return;
-          setHistory(list);
-          setPage(list[0] ?? null);
+        (saved) => {
+          if (list !== listRequest.current) return;
+          setListing(false);
+          // A page read meanwhile stays first.
+          setHistory((current) => [
+            ...current,
+            ...saved.filter((p) => !current.some((c) => c.id === p.id)),
+          ]);
+          setPage((current) => current ?? saved[0] ?? null);
         },
-        (failure: unknown) =>
-          id === request.current &&
-          setError(`已保存的网页读取失败：${catalogError(failure)}`),
+        (failure: unknown) => {
+          if (list !== listRequest.current) return;
+          setListing(false);
+          setError(`已保存的网页读取失败：${catalogError(failure)}`);
+        },
       );
     }, 300);
     return () => {
       clearTimeout(timer);
       request.current += 1;
+      listRequest.current += 1;
       if (active.current) {
         active.current = false;
         void cancelPageRead().catch(() => false);
@@ -95,6 +119,7 @@ export function CompetitorPage({
   const read = async () => {
     const id = ++request.current;
     active.current = true;
+    cancelled.current = false;
     setRunning(true);
     setError("");
     setMessage("");
@@ -109,7 +134,9 @@ export function CompetitorPage({
       setExcerpt("");
       setMessage("读取完成。请核对是否为同一企业和型号，再选中文字引用。");
     } catch (failure) {
-      if (id === request.current) setError(catalogError(failure));
+      if (id !== request.current) return;
+      if (cancelled.current) setMessage("已取消读取，没有保存这次的网页。");
+      else setError(catalogError(failure));
     } finally {
       if (id === request.current) {
         active.current = false;
@@ -157,11 +184,13 @@ export function CompetitorPage({
             type="button"
             size="sm"
             variant="outline"
-            onClick={() =>
-              void cancelPageRead().catch((failure: unknown) =>
-                setError(`取消失败：${catalogError(failure)}`),
-              )
-            }
+            onClick={() => {
+              cancelled.current = true;
+              void cancelPageRead().catch((failure: unknown) => {
+                cancelled.current = false;
+                setError(`取消失败：${catalogError(failure)}`);
+              });
+            }}
           >
             取消读取
           </Button>
@@ -171,6 +200,16 @@ export function CompetitorPage({
       {message && (
         <p role="status" className="text-sm text-muted-foreground">
           {message}
+        </p>
+      )}
+      {listing && (
+        <p role="status" className="text-sm text-muted-foreground">
+          正在读取已保存的网页…
+        </p>
+      )}
+      {!listing && history.length === 0 && !running && (
+        <p className="text-sm text-muted-foreground">
+          还没有为这个对象读取过网页。
         </p>
       )}
       {history.length > 1 && (
@@ -210,7 +249,7 @@ export function CompetitorPage({
           <Field
             id="competitor-page-text"
             label="网页正文"
-            hint="用鼠标或 Shift + 方向键选中要引用的原文。"
+            hint="用鼠标或 Shift + 方向键选中要引用的原文；只选到半个单词或数字时自动补全。"
           >
             <Textarea
               key={page.id}
@@ -220,7 +259,12 @@ export function CompetitorPage({
               value={page.text}
               onSelect={(e) => {
                 const { value, selectionStart, selectionEnd } = e.currentTarget;
-                setExcerpt(value.slice(selectionStart, selectionEnd).trim());
+                const [from, to] = wholeWords(
+                  value,
+                  selectionStart,
+                  selectionEnd,
+                );
+                setExcerpt(from === to ? "" : value.slice(from, to).trim());
               }}
             />
           </Field>

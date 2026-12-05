@@ -93,7 +93,7 @@ pub(crate) fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
 fn field(value: &str, label: &str, required: bool) -> Result<String, String> {
     let value = value.trim();
     if value.is_empty() && required {
-        return Err(format!("请先填写{label}再搜索。"));
+        return Err(format!("请先填写{label}。"));
     }
     if value.chars().count() > 120 || value.chars().any(char::is_control) {
         return Err(format!("{label}过长或包含无效字符。"));

@@ -227,15 +227,18 @@ export function SearchSettingsCard() {
                     setEnabled(saved.enabled);
                     setReadPages(saved.readPages ?? false);
                   },
-                  `${
-                    enabled
-                      ? "公开搜索已启用，仅在你主动操作时发出查询。"
-                      : "公开搜索已关闭，进行中的搜索测试已取消。"
-                  }${
-                    readPages
-                      ? "网页读取已启用，仅在你主动操作时访问网页。"
-                      : "网页读取已关闭。"
-                  }`,
+                  [
+                    enabled !== status.settings.enabled &&
+                      (enabled
+                        ? "公开搜索已启用，仅在你主动操作时发出查询。"
+                        : "公开搜索已关闭，进行中的搜索测试已取消。"),
+                    readPages !== (status.settings.readPages ?? false) &&
+                      (readPages
+                        ? "网页读取已启用，仅在你主动操作时访问网页。"
+                        : "网页读取已关闭，正在进行的读取已取消。"),
+                  ]
+                    .filter(Boolean)
+                    .join("") || "搜索设置已保存。",
                 );
               }}
             >

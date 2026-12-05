@@ -90,6 +90,8 @@ it("turns page reading on separately from search and without a key", async () =>
     readPages: true,
   });
   expect(await screen.findByText(/网页读取已启用，仅在/)).toBeVisible();
+  // Only what changed is reported.
+  expect(screen.queryByText(/公开搜索已/)).toBeNull();
   expect(screen.getByRole("button", { name: "测试搜索连接" })).toBeDisabled();
 });
 

@@ -43,7 +43,7 @@ pub struct Subject {
     pub name: String,
     pub model: String,
     pub company: String,
-    /// Shown as text only; the app never opens or fetches it.
+    /// Shown as text; it is the default address when the user chooses to read a page.
     pub website: String,
     pub product_id: Option<i64>,
 }
