@@ -87,6 +87,8 @@ export interface LeadCandidate {
   /** Every source the user added, newest first. */
   manualSources: LeadEvidence[];
   customerMatches: CustomerMatch[];
+  /** Target of the newest retained search, not a claim about the company. */
+  searchProfile: LeadCriteria | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -227,6 +229,8 @@ export interface CustomerLink {
 
 export interface LeadReview {
   candidateId: number;
+  /** A stored evaluation could not be read; never use a search target as its replacement. */
+  evaluationError: string | null;
   evaluation: {
     profile: LeadCriteria;
     assessment: Assessment;

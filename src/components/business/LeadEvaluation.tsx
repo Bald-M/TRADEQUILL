@@ -55,7 +55,10 @@ export function LeadEvaluation({
   onChanged: (review: LeadReview) => void;
 }) {
   const [profile, setProfile] = useState<LeadCriteria | null>(
-    review?.evaluation?.profile ?? null,
+    review?.evaluation?.profile ??
+      (review?.evaluationError
+        ? { product: "", country: "", buyerType: "any", exclusions: [] }
+        : null),
   );
   const [rules, setRules] = useState<RuleSet | null>(null);
   const [busy, setBusy] = useState(false);
@@ -187,6 +190,7 @@ export function LeadEvaluation({
       className="min-w-0 space-y-4 rounded-md border bg-muted/30 p-3 text-sm"
     >
       <ErrorNotice message={error} />
+      <ErrorNotice message={review?.evaluationError ?? ""} />
       {message && (
         <p role="status" className="text-muted-foreground">
           {message}

@@ -188,6 +188,8 @@ pub struct StoredEvaluation {
 pub struct LeadReview {
     pub candidate_id: i64,
     pub evaluation: Option<StoredEvaluation>,
+    /// A saved row exists but its payload cannot be read; this is not "never evaluated".
+    pub evaluation_error: Option<String>,
     pub review: Option<Review>,
     /// A model-drafted verification brief the user adopted; kept apart from the
     /// human note and never part of the rule score.
@@ -701,6 +703,15 @@ fn evidence_hash(evidence: &[Evidence]) -> String {
 pub fn default_profile(dir: PathBuf, candidate_id: i64) -> Result<Option<Criteria>, String> {
     let conn = open(dir)?;
     let (domain, _) = all_evidence(&conn, candidate_id)?;
+    Ok(search_profiles(&conn)?.remove(&domain))
+}
+
+/// Read the bounded search history once for a whole candidate list. Newer searches win;
+/// a missing or invalid snapshot leaves the target unknown rather than inferring it.
+pub(super) fn search_profiles(
+    conn: &Connection,
+) -> Result<std::collections::HashMap<String, Criteria>, String> {
+    let mut profiles = std::collections::HashMap::new();
     let mut statement = conn
         .prepare("SELECT criteria,results FROM lead_searches ORDER BY id DESC")
         .map_err(db_error)?;
@@ -709,6 +720,9 @@ pub fn default_profile(dir: PathBuf, candidate_id: i64) -> Result<Option<Criteri
         .map_err(db_error)?;
     for row in rows {
         let (criteria, results) = row.map_err(db_error)?;
+        let criteria = serde_json::from_str::<Criteria>(&criteria)
+            .ok()
+            .and_then(|criteria| super::normalize_criteria(criteria).ok());
         let urls: Vec<String> = serde_json::from_str::<serde_json::Value>(&results)
             .ok()
             .and_then(|v| v.get("results").cloned())
@@ -717,17 +731,19 @@ pub fn default_profile(dir: PathBuf, candidate_id: i64) -> Result<Option<Criteri
             .into_iter()
             .filter_map(|r| r.get("url").and_then(|u| u.as_str()).map(str::to_string))
             .collect();
-        let found = urls.iter().any(|u| {
-            url::Url::parse(u)
+        for url in urls {
+            if let Some(domain) = url::Url::parse(&url)
                 .ok()
                 .and_then(|u| u.host_str().map(registrable))
-                .is_some_and(|d| d == domain)
-        });
-        if found {
-            return Ok(serde_json::from_str(&criteria).ok());
+            {
+                profiles.entry(domain).or_insert_with(|| criteria.clone());
+            }
         }
     }
-    Ok(None)
+    Ok(profiles
+        .into_iter()
+        .filter_map(|(domain, profile)| profile.map(|profile| (domain, profile)))
+        .collect())
 }
 
 pub fn evaluate(dir: PathBuf, candidate_id: i64, profile: Criteria) -> Result<LeadReview, String> {
@@ -761,7 +777,7 @@ pub fn evaluate(dir: PathBuf, candidate_id: i64, profile: Criteria) -> Result<Le
 
 fn review_view(conn: &Connection, candidate_id: i64) -> Result<LeadReview, String> {
     let (_, evidence) = all_evidence(conn, candidate_id)?;
-    let evaluation = conn
+    let saved_evaluation = conn
         .query_row(
             "SELECT profile,evidence_hash,rule_version,result,evaluated_at FROM lead_evaluations
              WHERE candidate_id=?1",
@@ -777,17 +793,19 @@ fn review_view(conn: &Connection, candidate_id: i64) -> Result<LeadReview, Strin
             },
         )
         .optional()
-        .map_err(db_error)?
-        // An unreadable record (e.g. an older rule format) never blocks the lead pool;
-        // it simply shows as not evaluated and can be evaluated again.
-        .and_then(|(profile, hash, version, result, evaluated_at)| {
-            Some(StoredEvaluation {
-                profile: serde_json::from_str(&profile).ok()?,
-                assessment: serde_json::from_str(&result).ok()?,
-                stale: hash != evidence_hash(&evidence) || version != RULE_VERSION,
-                evaluated_at,
-            })
-        });
+        .map_err(db_error)?;
+    let had_evaluation = saved_evaluation.is_some();
+    let evaluation = saved_evaluation.and_then(|(profile, hash, version, result, evaluated_at)| {
+        Some(StoredEvaluation {
+            profile: super::normalize_criteria(serde_json::from_str(&profile).ok()?).ok()?,
+            assessment: serde_json::from_str(&result).ok()?,
+            stale: hash != evidence_hash(&evidence) || version != RULE_VERSION,
+            evaluated_at,
+        })
+    });
+    let evaluation_error = (had_evaluation && evaluation.is_none()).then(|| {
+        "已有评估记录无法读取；原记录与人工复核已保留，请重新确认目标画像后评估。".to_string()
+    });
     let review = conn
         .query_row(
             "SELECT priority,reason,note,updated_at FROM lead_reviews WHERE candidate_id=?1",
@@ -838,6 +856,7 @@ fn review_view(conn: &Connection, candidate_id: i64) -> Result<LeadReview, Strin
     Ok(LeadReview {
         candidate_id,
         evaluation,
+        evaluation_error,
         review,
         brief,
         link: link_of(conn, candidate_id)?,
