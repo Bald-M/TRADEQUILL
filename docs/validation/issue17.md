@@ -31,6 +31,7 @@
 - 在独立临时源码副本中，把本次新增的首批 5 项行为测试放回基点 `9ac51e1`：5 项失败、原有 24 项通过，证明覆盖原问题。
 - 最终前端：`pnpm format:check`、`pnpm build`、`pnpm test` 通过；29 个文件、293 项测试。新增 7 项覆盖复核保存/失败、在途写入、转客户显式确认、采用后的模型要点、收起/切换/忽略，以及慢速来源保存。
 - `cargo fmt --manifest-path src-tauri/Cargo.toml --all --check`、`pnpm check:rust` 通过。
+- 最终串行 `cargo test --manifest-path src-tauri/Cargo.toml --locked` 完整通过：核心 20、运营 13、应用 211 项通过，1 项既有钥匙串测试忽略；PDF 原生进程、故障、超时清理与重试检查通过；全部 doc-tests 通过。
 - `pnpm tauri build --debug --bundles app`：macOS arm64 原生编译及调试 `.app` 生成通过。通过临时 JSON 配置指定独立标识 `com.tradequill.issue17.acceptance`，默认 900×600、最小 900×600；配置没有进入仓库。另一次 1280×820 构建只检查了本机空客户/空线索状态，不能扩展为所有业务流程验收。安装包安装、签名和公证不在本次实测范围。
 
 ## 本次 macOS 原生操作
