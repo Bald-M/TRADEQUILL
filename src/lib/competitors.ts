@@ -391,12 +391,13 @@ export interface CompetitorPage {
 export async function readCompetitorPage(input: {
   subject: SearchSubject;
   url: string;
+  requestId: string;
 }): Promise<CompetitorPage> {
   return invoke<CompetitorPage>("read_competitor_page", { input });
 }
 
-export async function cancelPageRead(): Promise<boolean> {
-  return invoke<boolean>("cancel_page_read");
+export async function cancelPageRead(requestId: string): Promise<boolean> {
+  return invoke<boolean>("cancel_page_read", { requestId });
 }
 
 export async function listCompetitorPages(

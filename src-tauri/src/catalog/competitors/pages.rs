@@ -10,7 +10,7 @@ use super::{
 use crate::{
     ai::generation::is_whole_excerpt,
     catalog::{db_error, open_catalog},
-    pages::Page,
+    pages::{Page, PageRuntime, Read},
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,8 @@ pub struct PageInput {
     pub subject: SubjectInput,
     /// The address the user reviewed; nothing else is visited except same-site redirects.
     pub url: String,
+    /// Generated per UI read; a stale cancellation must not cancel a newer request.
+    pub request_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -44,7 +46,7 @@ pub struct PageSnapshot {
     pub retrieved_at: String,
 }
 
-/// schema 12: text snapshots of pages the user read.
+/// schema 13: text snapshots of pages the user read.
 pub(crate) fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute_batch(
         "CREATE TABLE competitor_pages (
@@ -61,8 +63,31 @@ pub(crate) fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     )
 }
 
-/// Saves a page that was read and returns it with its new id.
+/// The request stays cancellable while waiting for the data gate and staging SQL.
+pub fn record_read(
+    dir: PathBuf,
+    subject: SubjectInput,
+    read: Read,
+    runtime: &PageRuntime,
+) -> Result<PageSnapshot, String> {
+    let result = record_with_commit(dir, subject, read.page(), |tx| {
+        runtime.complete(&read, || tx.commit().map_err(db_error))
+    });
+    runtime.finish(read.id());
+    result
+}
+
+#[cfg(test)]
 pub fn record(dir: PathBuf, subject: SubjectInput, page: Page) -> Result<PageSnapshot, String> {
+    record_with_commit(dir, subject, &page, |tx| tx.commit().map_err(db_error))
+}
+
+fn record_with_commit(
+    dir: PathBuf,
+    subject: SubjectInput,
+    page: &Page,
+    commit: impl FnOnce(Transaction<'_>) -> Result<(), String>,
+) -> Result<PageSnapshot, String> {
     let mut conn = open_catalog(dir)?;
     let tx = conn.transaction().map_err(db_error)?;
     tx.execute(
@@ -89,7 +114,7 @@ pub fn record(dir: PathBuf, subject: SubjectInput, page: Page) -> Result<PageSna
     )
     .map_err(db_error)?;
     let snapshot = read(&tx, id)?.ok_or("网页保存失败。")?;
-    tx.commit().map_err(db_error)?;
+    commit(tx)?;
     Ok(snapshot)
 }
 

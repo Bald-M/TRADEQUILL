@@ -37,7 +37,7 @@ pub struct Page {
 #[derive(Default)]
 struct State {
     next_id: u64,
-    active: Option<(u64, oneshot::Sender<()>)>,
+    active: Option<(u64, String, oneshot::Sender<()>)>,
 }
 
 /// One page at a time; changing the setting cancels it.
@@ -59,18 +59,43 @@ pub struct Read {
     page: Page,
 }
 
+impl Read {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+    pub fn page(&self) -> &Page {
+        &self.page
+    }
+}
+
 impl PageRuntime {
-    pub fn cancel(&self) -> Result<bool, String> {
+    /// UI cancellation belongs to one request; settings changes intentionally cancel any read.
+    pub fn cancel(&self, request_id: Option<&str>) -> Result<bool, String> {
         let mut state = self.0.lock().map_err(|_| BUSY)?;
+        if request_id.is_some_and(|expected| {
+            !state
+                .active
+                .as_ref()
+                .is_some_and(|(_, actual, _)| expected == actual)
+        }) {
+            return Ok(false);
+        }
         // A read that already finished is dropped by `complete`, so this still counts.
-        Ok(state.active.take().is_some_and(|(_, tx)| {
+        Ok(state.active.take().is_some_and(|(_, _, tx)| {
             let _ = tx.send(());
             true
         }))
     }
 
     /// Checks the setting before anything is resolved or sent.
-    pub fn prepare(&self, dir: &Path) -> Result<Prepared, String> {
+    pub fn prepare(&self, dir: &Path, request_id: &str) -> Result<Prepared, String> {
+        if request_id.is_empty()
+            || request_id.len() > 100
+            || !request_id.is_ascii()
+            || request_id.chars().any(char::is_control)
+        {
+            return Err("网页请求编号无效，请重新发起读取。".into());
+        }
         let mut state = self.0.lock().map_err(|_| BUSY)?;
         if state.active.is_some() {
             return Err("已有网页正在读取，请等待完成或先取消。".into());
@@ -81,23 +106,32 @@ impl PageRuntime {
         let id = state.next_id;
         state.next_id = state.next_id.wrapping_add(1);
         let (tx, cancelled) = oneshot::channel();
-        state.active = Some((id, tx));
+        state.active = Some((id, request_id.to_string(), tx));
         Ok(Prepared { id, cancelled })
     }
 
-    /// Hands over a finished read for saving; a read cancelled meanwhile is dropped.
-    pub fn complete(&self, read: Read) -> Result<Page, String> {
+    /// Linearizes cancellation with the final database commit, after all staging work.
+    pub fn complete<T>(
+        &self,
+        read: &Read,
+        commit: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
         let mut state = self.0.lock().map_err(|_| BUSY)?;
-        if !state.active.as_ref().is_some_and(|(a, _)| *a == read.id) {
+        if !state
+            .active
+            .as_ref()
+            .is_some_and(|(id, _, _)| *id == read.id)
+        {
             return Err(CANCELLED.into());
         }
+        let result = commit();
         state.active = None;
-        Ok(read.page)
+        result
     }
 
-    fn finish(&self, id: u64) {
+    pub(crate) fn finish(&self, id: u64) {
         if let Ok(mut state) = self.0.lock() {
-            if state.active.as_ref().is_some_and(|(a, _)| *a == id) {
+            if state.active.as_ref().is_some_and(|(a, _, _)| *a == id) {
                 state.active = None;
             }
         }

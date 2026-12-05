@@ -328,7 +328,7 @@ fn reading_is_off_by_default_single_and_cancellable() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = PageRuntime::default();
     assert!(runtime
-        .prepare(dir.path())
+        .prepare(dir.path(), "test-read")
         .err()
         .unwrap()
         .contains("未启用"));
@@ -340,7 +340,7 @@ fn reading_is_off_by_default_single_and_cancellable() {
         },
     )
     .unwrap();
-    assert!(runtime.prepare(dir.path()).is_err());
+    assert!(runtime.prepare(dir.path(), "test-read").is_err());
     crate::search::save_settings(
         dir.path(),
         crate::search::SearchSettings {
@@ -349,13 +349,13 @@ fn reading_is_off_by_default_single_and_cancellable() {
         },
     )
     .unwrap();
-    let prepared = runtime.prepare(dir.path()).unwrap();
+    let prepared = runtime.prepare(dir.path(), "test-read").unwrap();
     assert!(runtime
-        .prepare(dir.path())
+        .prepare(dir.path(), "test-read")
         .err()
         .unwrap()
         .contains("正在读取"));
-    assert!(runtime.cancel().unwrap());
+    assert!(runtime.cancel(None).unwrap());
     // Cancelled before it starts: nothing is contacted.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -371,13 +371,13 @@ fn reading_is_off_by_default_single_and_cancellable() {
     assert!(listener.accept().is_err());
 
     // A refused address frees the channel for the next read.
-    let prepared = runtime.prepare(dir.path()).unwrap();
+    let prepared = runtime.prepare(dir.path(), "test-read").unwrap();
     assert!(
         tauri::async_runtime::block_on(read(&runtime, prepared, "https://localhost/")).is_err()
     );
     // A finished read stays active until handed over, so a cancel before saving drops it.
     let (addr, server) = serve(vec![html("<p>done</p>")]);
-    let prepared = runtime.prepare(dir.path()).unwrap();
+    let prepared = runtime.prepare(dir.path(), "test-read").unwrap();
     let done = tauri::async_runtime::block_on(read_with(
         &runtime,
         prepared,
@@ -387,11 +387,15 @@ fn reading_is_off_by_default_single_and_cancellable() {
     .ok()
     .unwrap();
     server.join().unwrap();
-    assert!(runtime.prepare(dir.path()).is_err());
-    assert!(runtime.cancel().unwrap());
-    assert!(runtime.complete(done).err().unwrap().contains("已取消"));
+    assert!(runtime.prepare(dir.path(), "test-read").is_err());
+    assert!(runtime.cancel(None).unwrap());
+    assert!(runtime
+        .complete(&done, || Ok(done.page().clone()))
+        .err()
+        .unwrap()
+        .contains("已取消"));
     let (addr, server) = serve(vec![html("<p>done</p>")]);
-    let prepared = runtime.prepare(dir.path()).unwrap();
+    let prepared = runtime.prepare(dir.path(), "test-read").unwrap();
     let done = tauri::async_runtime::block_on(read_with(
         &runtime,
         prepared,
@@ -400,8 +404,14 @@ fn reading_is_off_by_default_single_and_cancellable() {
     ))
     .unwrap();
     server.join().unwrap();
-    assert_eq!(runtime.complete(done).unwrap().text, "done");
-    assert!(runtime.prepare(dir.path()).is_ok());
+    assert_eq!(
+        runtime
+            .complete(&done, || Ok(done.page().clone()))
+            .unwrap()
+            .text,
+        "done"
+    );
+    assert!(runtime.prepare(dir.path(), "test-read").is_ok());
 }
 
 #[test]
@@ -499,4 +509,84 @@ fn redirects_stay_on_the_same_host_even_on_shared_hosting() {
         "{error}"
     );
     assert!(server.join().unwrap(), "the other host was contacted");
+}
+
+#[test]
+fn an_old_cancel_cannot_cancel_a_new_request() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::search::save_settings(
+        dir.path(),
+        crate::search::SearchSettings {
+            enabled: false,
+            read_pages: true,
+        },
+    )
+    .unwrap();
+    let runtime = PageRuntime::default();
+    assert!(runtime.prepare(dir.path(), "").is_err());
+    let old = runtime.prepare(dir.path(), "old-read").unwrap();
+    assert!(runtime.cancel(Some("old-read")).unwrap());
+    let next = runtime.prepare(dir.path(), "new-read").unwrap();
+    assert!(!runtime.cancel(Some("old-read")).unwrap());
+    runtime.finish(old.id);
+    assert!(runtime.prepare(dir.path(), "third-read").is_err());
+    assert!(runtime.cancel(Some("new-read")).unwrap());
+    runtime.finish(next.id);
+}
+
+#[test]
+fn cancellation_while_waiting_for_the_database_rolls_back_the_snapshot() {
+    use std::sync::{mpsc, Arc};
+    let dir = tempfile::tempdir().unwrap();
+    crate::storage::initialize(dir.path().to_path_buf()).unwrap();
+    crate::search::save_settings(
+        dir.path(),
+        crate::search::SearchSettings {
+            enabled: false,
+            read_pages: true,
+        },
+    )
+    .unwrap();
+    let runtime = Arc::new(PageRuntime::default());
+    let prepared = runtime.prepare(dir.path(), "waiting-for-db").unwrap();
+    let (addr, server) = serve(vec![html("<p>saved only after commit</p>")]);
+    let done = tauri::async_runtime::block_on(read_with(
+        &runtime,
+        prepared,
+        &format!("http://shop.example.com:{}/", addr.port()),
+        &local(addr),
+    ))
+    .unwrap();
+    server.join().unwrap();
+    let mut conn = rusqlite::Connection::open(dir.path().join("tradequill.sqlite3")).unwrap();
+    let hold = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let runtime_for_save = runtime.clone();
+    let data_dir = dir.path().to_path_buf();
+    let (started, waiting) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        started.send(()).unwrap();
+        crate::catalog::competitors::pages::record_read(
+            data_dir,
+            crate::catalog::competitors::search::SubjectInput {
+                name: "Synthetic competitor".into(),
+                model: String::new(),
+                company: String::new(),
+            },
+            done,
+            &runtime_for_save,
+        )
+    });
+    waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(runtime.cancel(Some("waiting-for-db")).unwrap());
+    hold.commit().unwrap();
+    assert!(worker.join().unwrap().unwrap_err().contains("已取消"));
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM competitor_pages", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert!(runtime.prepare(dir.path(), "retry-after-cancel").is_ok());
 }

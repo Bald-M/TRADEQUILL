@@ -727,7 +727,7 @@ async fn save_search_settings(
             .update(|| search::save_settings(&dir, input))?;
         // A page being read was allowed by the old setting.
         if !saved.read_pages {
-            handle.state::<pages::PageRuntime>().cancel()?;
+            handle.state::<pages::PageRuntime>().cancel(None)?;
         }
         Ok(saved)
     })
@@ -936,23 +936,39 @@ async fn read_competitor_page(
 ) -> Result<catalog::competitors::pages::PageSnapshot, String> {
     let subject = input.subject.checked()?;
     let handle = app.clone();
+    let request_id = input.request_id.clone();
     let prepared = settings_blocking(&app, move |dir| {
-        handle.state::<pages::PageRuntime>().prepare(&dir)
+        handle
+            .state::<pages::PageRuntime>()
+            .prepare(&dir, &request_id)
     })
     .await?;
     let read = pages::read(&runtime, prepared, &input.url).await?;
-    // A cancel that arrived while the page was being read drops it here.
-    let page = runtime.complete(read)?;
-    catalog_task(app, move |dir| {
-        catalog::competitors::pages::record(dir, subject, page)
+    let read_id = read.id();
+    let handle = app.clone();
+    let result = catalog_task(app, move |dir| {
+        catalog::competitors::pages::record_read(
+            dir,
+            subject,
+            read,
+            &handle.state::<pages::PageRuntime>(),
+        )
     })
-    .await
+    .await;
+    // Also release the request if the data gate refused the task before its closure ran.
+    runtime.finish(read_id);
+    result
 }
 
 #[tauri::command]
-async fn cancel_page_read(app: tauri::AppHandle) -> Result<bool, String> {
+async fn cancel_page_read(app: tauri::AppHandle, request_id: String) -> Result<bool, String> {
     let handle = app.clone();
-    settings_blocking(&app, move |_| handle.state::<pages::PageRuntime>().cancel()).await
+    settings_blocking(&app, move |_| {
+        handle
+            .state::<pages::PageRuntime>()
+            .cancel(Some(&request_id))
+    })
+    .await
 }
 
 #[tauri::command]

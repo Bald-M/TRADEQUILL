@@ -68,7 +68,7 @@ export function CompetitorPage({
   const [listing, setListing] = useState(true);
   const request = useRef(0);
   const listRequest = useRef(0);
-  const active = useRef(false);
+  const active = useRef<string | null>(null);
   const cancelled = useRef(false);
 
   const websiteRef = useRef(website);
@@ -118,15 +118,17 @@ export function CompetitorPage({
       request.current += 1;
       listRequest.current += 1;
       if (active.current) {
-        active.current = false;
-        void cancelPageRead().catch(() => false);
+        const requestId = active.current;
+        active.current = null;
+        void cancelPageRead(requestId).catch(() => false);
       }
     };
   }, [name, model, company]);
 
   const read = async () => {
     const id = ++request.current;
-    active.current = true;
+    const requestId = crypto.randomUUID();
+    active.current = requestId;
     cancelled.current = false;
     setRunning(true);
     setError("");
@@ -135,6 +137,7 @@ export function CompetitorPage({
       const next = await readCompetitorPage({
         subject: { name, model, company },
         url,
+        requestId,
       });
       if (id !== request.current) return;
       setPage(next);
@@ -150,7 +153,7 @@ export function CompetitorPage({
       else setError(catalogError(failure));
     } finally {
       if (id === request.current) {
-        active.current = false;
+        active.current = null;
         setRunning(false);
       }
     }
@@ -196,8 +199,11 @@ export function CompetitorPage({
             size="sm"
             variant="outline"
             onClick={() => {
+              const requestId = active.current;
+              if (!requestId) return;
               cancelled.current = true;
-              void cancelPageRead().catch((failure: unknown) => {
+              void cancelPageRead(requestId).catch((failure: unknown) => {
+                if (active.current !== requestId) return;
                 cancelled.current = false;
                 setError(`取消失败：${catalogError(failure)}`);
               });

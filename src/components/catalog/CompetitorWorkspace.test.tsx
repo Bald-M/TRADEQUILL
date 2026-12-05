@@ -522,6 +522,7 @@ describe("CompetitorWorkspace", { timeout: 15_000 }, () => {
       const button = screen.getByRole("button", { name: "读取网页" });
       await userEvent.click(button);
       expect(api.readCompetitorPage).toHaveBeenCalledWith({
+        requestId: expect.any(String),
         subject: { name: "竞品 A", model: "A-500", company: "" },
         url: page.url,
       });
