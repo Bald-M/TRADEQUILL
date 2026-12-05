@@ -32,6 +32,7 @@ import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { CustomerWorkspace } from "@/components/business/CustomerWorkspace";
 import { LeadWorkspace } from "@/components/business/LeadWorkspace";
+import { ConversationWorkspace } from "@/components/business/ConversationWorkspace";
 import { FollowUpWorkspace } from "@/components/business/FollowUpWorkspace";
 import { CatalogWorkspace } from "@/components/catalog/CatalogWorkspace";
 import { AiSettingsCard } from "@/components/settings/AiSettingsCard";
@@ -118,9 +119,9 @@ function Workspace() {
   const [importState, setImportState] = useState<ImportState>({
     kind: "idle",
   });
-  const [customerSection, setCustomerSection] = useState<"records" | "leads">(
-    "records",
-  );
+  const [customerSection, setCustomerSection] = useState<
+    "records" | "leads" | "conversation"
+  >("records");
   const [businessSection, setBusinessSection] = useState<
     "followups" | "commerce"
   >("followups");
@@ -642,6 +643,17 @@ function Workspace() {
                 >
                   线索智搜
                 </Button>
+                <Button
+                  variant={
+                    customerSection === "conversation" ? "default" : "outline"
+                  }
+                  aria-current={
+                    customerSection === "conversation" ? "page" : undefined
+                  }
+                  onClick={() => setCustomerSection("conversation")}
+                >
+                  沟通分析
+                </Button>
               </nav>
               {/* Both stay mounted so switching sections keeps drafts and in-flight searches. */}
               <div hidden={customerSection !== "records"}>
@@ -654,6 +666,9 @@ function Workspace() {
               </div>
               <div hidden={customerSection !== "leads"}>
                 <LeadWorkspace />
+              </div>
+              <div hidden={customerSection !== "conversation"}>
+                <ConversationWorkspace snapshot={business.data} />
               </div>
             </div>
           )}
