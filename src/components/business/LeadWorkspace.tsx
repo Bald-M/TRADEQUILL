@@ -72,6 +72,8 @@ export function LeadWorkspace() {
   const [poolTab, setPoolTab] = useState<CandidateStatus>("saved");
   const [poolFilter, setPoolFilter] = useState("");
   const [reviews, setReviews] = useState<Map<number, LeadReview>>(new Map());
+  const [reviewsLoaded, setReviewsLoaded] = useState(false);
+  const [reviewsError, setReviewsError] = useState("");
   const [gradeFilter, setGradeFilter] = useState<
     Grade | "none" | "pending" | ""
   >("");
@@ -104,14 +106,19 @@ export function LeadWorkspace() {
       listLeadSearches(),
       listLeadCandidates(),
       // Evaluations are secondary: a failure must not hide the pool itself.
-      listLeadReviews().catch(() => null),
+      listLeadReviews().then(
+        (value) => ({ value, error: "" }),
+        (failure) => ({ value: null, error: catalogError(failure) }),
+      ),
     ]);
     // A slower, older refresh must not replace newer lists or a just-saved evaluation.
     if (request !== listRequest.current) return;
     setHistory(nextHistory);
     setPool(nextPool);
-    if (nextReviews)
-      setReviews(new Map(nextReviews.map((r) => [r.candidateId, r])));
+    setReviewsLoaded(nextReviews.value !== null);
+    setReviewsError(nextReviews.error);
+    if (nextReviews.value)
+      setReviews(new Map(nextReviews.value.map((r) => [r.candidateId, r])));
   }, []);
 
   useEffect(() => {
@@ -262,7 +269,9 @@ export function LeadWorkspace() {
   ];
   const visiblePool = (pool ?? []).filter((c) => {
     const review = reviews.get(c.id);
-    const profile = review?.evaluation?.profile ?? c.searchProfile;
+    const profile = reviewsLoaded
+      ? (review?.evaluation?.profile ?? c.searchProfile)
+      : null;
     const assessment = review?.evaluation?.assessment;
     const grade = assessment?.grade;
     const pending = Boolean(
@@ -274,6 +283,14 @@ export function LeadWorkspace() {
     if (c.id === expanded && c.status === poolTab) return true;
     return (
       c.status === poolTab &&
+      (reviewsLoaded ||
+        !(
+          gradeFilter ||
+          priorityFilter ||
+          profileProduct.trim() ||
+          profileCountry ||
+          profileBuyer
+        )) &&
       `${c.name} ${c.domain}`
         .toLowerCase()
         .includes(poolFilter.trim().toLowerCase()) &&
@@ -688,6 +705,28 @@ export function LeadWorkspace() {
         <p className="text-xs leading-5 text-muted-foreground">
           按最近一次已保存评估的画像筛选（包括已过期评估）；未评估时使用最近保留的搜索目标。两者都没有时不猜测画像，启用目标筛选后不匹配。这是搜索或评估的目标，不代表企业实际产品、所在国家或买家身份。正在编辑的线索保持显示，收起后应用筛选。
         </p>
+        {reviewsError && (
+          <div
+            role="alert"
+            className="space-y-2 rounded-md border border-destructive/30 p-3 text-sm"
+          >
+            <p>
+              评估信息读取失败：{reviewsError}
+              。评估状态尚未确认，分级、优先级和目标条件筛选暂不可用；不会改用搜索目标替代已保存的评估。线索仍可查看。
+            </p>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                void refreshLists().catch((failure) =>
+                  setError(catalogError(failure)),
+                )
+              }
+            >
+              重试读取线索与评估
+            </Button>
+          </div>
+        )}
         {pool === null ? (
           !error && (
             <p role="status" className="text-sm text-muted-foreground">

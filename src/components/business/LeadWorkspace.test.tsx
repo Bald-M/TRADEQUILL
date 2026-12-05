@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as leads from "@/lib/leads";
@@ -841,4 +841,55 @@ it("keeps a draft visible when target filters exclude it, then applies filters a
   await user.click(screen.getByRole("button", { name: "放弃并离开" }));
   expect(screen.getByText("没有符合检索条件的线索。")).toBeVisible();
   expect(screen.queryByLabelText("人工备注")).not.toBeInTheDocument();
+});
+
+it("does not replace an unreadable evaluation with a different search target and can retry without losing filters", async () => {
+  const user = userEvent.setup();
+  vi.mocked(leads.getLeadCountries).mockResolvedValue([
+    ["DE", "Germany"],
+    ["GB", "United Kingdom"],
+  ]);
+  vi.mocked(leads.listLeadCandidates).mockResolvedValue([
+    {
+      ...candidate,
+      searchProfile: {
+        product: "vacuum flask",
+        country: "GB",
+        buyerType: "importer",
+        exclusions: [],
+      },
+    },
+  ]);
+  vi.mocked(leads.listLeadReviews)
+    .mockRejectedValueOnce("评估读取失败")
+    .mockResolvedValueOnce([
+      profileReview(candidate.id, {
+        product: "vacuum flask",
+        country: "DE",
+        buyerType: "importer",
+        exclusions: [],
+      }),
+    ]);
+  render(<LeadWorkspace />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "评估状态尚未确认",
+  );
+  await chooseSelectOption("按目标国家筛选", "United Kingdom（GB）");
+  expect(
+    screen.queryByText(/^alpha-trading\.de · 1 条来源/),
+  ).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "重试读取线索与评估" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument(),
+  );
+  expect(
+    screen.getByRole("combobox", { name: "按目标国家筛选" }),
+  ).toHaveTextContent("United Kingdom（GB）");
+  expect(
+    screen.queryByText(/^alpha-trading\.de · 1 条来源/),
+  ).not.toBeInTheDocument();
+  await chooseSelectOption("按目标国家筛选", "Germany（DE）");
+  expect(
+    await screen.findByText(/^alpha-trading\.de · 1 条来源/),
+  ).toBeVisible();
 });
