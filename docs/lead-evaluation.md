@@ -102,11 +102,12 @@
 - schema 9 在同一迁移事务中追加三张表：`lead_evaluations`、`lead_reviews`、`lead_customer_links`。schema 10 再追加 `lead_briefs`，保存采用的模型核实要点。都不改动已有表。
 - 只开放专用 IPC：`lead_rules`、`lead_default_profile`、`evaluate_lead`、`list_lead_reviews`、`add_lead_source`、`delete_lead_source`、`save_lead_review`、`preview_lead_conversion`、`convert_lead`，以及模型核实要点的 `generate_lead_brief`、`save_lead_brief`、`clear_lead_brief`。
 - 客户的新增校验抽成一个共用函数，与客户表单的规则完全一致。
+- macOS Apple Silicon 已完成合成固定案例的原生复验，包括人工复核、显式转客户、目标筛选及损坏评估恢复，见[线索验收](validation/issue22.md)与[#17 证据](validation/issue17.md)；不代表真实来源或模型效果验收。
 - 尚未完成：
   - 只有企业、没有联系人的客户模型调整（目前用「联系人未知」作为标记）；
   - 真实 Brave 数据下的评估效果验证；
   - 模型核实要点的真实服务效果验收（自动测试使用本机回环模拟）；
-  - 桌面与 Windows 验收。
+  - Windows 原生桌面验收。
 
 ## 升级与回退
 
