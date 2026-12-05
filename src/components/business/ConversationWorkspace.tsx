@@ -209,7 +209,15 @@ export function ConversationWorkspace({
           // The inquiry's own content counts too: editing it asks for a new review.
           contextKey={JSON.stringify([
             sent,
-            sent.includeInquiry ? inquiry : null,
+            sent.includeInquiry && inquiry
+              ? [
+                  inquiry.receivedOn,
+                  inquiry.source,
+                  inquiry.country,
+                  inquiry.products,
+                  inquiry.content,
+                ]
+              : null,
           ])}
           catalogVersion={noCatalogVersion}
           disabled={tooLong}

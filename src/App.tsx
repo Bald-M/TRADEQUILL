@@ -256,7 +256,7 @@ function Workspace() {
     setCommerceLoading(false);
     setCommerceRoute({ kind: "products" });
     setBusinessSection("followups");
-    // Links in an unsent conversation pointed into the old database.
+    // Its links pointed into the old database, so the whole in-memory draft goes.
     rememberConversation(emptyConversation());
     retry();
   }, [retry]);

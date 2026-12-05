@@ -145,6 +145,9 @@ fn rejects_invented_quotes_numbers_and_malformed_output() {
     budget["confirmed"][0] =
         serde_json::json!({"kind":"budget","text":"价格待定","quote":"Black."});
     assert!(parse(&p, &ctx, &reply(&budget)).is_err());
+    // A vague amount backed by an unrelated number is not confirmed either.
+    budget["confirmed"][0] = serde_json::json!({"kind":"quantity","text":"客户需要大批量","quote":"Delivery before 2027-03-01"});
+    assert!(parse(&p, &ctx, &reply(&budget)).is_err());
     // Chinese numerals are numbers too.
     for (path, value) in [
         ("/confirmed/1/text", "五千件"),

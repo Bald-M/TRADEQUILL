@@ -292,9 +292,10 @@ fn parse(plan: &TestPlan, context: &ConversationContext, raw: &str) -> Result<Pr
                     .into_iter()
                     .find(|q| !quote.contains(q.as_str()))
             });
+        let states_amount = |t: &str| !numbers(t).is_empty() || !chinese_quantities(t).is_empty();
+        // A quantity or price is confirmed only by an amount the customer stated.
         let needs_number = matches!(item.kind, Kind::Quantity | Kind::Budget)
-            && in_quote.is_empty()
-            && chinese_quantities(&quote).is_empty();
+            && !(states_amount(&text) && states_amount(&quote));
         if unsupported.is_some() || needs_number {
             return Err(format!(
                 "模型的已确认{}「{}」与所引原文不符，已拒绝整个结果；对话未更改。",
