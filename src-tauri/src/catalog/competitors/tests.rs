@@ -411,6 +411,7 @@ fn schema_six_upgrades_to_seven_and_keeps_answers() {
     let db = dir.path().join("tradequill.sqlite3");
     {
         let conn = rusqlite::Connection::open(&db).unwrap();
+        crate::storage::drop_ops_tables(&conn);
         conn.execute_batch(
             "DROP TABLE competitor_searches; DROP TABLE lead_briefs; DROP TABLE lead_customer_links; DROP TABLE lead_reviews; DROP TABLE lead_evaluations; DROP TABLE lead_searches; DROP TABLE lead_candidates; DROP TABLE competitor_reports;
              INSERT INTO knowledge_answers(request_key,payload_hash,data)
@@ -424,10 +425,10 @@ fn schema_six_upgrades_to_seven_and_keeps_answers() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 11);
+    assert_eq!(version, 12);
     assert!(serde_json::to_string(&status)
         .unwrap()
-        .contains("\"schemaVersion\":11"));
+        .contains("\"schemaVersion\":12"));
     let answers: i64 = conn
         .query_row("SELECT count(*) FROM knowledge_answers", [], |r| r.get(0))
         .unwrap();
@@ -936,6 +937,7 @@ fn schema_ten_upgrades_to_eleven_and_keeps_reports() {
     let db = dir.path().join("tradequill.sqlite3");
     {
         let conn = rusqlite::Connection::open(&db).unwrap();
+        crate::storage::drop_ops_tables(&conn);
         conn.execute_batch("DROP TABLE competitor_searches; PRAGMA user_version = 10;")
             .unwrap();
     }
@@ -945,7 +947,7 @@ fn schema_ten_upgrades_to_eleven_and_keeps_reports() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 11);
+    assert_eq!(version, 12);
     assert_eq!(list_reports(dir.path().into()).unwrap().len(), 1);
     assert!(search::list(dir.path().into()).unwrap().is_empty());
 }
