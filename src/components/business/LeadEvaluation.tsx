@@ -41,12 +41,14 @@ import {
 /** Evaluation, human review and customer conversion for one saved lead. */
 export function LeadEvaluation({
   candidate,
+  blocked = false,
   review,
   countries,
   onCandidate,
   onChanged,
 }: {
   candidate: LeadCandidate;
+  blocked?: boolean;
   review: LeadReview | null;
   countries: [string, string][];
   onCandidate: (candidate: LeadCandidate) => void;
@@ -102,14 +104,16 @@ export function LeadEvaluation({
     setMessage("");
     try {
       const next = await work();
-      if (current !== request.current) return;
+      if (current !== request.current) return false;
       onChanged(next);
       setMessage(label);
+      return true;
     } catch (failure) {
       if (current === request.current) setError(catalogError(failure));
     } finally {
       if (current === request.current) setBusy(false);
     }
+    return false;
   };
 
   const openPreview = async () => {
@@ -128,6 +132,48 @@ export function LeadEvaluation({
     }
   };
 
+  const savedReview = review?.review;
+  const resetReview = () => {
+    setPriority(savedReview?.priority ?? "normal");
+    setReason(savedReview?.reason ?? "");
+    setNote(savedReview?.note ?? "");
+  };
+  const saveReview = () =>
+    act("人工复核已保存。", async () => {
+      const next = await saveLeadReview(candidate.id, {
+        priority,
+        reason,
+        note,
+      });
+      setPriority(next.review?.priority ?? "normal");
+      setReason(next.review?.reason ?? "");
+      setNote(next.review?.note ?? "");
+      return next;
+    });
+  useUnsavedChanges({
+    dirty:
+      priority !== (savedReview?.priority ?? "normal") ||
+      reason !== (savedReview?.reason ?? "") ||
+      note !== (savedReview?.note ?? ""),
+    busy: busy || modelBusy,
+    save: saveReview,
+    discard: resetReview,
+  });
+  useUnsavedChanges({
+    dirty:
+      !link &&
+      draft !== null &&
+      preview !== null &&
+      JSON.stringify(draft) !== JSON.stringify(preview.draft),
+    busy,
+    // Customer creation always requires its own explicit confirmation, even on navigation.
+    save: async () => {
+      setError("请先核对转客户预览并点击「确认创建客户」，或选择放弃并离开。");
+      return false;
+    },
+    discard: () => setDraft(preview?.draft ?? null),
+  });
+
   const profileChanged =
     profile !== null &&
     evaluation !== null &&
@@ -136,7 +182,10 @@ export function LeadEvaluation({
       profile.buyerType !== evaluation.profile.buyerType);
 
   return (
-    <div className="space-y-4 rounded-md border bg-muted/30 p-3 text-sm">
+    <fieldset
+      disabled={blocked}
+      className="min-w-0 space-y-4 rounded-md border bg-muted/30 p-3 text-sm"
+    >
       <ErrorNotice message={error} />
       {message && (
         <p role="status" className="text-muted-foreground">
@@ -144,7 +193,11 @@ export function LeadEvaluation({
         </p>
       )}
 
-      <section aria-label="目标客户画像" className="space-y-3">
+      <fieldset
+        disabled={busy || modelBusy}
+        aria-label="目标客户画像"
+        className="space-y-3"
+      >
         <p className="font-medium">目标客户画像</p>
         {profile ? (
           <div className="grid gap-3 lg:grid-cols-3">
@@ -245,7 +298,7 @@ export function LeadEvaluation({
             <p>评估只看企业业务匹配，不是成交概率，也不是信用评分。</p>
           </div>
         )}
-      </section>
+      </fieldset>
 
       <ManualSources
         candidate={candidate}
@@ -329,7 +382,11 @@ export function LeadEvaluation({
         </section>
       )}
 
-      <section aria-label="人工复核" className="space-y-2">
+      <fieldset
+        disabled={busy || modelBusy}
+        aria-label="人工复核"
+        className="space-y-2"
+      >
         <p className="font-medium">人工复核（与规则结果分开保存）</p>
         <div className="grid gap-3 lg:grid-cols-2">
           <div className="space-y-1.5">
@@ -375,15 +432,11 @@ export function LeadEvaluation({
           size="sm"
           variant="outline"
           disabled={busy || modelBusy}
-          onClick={() =>
-            void act("人工复核已保存。", () =>
-              saveLeadReview(candidate.id, { priority, reason, note }),
-            )
-          }
+          onClick={() => void saveReview()}
         >
           保存人工复核
         </Button>
-      </section>
+      </fieldset>
 
       {review?.evaluation && (
         <LeadBrief
@@ -397,7 +450,11 @@ export function LeadEvaluation({
         />
       )}
 
-      <section aria-label="转为客户" className="space-y-2">
+      <fieldset
+        disabled={busy || modelBusy}
+        aria-label="转为客户"
+        className="space-y-2"
+      >
         <p className="font-medium">转为客户</p>
         {link ? (
           <p role="status">
@@ -502,8 +559,8 @@ export function LeadEvaluation({
             </Button>
           </div>
         )}
-      </section>
-    </div>
+      </fieldset>
+    </fieldset>
   );
 }
 
@@ -525,7 +582,7 @@ function ManualSources({
   change: (
     label: string,
     work: () => Promise<LeadSourceChange>,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
 }) {
   const [draft, setDraft] = useState(emptySource);
   const [deleting, setDeleting] = useState("");
@@ -619,7 +676,7 @@ function ManualSources({
         <summary ref={summary} className="cursor-pointer text-sm font-medium">
           补充一条来源
         </summary>
-        <div className="mt-3 space-y-3">
+        <fieldset disabled={busy || saving} className="mt-3 space-y-3">
           <div className="grid gap-3 lg:grid-cols-3">
             <Field id={`${id}-title`} label="来源名称">
               <Input
@@ -669,7 +726,7 @@ function ManualSources({
           >
             保存补充来源
           </Button>
-        </div>
+        </fieldset>
       </details>
     </section>
   );
@@ -703,7 +760,7 @@ function LeadBrief({
   /** A brief is being generated; saving or clearing waits for it. */
   modelBusy: boolean;
   onBusy: (busy: boolean) => void;
-  act: (label: string, work: () => Promise<LeadReview>) => Promise<void>;
+  act: (label: string, work: () => Promise<LeadReview>) => Promise<boolean>;
 }) {
   const saved = review.brief;
   const [adopted, setAdopted] = useState<Adopted | null>(null);
@@ -715,9 +772,29 @@ function LeadBrief({
   }, [saved?.body, saved?.updatedAt]);
 
   const evaluation = review.evaluation;
-  if (!evaluation) return null;
   const shown = adopted ?? saved;
   const changed = adopted !== null || text !== (saved?.body ?? "");
+  const save = async () => {
+    if (!shown) return false;
+    return act("模型核实要点已保存。", () =>
+      saveLeadBrief(candidateId, {
+        body: text,
+        generation: shown.generation,
+        evaluatedAt: shown.evaluatedAt,
+        adoptedDigest: adopted?.adoptedDigest ?? null,
+      }),
+    );
+  };
+  useUnsavedChanges({
+    dirty: changed,
+    busy: busy || modelBusy,
+    save,
+    discard: () => {
+      setAdopted(null);
+      setText(saved?.body ?? "");
+    },
+  });
+  if (!evaluation) return null;
 
   return (
     <section aria-label="模型核实要点" className="space-y-2">
@@ -744,6 +821,7 @@ function LeadBrief({
           )}
           <Textarea
             aria-label="模型核实要点内容"
+            disabled={busy || modelBusy}
             rows={8}
             value={text}
             onChange={(e) => setText(e.target.value)}
@@ -753,17 +831,7 @@ function LeadBrief({
               size="sm"
               variant="outline"
               disabled={busy || modelBusy || !changed || !text.trim()}
-              onClick={() =>
-                void act("模型核实要点已保存。", () =>
-                  saveLeadBrief(candidateId, {
-                    body: text,
-                    generation: shown.generation,
-                    evaluatedAt: shown.evaluatedAt,
-                    // Saving edits keeps the digest of what was adopted.
-                    adoptedDigest: adopted?.adoptedDigest ?? null,
-                  }),
-                )
-              }
+              onClick={() => void save()}
             >
               保存核实要点
             </Button>
