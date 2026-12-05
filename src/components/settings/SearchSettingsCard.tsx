@@ -235,7 +235,7 @@ export function SearchSettingsCard() {
                     readPages !== (status.settings.readPages ?? false) &&
                       (readPages
                         ? "网页读取已启用，仅在你主动操作时访问网页。"
-                        : "网页读取已关闭，正在进行的读取已取消。"),
+                        : "网页读取已关闭，进行中的读取（如有）已取消。"),
                   ]
                     .filter(Boolean)
                     .join("") || "搜索设置已保存。",

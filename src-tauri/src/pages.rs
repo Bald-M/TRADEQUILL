@@ -13,9 +13,7 @@ use std::{
     time::Duration,
 };
 
-use html5ever::tokenizer::{
-    states::RawKind, BufferQueue, Tag, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer,
-};
+use html5ever::tokenizer::{BufferQueue, Token, TokenSink, TokenSinkResult, Tokenizer};
 use serde::Serialize;
 use tokio::sync::oneshot;
 
@@ -53,8 +51,6 @@ pub struct Prepared {
 
 const BUSY: &str = "网页读取状态不可用。";
 const CANCELLED: &str = "已取消读取网页。";
-/// A start tag this long is an attack on the parser, whose attribute check is quadratic.
-const MAX_TAG_BYTES: usize = 64 * 1024;
 
 /// A page that was read but not yet handed over; see [`PageRuntime::complete`].
 #[derive(Debug)]
@@ -257,13 +253,30 @@ fn decode(body: &[u8], content_type: &str) -> String {
     encoding.decode(body).0.into_owned()
 }
 
+/// Text characters only, with character references such as `&amp;` decoded by the
+/// HTML tokenizer. Markup never reaches it, so it never collects attributes.
 #[derive(Default)]
-struct Text {
-    title: RefCell<String>,
-    body: RefCell<String>,
-    in_title: RefCell<bool>,
-    /// The raw-text element being skipped, if any.
-    skipping: RefCell<Option<String>>,
+struct Chars(RefCell<String>);
+
+impl TokenSink for Chars {
+    type Handle = ();
+
+    fn process_token(&self, token: Token, _line: u64) -> TokenSinkResult<()> {
+        if let Token::CharacterTokens(text) = token {
+            self.0.borrow_mut().push_str(&text);
+        }
+        TokenSinkResult::Continue
+    }
+}
+
+/// Decodes character references in text that contains no markup.
+fn decode_refs(text: &str) -> String {
+    let input = BufferQueue::default();
+    input.push_back(text.replace('<', "&lt;").as_str().into());
+    let tokenizer = Tokenizer::new(Chars::default(), Default::default());
+    let _ = tokenizer.feed(&input);
+    tokenizer.end();
+    tokenizer.sink.0.into_inner()
 }
 
 fn is_block(name: &str) -> bool {
@@ -305,60 +318,118 @@ fn is_block(name: &str) -> bool {
     )
 }
 
-impl Text {
-    fn tag(&self, tag: &Tag) -> TokenSinkResult<()> {
-        let name: &str = &tag.name;
-        if tag.kind == TagKind::EndTag {
-            if self.skipping.borrow().as_deref() == Some(name) {
-                *self.skipping.borrow_mut() = None;
-            }
-            if name == "title" {
-                *self.in_title.borrow_mut() = false;
-            }
-        } else {
-            let raw = match name {
-                "script" => Some(RawKind::ScriptData),
-                "style" | "xmp" | "iframe" | "noembed" | "noframes" => Some(RawKind::Rawtext),
-                "textarea" => Some(RawKind::Rcdata),
-                _ => None,
-            };
-            if let Some(kind) = raw {
-                *self.skipping.borrow_mut() = Some(name.to_string());
-                return TokenSinkResult::RawData(kind);
-            }
-            // Only the page's first title; SVG images carry titles of their own.
-            if name == "title" && self.title.borrow().is_empty() {
-                *self.in_title.borrow_mut() = true;
-                return TokenSinkResult::RawData(RawKind::Rcdata);
-            }
+/// Elements whose content is text up to their own end tag, not markup.
+const RAW_TEXT: [&str; 8] = [
+    "script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes",
+];
+
+/// Splits a page into its title and visible text in one linear pass. Tags, attributes,
+/// comments, scripts and styles are dropped; nothing is executed. Tags are read the way
+/// browsers tokenize them, but a mistake here only costs text, never safety.
+fn strip_markup(source: &str) -> (String, String) {
+    let lower = source.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let (mut title, mut body) = (None::<String>, String::new());
+    let mut text_from = 0;
+    let mut i = 0;
+    // Every slice starts or ends at an ASCII byte, which is always a character boundary.
+    let flush = |body: &mut String, from: usize, to: usize| body.push_str(&source[from..to]);
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
         }
+        let next = bytes.get(i + 1).copied();
+        let end_tag = next == Some(b'/');
+        let name_at = i + 1 + usize::from(end_tag);
+        let is_tag = bytes.get(name_at).is_some_and(u8::is_ascii_alphabetic);
+        if !is_tag && !matches!(next, Some(b'!' | b'?' | b'/')) {
+            // A lone "<" is text.
+            i += 1;
+            continue;
+        }
+        flush(&mut body, text_from, i);
+        if lower[i..].starts_with("<!--") {
+            i = lower[i + 4..]
+                .find("-->")
+                .map_or(bytes.len(), |at| i + 4 + at + 3);
+            text_from = i;
+            continue;
+        }
+        if !is_tag {
+            // "<!doctype", "<?xml", "</ >" and the like end at the next ">".
+            i = lower[i..].find('>').map_or(bytes.len(), |at| i + at + 1);
+            text_from = i;
+            continue;
+        }
+        let name_end = (name_at..bytes.len())
+            .find(|&j| {
+                matches!(
+                    bytes[j],
+                    b'\t' | b'\n' | b'\x0c' | b'\r' | b' ' | b'/' | b'>'
+                )
+            })
+            .unwrap_or(bytes.len());
+        let name = &lower[name_at..name_end];
+        // Attributes: a quote opens a value only right after "=", as in the tokenizer.
+        let mut j = name_end;
+        let mut after_equals = false;
+        let mut quote = None;
+        while j < bytes.len() {
+            let b = bytes[j];
+            match quote {
+                Some(q) if b == q => quote = None,
+                Some(_) => {}
+                None if b == b'>' => break,
+                None if after_equals && (b == b'"' || b == b'\'') => quote = Some(b),
+                None if b == b'=' => {
+                    after_equals = true;
+                    j += 1;
+                    continue;
+                }
+                None if b.is_ascii_whitespace() && after_equals => {
+                    j += 1;
+                    continue;
+                }
+                None => {}
+            }
+            after_equals = false;
+            j += 1;
+        }
+        i = (j + 1).min(bytes.len());
+        text_from = i;
         if is_block(name) {
-            self.body.borrow_mut().push('\n');
+            body.push('\n');
         } else if matches!(name, "td" | "th") {
-            self.body.borrow_mut().push(' ');
+            body.push(' ');
         }
-        TokenSinkResult::Continue
-    }
-}
-
-impl TokenSink for Text {
-    type Handle = ();
-
-    fn process_token(&self, token: Token, _line: u64) -> TokenSinkResult<()> {
-        match token {
-            Token::TagToken(tag) => return self.tag(&tag),
-            Token::CharacterTokens(text) if self.skipping.borrow().is_none() => {
-                let target = if *self.in_title.borrow() {
-                    &self.title
-                } else {
-                    &self.body
-                };
-                target.borrow_mut().push_str(&text);
+        if end_tag || !RAW_TEXT.contains(&name) {
+            continue;
+        }
+        // Raw text runs to "</name" followed by a space, "/" or ">", or to the end.
+        let close = format!("</{name}");
+        let mut from = i;
+        let content_end = loop {
+            match lower[from..].find(&close) {
+                None => break bytes.len(),
+                Some(at) => {
+                    let after = bytes.get(from + at + close.len()).copied();
+                    if after.is_none_or(|b| b.is_ascii_whitespace() || b == b'/' || b == b'>') {
+                        break from + at;
+                    }
+                    from += at + close.len();
+                }
             }
-            _ => {}
+        };
+        // Only the page's first title; SVG images carry titles of their own.
+        if name == "title" && title.is_none() {
+            title = Some(source[i..content_end].to_string());
         }
-        TokenSinkResult::Continue
+        i = content_end;
+        text_from = i;
     }
+    flush(&mut body, text_from, bytes.len());
+    (title.unwrap_or_default(), body)
 }
 
 /// Invisible and direction-changing characters, which could disguise a title.
@@ -376,65 +447,11 @@ fn one_line(text: &str) -> String {
         .join(" ")
 }
 
-/// Whether a start tag runs on for longer than any real page needs. Quoted attribute
-/// values may hold ">", so quotes are followed; script and style contents are skipped as
-/// the parser skips them. Linear in the input.
-fn has_huge_tag(source: &str) -> bool {
-    let lower = source.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] != b'<' || !bytes.get(i + 1).is_some_and(u8::is_ascii_alphabetic) {
-            i += 1;
-            continue;
-        }
-        let start = i;
-        let mut quote = None;
-        let end = loop {
-            i += 1;
-            if i - start > MAX_TAG_BYTES {
-                return true;
-            }
-            match (quote, bytes.get(i)) {
-                (_, None) => return false,
-                (Some(q), Some(&b)) if b == q => quote = None,
-                (Some(_), _) => {}
-                (None, Some(&b)) if b == b'"' || b == b'\'' => quote = Some(b),
-                (None, Some(b'>')) => break i,
-                _ => {}
-            }
-        };
-        let name: String = lower[start + 1..end]
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric())
-            .collect();
-        i = end + 1;
-        if matches!(
-            name.as_str(),
-            "script" | "style" | "textarea" | "title" | "xmp" | "iframe" | "noembed" | "noframes"
-        ) {
-            match lower[i..].find(&format!("</{name}")) {
-                Some(at) => i += at,
-                None => return false,
-            }
-        }
-    }
-    false
-}
-
 /// Plain lines of text; scripts, styles and markup are dropped, nothing is executed.
-fn extract(source: &str, html: bool) -> Result<(String, String, bool), String> {
-    if html && has_huge_tag(source) {
-        return Err("网页结构异常（单个标签过长），已停止读取。可手动填写材料。".into());
-    }
+fn extract(source: &str, html: bool) -> (String, String, bool) {
     let (title, body) = if html {
-        let input = BufferQueue::default();
-        input.push_back(source.into());
-        let tokenizer = Tokenizer::new(Text::default(), Default::default());
-        let _ = tokenizer.feed(&input);
-        tokenizer.end();
-        let sink = tokenizer.sink;
-        (sink.title.into_inner(), sink.body.into_inner())
+        let (title, body) = strip_markup(source);
+        (decode_refs(&title), decode_refs(&body))
     } else {
         (String::new(), source.to_string())
     };
@@ -447,7 +464,7 @@ fn extract(source: &str, html: bool) -> Result<(String, String, bool), String> {
     let truncated = lines.chars().count() > MAX_TEXT_CHARS;
     let text = lines.chars().take(MAX_TEXT_CHARS).collect();
     let title = one_line(&title).chars().take(300).collect();
-    Ok((title, text, truncated))
+    (title, text, truncated)
 }
 
 enum Step {
@@ -521,7 +538,7 @@ async fn step(url: &url::Url, policy: &Policy) -> Result<Step, String> {
     let (title, text, truncated) =
         tauri::async_runtime::spawn_blocking(move || extract(&decode(&body, &content_type), html))
             .await
-            .map_err(|_| "无法解析网页。".to_string())??;
+            .map_err(|_| "无法解析网页。".to_string())?;
     if text.is_empty() {
         return Err(
             "网页没有可读取的文字（可能需要登录，或内容由脚本生成）。可手动填写材料。".into(),

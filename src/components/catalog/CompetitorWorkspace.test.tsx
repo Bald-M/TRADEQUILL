@@ -536,6 +536,14 @@ describe("CompetitorWorkspace", { timeout: 15_000 }, () => {
       // Starting mid-word, the selection is widened to the whole word.
       text.setSelectionRange(from + 2, from + "Capacity 500 mL".length);
       fireEvent.select(text);
+      // A number is not cut at its separator, and a bare caret selects nothing.
+      expect(screen.getByText(/已选 15\/1000/)).toBeVisible();
+      text.setSelectionRange(from + 3, from + 3);
+      fireEvent.select(text);
+      expect(screen.getByText("尚未选中文字。")).toBeVisible();
+      expect(cite).toBeDisabled();
+      text.setSelectionRange(from + 2, from + "Capacity 500 mL".length);
+      fireEvent.select(text);
       await userEvent.click(cite);
       expect(screen.getByLabelText("来源摘录")).toHaveValue("Capacity 500 mL");
       await userEvent.click(screen.getByRole("button", { name: "保存报告" }));

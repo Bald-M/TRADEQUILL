@@ -22,11 +22,17 @@ function notReady(status: SearchStatus | null) {
   return "";
 }
 
-/** Widens a selection to whole words and numbers, as citations must not cut them. */
+/** Widens a selection to whole words and numbers ("1,234", "12.5"), as citations must
+ * not cut them. A bare caret selects nothing. */
 function wholeWords(text: string, start: number, end: number) {
-  const joins = (c: string | undefined) => !!c && /[A-Za-z0-9]/.test(c);
-  while (start > 0 && joins(text[start - 1]) && joins(text[start])) start--;
-  while (end < text.length && joins(text[end]) && joins(text[end - 1])) end++;
+  if (start === end) return [start, start] as const;
+  const word = (i: number) => /[A-Za-z0-9]/.test(text[i] ?? "");
+  const digit = (i: number) => /[0-9]/.test(text[i] ?? "");
+  // A separator between two digits belongs to the number.
+  const joined = (i: number) =>
+    word(i) || (/[.,]/.test(text[i] ?? "") && digit(i - 1) && digit(i + 1));
+  while (start > 0 && joined(start - 1) && joined(start)) start--;
+  while (end < text.length && joined(end) && joined(end - 1)) end++;
   return [start, end] as const;
 }
 
@@ -65,8 +71,8 @@ export function CompetitorPage({
   const active = useRef(false);
   const cancelled = useRef(false);
 
-  // The address follows the subject's website when it changes.
-  useEffect(() => setUrl(website), [website]);
+  const websiteRef = useRef(website);
+  websiteRef.current = website;
 
   useEffect(() => {
     getSearchStatus().then(setStatus, (failure: unknown) =>
@@ -78,6 +84,8 @@ export function CompetitorPage({
   useEffect(() => {
     request.current += 1;
     const list = ++listRequest.current;
+    // Another subject starts from its own website.
+    setUrl(websiteRef.current);
     setRunning(false);
     setPage(null);
     setHistory([]);
@@ -130,7 +138,10 @@ export function CompetitorPage({
       });
       if (id !== request.current) return;
       setPage(next);
-      setHistory((current) => [next, ...current]);
+      setHistory((current) => [
+        next,
+        ...current.filter((p) => p.id !== next.id),
+      ]);
       setExcerpt("");
       setMessage("读取完成。请核对是否为同一企业和型号，再选中文字引用。");
     } catch (failure) {

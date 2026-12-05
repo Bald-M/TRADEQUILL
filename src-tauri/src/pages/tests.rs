@@ -214,13 +214,13 @@ fn reads_text_only_and_sends_nothing_private() {
 
 #[test]
 fn broken_markup_never_panics_and_unclosed_scripts_stay_hidden() {
-    let (_, text, _) = extract("<p>a<script>x()", true).unwrap();
+    let (_, text, _) = extract("<p>a<script>x()", true);
     assert_eq!(text, "a");
-    let (_, text, _) = extract("</p><<<>a<b <c>d</title><td", true).unwrap();
+    let (_, text, _) = extract("</p><<<>a<b <c>d</title><td", true);
     assert!(text.contains('a'));
-    let (title, text, _) = extract("<title>only", true).unwrap();
+    let (title, text, _) = extract("<title>only", true);
     assert_eq!((title.as_str(), text.as_str()), ("only", ""));
-    let (_, text, truncated) = extract(&"字".repeat(MAX_TEXT_CHARS + 1), false).unwrap();
+    let (_, text, truncated) = extract(&"字".repeat(MAX_TEXT_CHARS + 1), false);
     assert_eq!((text.chars().count(), truncated), (MAX_TEXT_CHARS, true));
 }
 
@@ -405,26 +405,48 @@ fn reading_is_off_by_default_single_and_cancellable() {
 }
 
 #[test]
-fn hostile_markup_and_hidden_characters_are_refused_or_removed() {
-    let attrs: String = (0..20_000).map(|i| format!(" a{i}")).collect();
-    let huge = format!("<p>x</p><a{attrs}>y</a>");
-    assert!(extract(&huge, true).err().unwrap().contains("标签过长"));
-    // A ">" inside a quoted value does not end the tag.
-    let quoted = format!("<a title=\"{}>\"{attrs}>y</a>", "x");
-    assert!(extract(&quoted, true).is_err());
-    // Long text and long scripts are fine.
+fn hostile_markup_stays_linear_and_hidden_characters_are_removed() {
+    // Each of these once reached the parser as one tag with a huge attribute list.
+    let attrs: String = (0..150_000).map(|i| format!(" a{i}")).collect();
+    for page in [
+        format!("<p>x</p><a{attrs}>y</a>"),
+        format!("<p>x</p x{attrs}>y"),
+        format!("<script-x><a{attrs}></script>y"),
+        format!("<title>t</title><title><a{attrs}></title>y"),
+        format!("<a b\"c d=\"x>\"{attrs}>y"),
+        format!("<div data-page=\"{}\">y</div>", "j".repeat(900_000)),
+    ] {
+        let started = std::time::Instant::now();
+        let (_, text, _) = extract(&page, true);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "slow: {}",
+            &page[..40]
+        );
+        assert!(
+            text.ends_with('y'),
+            "{}",
+            &text[text.len().saturating_sub(40)..]
+        );
+        assert!(!text.contains("a149999"), "attributes leaked into the text");
+    }
     let long = format!(
         "<p>{}</p><script>{}</script>",
         "a ".repeat(200_000),
         "x<y;".repeat(50_000)
     );
-    assert!(extract(&long, true).is_ok());
+    assert!(extract(&long, true).1.starts_with("a a"));
     let (title, text, _) = extract(
         "<title>a\u{202E}moc.evil\u{200B}</title><p>x\u{2066}y\u{FEFF}</p>",
         true,
-    )
-    .unwrap();
+    );
     assert_eq!((title.as_str(), text.as_str()), ("amoc.evil", "xy"));
+    // Character references and stray brackets in text.
+    let (_, text, _) = extract(
+        "<p>a &lt; b &amp; c&nbsp;d 3 > 2 &#x4E2D; &bogus;</p>",
+        true,
+    );
+    assert_eq!(text, "a < b & c d 3 > 2 中 &bogus;");
 }
 
 #[test]
