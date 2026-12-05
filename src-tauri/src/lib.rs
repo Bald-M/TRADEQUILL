@@ -947,6 +947,37 @@ async fn parse_lead_request(
     .await
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConversationRequest {
+    #[serde(flatten)]
+    conversation: ai::generation::conversation::ConversationInput,
+    expected_settings: ai::AiSettings,
+}
+
+/// Sends the reviewed conversation once; nothing is saved.
+#[tauri::command]
+async fn analyze_conversation(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, ai::AiRuntime>,
+    input: ConversationRequest,
+) -> Result<ai::generation::Preview, String> {
+    ai::generation::conversation::run(&runtime, async move {
+        let conversation = input.conversation;
+        let context = catalog_task(app.clone(), move |dir| {
+            ai::generation::conversation::prepare(dir, &conversation)
+        })
+        .await?;
+        let expected = input.expected_settings;
+        let plan = settings_blocking(&app, move |dir| {
+            ai::generation::plan(&dir, &ai::KeyringStore, &expected)
+        })
+        .await?;
+        Ok((plan, context))
+    })
+    .await
+}
+
 #[tauri::command]
 async fn generate_lead_brief(
     app: tauri::AppHandle,
@@ -1163,6 +1194,7 @@ pub fn run() {
             search_competitor,
             list_competitor_searches,
             parse_lead_request,
+            analyze_conversation,
             generate_lead_brief,
             save_lead_brief,
             clear_lead_brief,
