@@ -156,7 +156,7 @@ fn write_everything(conn: &mut Connection) {
         Some(task_id.clone()),
         "test",
         &json!({ "price": "9.90" }),
-        &calculation(vec![reference]),
+        &calculation(vec![reference.clone()]),
     )
     .unwrap();
     let from_calculation = metric(
@@ -430,10 +430,38 @@ fn calculation_only_references_active_params_covering_its_date() {
         None,
         "screen",
         &json!({}),
-        &calculation(vec![reference]),
+        &calculation(vec![reference.clone()]),
     )
     .unwrap_err();
     assert!(error.contains("未生效"));
+
+    // 生效后可以引用；人作废之后旧的生效版本不能再进入新的计算记录。
+    let save = |version, status, conn: &mut Connection| {
+        params::save(
+            conn,
+            &human(),
+            param(Some(&pending.id), version, "0.60", status),
+        )
+        .unwrap()
+    };
+    save(2, Status::Active, &mut conn);
+    let active = ParamRef {
+        version: 2,
+        ..reference
+    };
+    let record = |conn: &mut Connection| {
+        params::record_calculation(
+            conn,
+            &Actor::Platform,
+            None,
+            "screen",
+            &json!({}),
+            &calculation(vec![active.clone()]),
+        )
+    };
+    assert!(record(&mut conn).is_ok());
+    save(3, Status::Voided, &mut conn);
+    assert!(record(&mut conn).unwrap_err().contains("取代"));
 }
 
 #[test]
