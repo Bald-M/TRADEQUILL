@@ -38,6 +38,7 @@ import { AiSettingsCard } from "@/components/settings/AiSettingsCard";
 import { BackupWorkspace } from "@/components/backup/BackupWorkspace";
 import { SafetyBackupsCard } from "@/components/backup/SafetyBackupsCard";
 import { SearchSettingsCard } from "@/components/settings/SearchSettingsCard";
+import { AgentAccessCard } from "@/components/settings/AgentAccessCard";
 import {
   UnsavedChangesProvider,
   useGuardedNavigation,
@@ -427,7 +428,9 @@ function Workspace() {
                       : amazonPage
                         ? page === "ops-overview"
                           ? "每一步里，人、Agent、平台和数据源各自负责什么。"
-                          : "亚马逊运营模块的规划页面。"
+                          : page === "ops-agents"
+                            ? "外部 Agent 经本机 MCP 服务接入，平台连接卖家精灵。"
+                            : "亚马逊运营模块的规划页面。"
                         : "一个专注、轻量的本地外贸工作空间。"}
             </p>
           </div>
@@ -744,7 +747,9 @@ function Workspace() {
 
           {page === "ops-overview" && <AmazonOpsOverview />}
 
-          {amazonPage && page !== "ops-overview" && (
+          {page === "ops-agents" && <AgentAccessCard />}
+
+          {amazonPage && page !== "ops-overview" && page !== "ops-agents" && (
             <Card className="shadow-none">
               <CardHeader>
                 <CardTitle>{amazonPage.label}尚未实现</CardTitle>
