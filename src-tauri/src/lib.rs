@@ -1,4 +1,5 @@
 mod ai;
+mod amazon_ops_commands;
 mod backup_commands;
 mod catalog;
 mod leads;
@@ -946,6 +947,37 @@ async fn parse_lead_request(
     .await
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConversationRequest {
+    #[serde(flatten)]
+    conversation: ai::generation::conversation::ConversationInput,
+    expected_settings: ai::AiSettings,
+}
+
+/// Sends the reviewed conversation once; nothing is saved.
+#[tauri::command]
+async fn analyze_conversation(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, ai::AiRuntime>,
+    input: ConversationRequest,
+) -> Result<ai::generation::Preview, String> {
+    ai::generation::conversation::run(&runtime, async move {
+        let conversation = input.conversation;
+        let context = catalog_task(app.clone(), move |dir| {
+            ai::generation::conversation::prepare(dir, &conversation)
+        })
+        .await?;
+        let expected = input.expected_settings;
+        let plan = settings_blocking(&app, move |dir| {
+            ai::generation::plan(&dir, &ai::KeyringStore, &expected)
+        })
+        .await?;
+        Ok((plan, context))
+    })
+    .await
+}
+
 #[tauri::command]
 async fn generate_lead_brief(
     app: tauri::AppHandle,
@@ -1004,6 +1036,30 @@ async fn list_lead_reviews(
     app: tauri::AppHandle,
 ) -> Result<Vec<leads::evaluation::LeadReview>, String> {
     catalog_task(app, leads::evaluation::list_reviews).await
+}
+
+#[tauri::command]
+async fn add_lead_source(
+    app: tauri::AppHandle,
+    candidate_id: i64,
+    input: leads::evaluation::ManualSourceInput,
+) -> Result<leads::evaluation::SourceChange, String> {
+    catalog_task(app, move |dir| {
+        leads::evaluation::add_source(dir, candidate_id, input)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn delete_lead_source(
+    app: tauri::AppHandle,
+    candidate_id: i64,
+    source: leads::Evidence,
+) -> Result<leads::evaluation::SourceChange, String> {
+    catalog_task(app, move |dir| {
+        leads::evaluation::delete_source(dir, candidate_id, source)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1138,12 +1194,27 @@ pub fn run() {
             search_competitor,
             list_competitor_searches,
             parse_lead_request,
+            analyze_conversation,
             generate_lead_brief,
             save_lead_brief,
             clear_lead_brief,
+            add_lead_source,
+            delete_lead_source,
             save_lead_review,
             preview_lead_conversion,
             convert_lead,
+            amazon_ops_commands::list_ops_tasks,
+            amazon_ops_commands::create_ops_task,
+            amazon_ops_commands::update_ops_task,
+            amazon_ops_commands::list_ops_task_runs,
+            amazon_ops_commands::list_ops_candidates,
+            amazon_ops_commands::get_ops_evidence,
+            amazon_ops_commands::get_ops_calculation,
+            amazon_ops_commands::list_ops_params,
+            amazon_ops_commands::save_ops_param,
+            amazon_ops_commands::list_ops_suggestions,
+            amazon_ops_commands::decide_ops_suggestion,
+            amazon_ops_commands::list_ops_audit,
         ])
         .run(tauri::generate_context!())
         .expect("error while running TradeQuill");

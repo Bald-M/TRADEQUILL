@@ -2,6 +2,25 @@
 
 需求、规格和任务记录在 [Bald-M/TRADEQUILL](https://github.com/Bald-M/TRADEQUILL/issues)，通过 `gh` 操作。PR 不作为需求入口；读取当前用户明确关联的 PR 不受此约定影响。
 
+## 格式（必须遵守）
+
+人和 Agent 新建或改名 Issue 都按此格式；不符合的先改正再继续。
+
+标题：`[类型][优先级] 领域：简述`，例如 `[Bug][P1] 报价：保存后金额丢失`。
+
+- 类型只用 `Bug`、`Enhancement`（新功能、改进、重构、测试补齐）、`Documentation`（文档、调研核验）、`Release`。
+- 优先级由创建者按影响和紧急程度判定，不写 `[P?]`：
+  - `P0`：服务不可用、数据丢失或安全问题。
+  - `P1`：核心流程受损且无绕行，或核心主线功能。
+  - `P2`：有绕行的缺陷或常规改进。
+  - `P3`：体验细节、可延后。
+- 方括号只有类型和优先级两段，后面一个空格；领域写产品模块（如 `报价`、`知识库`、`选品`），用全角冒号接简述。
+- 标题须匹配 `^\[(Bug|Enhancement|Documentation|Release)\]\[P[0-3]\] [^：]+：.+`。
+
+标签：`Bug` 用 `bug`，`Enhancement` 用 `enhancement`，`Documentation` 用 `documentation`；待评估加 `needs-triage`。
+
+正文：章节与 [Bug 模板](../../.github/ISSUE_TEMPLATE/bug_report.yml)或[功能模板](../../.github/ISSUE_TEMPLATE/feature_request.yml)一致，用 `gh` 创建时也一样；没有对应模板的类型写背景、期望行为。每条都须有验收标准（可验证的 `- [ ]` 清单）和非目标，模板没有的章节补上。不粘贴密钥、客户数据、数据库内容或未公开资料。
+
 ## 读取与发布
 
 - 操作时显式使用 `--repo Bald-M/TRADEQUILL`；开始前搜索所有状态的 Issue，读取相关正文和评论，避免重复发布。

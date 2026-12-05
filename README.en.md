@@ -100,6 +100,7 @@ pnpm exec shadcn add input dialog table
 - `src-tauri/src/storage.rs`: application directory, transactional SQLite migrations, business validation, and persistence.
 - `src-tauri/src/storage/commerce/`: catalogs, quotation revisions, orders, fixed-point calculations and reports.
 - `src-tauri/src/quote_pdf.rs`: offline bilingual PDF generation from saved snapshots.
+- `src-tauri/amazon-ops/`: local storage and audit log for the Amazon operations module.
 - `src-tauri/src/lib.rs`: asynchronous desktop commands, with disk operations handled by the blocking task pool.
 - `.github/workflows/package.yml`: matrix builds and artifact uploads for Windows/macOS installers.
 - `scripts/build-desktop-all.mjs`: triggers remote packaging, waits for completion, and downloads every artifact.

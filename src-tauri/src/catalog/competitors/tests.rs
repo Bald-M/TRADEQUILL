@@ -72,6 +72,7 @@ fn priced(subject: usize, amount: &str, currency: &str, unit: &str, terms: &str)
             unit: unit.into(),
             min_quantity: Some(500),
             terms: terms.into(),
+            tiers: vec![],
         }),
         evidence: evidence(EvidenceKind::Marketing, "官网标价", "2026-11-01"),
     }
@@ -410,6 +411,7 @@ fn schema_six_upgrades_to_seven_and_keeps_answers() {
     let db = dir.path().join("tradequill.sqlite3");
     {
         let conn = rusqlite::Connection::open(&db).unwrap();
+        crate::storage::drop_ops_tables(&conn);
         conn.execute_batch(
             "DROP TABLE competitor_searches; DROP TABLE lead_briefs; DROP TABLE lead_customer_links; DROP TABLE lead_reviews; DROP TABLE lead_evaluations; DROP TABLE lead_searches; DROP TABLE lead_candidates; DROP TABLE competitor_reports;
              INSERT INTO knowledge_answers(request_key,payload_hash,data)
@@ -423,10 +425,10 @@ fn schema_six_upgrades_to_seven_and_keeps_answers() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 11);
+    assert_eq!(version, 12);
     assert!(serde_json::to_string(&status)
         .unwrap()
-        .contains("\"schemaVersion\":11"));
+        .contains("\"schemaVersion\":12"));
     let answers: i64 = conn
         .query_row("SELECT count(*) FROM knowledge_answers", [], |r| r.get(0))
         .unwrap();
@@ -935,6 +937,7 @@ fn schema_ten_upgrades_to_eleven_and_keeps_reports() {
     let db = dir.path().join("tradequill.sqlite3");
     {
         let conn = rusqlite::Connection::open(&db).unwrap();
+        crate::storage::drop_ops_tables(&conn);
         conn.execute_batch("DROP TABLE competitor_searches; PRAGMA user_version = 10;")
             .unwrap();
     }
@@ -944,7 +947,73 @@ fn schema_ten_upgrades_to_eleven_and_keeps_reports() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 11);
+    assert_eq!(version, 12);
     assert_eq!(list_reports(dir.path().into()).unwrap().len(), 1);
     assert!(search::list(dir.path().into()).unwrap().is_empty());
+}
+
+fn tier(min_quantity: u64, amount: &str) -> PriceTier {
+    PriceTier {
+        min_quantity,
+        amount: amount.into(),
+    }
+}
+
+#[test]
+fn quantity_tiers_are_validated_kept_and_decide_comparability() {
+    let dir = tempfile::tempdir().unwrap();
+    let with = |first: Vec<PriceTier>, second: Vec<PriceTier>| {
+        let mut r = report();
+        r.cells[1].price.as_mut().unwrap().tiers = first;
+        r.cells[2].price.as_mut().unwrap().tiers = second;
+        r
+    };
+    let tiers = vec![tier(1000, "2.80"), tier(5000, "2.5")];
+
+    let saved = save(
+        dir.path(),
+        "tiers-key-00000001",
+        with(tiers.clone(), tiers.clone()),
+    )
+    .unwrap();
+    assert_eq!(saved.report.cells[1].price.as_ref().unwrap().tiers.len(), 2);
+    assert!(saved.price_checks[0].comparable);
+    let context = prepare_summary(dir.path().into(), saved.id, saved.revision).unwrap();
+    assert!(context.cells[1].value.contains("起订 1000 为 2.8"));
+    assert!(context.cells[1].tiered && !context.cells[0].tiered);
+
+    // One report with tiers and one without, or other quantities, is not the same basis.
+    for other in [vec![], vec![tier(1000, "2.8"), tier(6000, "2.5")]] {
+        let check = &price_checks(&with(tiers.clone(), other))[0];
+        assert!(!check.comparable);
+        assert_eq!(check.reasons, ["起订数量阶梯不同。"]);
+    }
+
+    let mut unknown_first = with(tiers.clone(), vec![]);
+    unknown_first.cells[1].price.as_mut().unwrap().min_quantity = None;
+    for (key, bad) in [
+        ("tiers-key-00000002", unknown_first),
+        ("tiers-key-00000003", with(vec![tier(500, "2")], vec![])),
+        (
+            "tiers-key-00000004",
+            with(vec![tier(2000, "2"), tier(1000, "3")], vec![]),
+        ),
+        ("tiers-key-00000008", with(vec![tier(0, "2")], vec![])),
+        ("tiers-key-00000005", with(vec![tier(1000, "0")], vec![])),
+        ("tiers-key-00000006", with(vec![tier(1000, "x")], vec![])),
+        (
+            "tiers-key-00000007",
+            with((1..=10).map(|i| tier(500 + i, "2")).collect(), vec![]),
+        ),
+    ] {
+        assert!(save(dir.path(), key, bad).is_err(), "{key}");
+    }
+}
+
+#[test]
+fn prices_stored_before_tiers_keep_their_form() {
+    let old = r#"{"amount":"2","currency":"USD","unit":"pcs","minQuantity":500,"terms":"FOB"}"#;
+    let price: Price = serde_json::from_str(old).unwrap();
+    assert!(price.tiers.is_empty());
+    assert_eq!(serde_json::to_string(&price).unwrap(), old);
 }

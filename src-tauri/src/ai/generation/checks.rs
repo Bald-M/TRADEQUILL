@@ -2,8 +2,9 @@
 //! claim words that are asserted rather than negated or part of an ordinary word.
 
 /// Ordinary words that merely contain a claim or ranking word.
-pub(super) const HARMLESS: [&str; 10] = [
+pub(super) const HARMLESS: [&str; 11] = [
     "第一批",
+    "第一档",
     "第一代",
     "第一款",
     "第一个",

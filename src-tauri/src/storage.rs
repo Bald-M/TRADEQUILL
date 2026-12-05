@@ -20,7 +20,7 @@ pub use restore::import_database;
 const DATABASE: &str = "tradequill.sqlite3";
 const ATTACHMENTS: &str = "attachments";
 
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_VERSION: i64 = 12;
 const FOLLOW_UP_STAGES: [&str; 6] = ["new", "contacted", "quoted", "sampling", "won", "paused"];
 const SAMPLE_STAGES: [&str; 6] = [
     "requested",
@@ -469,6 +469,11 @@ fn initialize_database(data_dir: &Path) -> Result<WorkspaceStatus, String> {
         if version == 10 {
             crate::catalog::competitors::search::migrate(&transaction)?;
             transaction.pragma_update(None, "user_version", 11)?;
+            version = 11;
+        }
+        if version == 11 {
+            amazon_ops::migrate(&transaction)?;
+            transaction.pragma_update(None, "user_version", 12)?;
         }
         transaction.commit()?;
         Ok(WorkspaceStatus {
@@ -491,6 +496,20 @@ fn configured_connection(path: &Path) -> rusqlite::Result<Connection> {
     connection.busy_timeout(Duration::from_secs(5))?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
     Ok(connection)
+}
+
+/// Lets migration tests rebuild a database from before schema 12.
+#[cfg(test)]
+pub(crate) fn drop_ops_tables(connection: &Connection) {
+    let drops: String = connection
+        .query_row(
+            "SELECT group_concat('DROP TABLE ' || name || ';', '') FROM sqlite_master
+             WHERE type = 'table' AND name LIKE 'ops!_%' ESCAPE '!'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    connection.execute_batch(&drops).unwrap();
 }
 
 pub(crate) fn open(data_dir: PathBuf) -> Result<Connection, String> {

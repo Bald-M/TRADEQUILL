@@ -1,12 +1,16 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { useState } from "react";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as leads from "@/lib/leads";
 import { cancelAiTest, getAiStatus, type AiStatus } from "@/lib/ai";
 import { LeadEvaluation } from "./LeadEvaluation";
+import {
+  UnsavedChangesProvider,
+  useGuardedNavigation,
+} from "@/components/ui/unsaved-changes";
 
 vi.mock("@/lib/leads", async (original) => ({
   ...(await original<typeof import("@/lib/leads")>()),
@@ -16,6 +20,8 @@ vi.mock("@/lib/leads", async (original) => ({
   saveLeadReview: vi.fn(),
   previewLeadConversion: vi.fn(),
   convertLead: vi.fn(),
+  addLeadSource: vi.fn(),
+  deleteLeadSource: vi.fn(),
   generateLeadBrief: vi.fn(),
   saveLeadBrief: vi.fn(),
   clearLeadBrief: vi.fn(),
@@ -57,6 +63,7 @@ const candidate: leads.LeadCandidate = {
   status: "saved",
   evidence: [],
   evidenceCount: 1,
+  manualSources: [],
   customerMatches: [],
   createdAt: "2026-11-30T03:01:00Z",
   updatedAt: "2026-11-30T03:01:00Z",
@@ -177,13 +184,14 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function Harness() {
-  const [review, setReview] = useState<leads.LeadReview | null>(null);
+function Harness({ initial = null }: { initial?: leads.LeadReview | null }) {
+  const [review, setReview] = useState<leads.LeadReview | null>(initial);
   return (
     <LeadEvaluation
       candidate={candidate}
       review={review}
       countries={[["DE", "Germany"]]}
+      onCandidate={vi.fn()}
       onChanged={setReview}
     />
   );
@@ -228,6 +236,7 @@ describe("LeadEvaluation", { timeout: 15_000 }, () => {
     render(
       <LeadEvaluation
         candidate={candidate}
+        onCandidate={vi.fn()}
         review={{
           ...evaluated,
           review: {
@@ -297,6 +306,7 @@ describe("LeadEvaluation", { timeout: 15_000 }, () => {
         candidate={candidate}
         review={withBrief}
         countries={[["DE", "Germany"]]}
+        onCandidate={vi.fn()}
         onChanged={vi.fn()}
       />,
     );
@@ -321,6 +331,7 @@ describe("LeadEvaluation", { timeout: 15_000 }, () => {
         candidate={candidate}
         review={null}
         countries={[["DE", "Germany"]]}
+        onCandidate={vi.fn()}
         onChanged={vi.fn()}
       />,
     );
@@ -335,6 +346,7 @@ describe("LeadEvaluation", { timeout: 15_000 }, () => {
           evaluation: { ...evaluated.evaluation!, stale: true },
         }}
         countries={[["DE", "Germany"]]}
+        onCandidate={vi.fn()}
         onChanged={vi.fn()}
       />,
     );
@@ -428,4 +440,276 @@ describe("LeadEvaluation", { timeout: 15_000 }, () => {
     expect(await screen.findByLabelText("客户来源")).toHaveValue("线索智搜");
     expect(screen.getByLabelText("联系电话")).toHaveValue("");
   });
+
+  it("adds and removes the user's own sources, keeping the input on failure", async () => {
+    const source: leads.LeadEvidence = {
+      title: "展会名录",
+      url: "",
+      description: "Importer of vacuum flasks",
+      retrievedAt: "2026-11-29",
+      query: "",
+      manual: true,
+    };
+    const stale = {
+      ...evaluated,
+      evaluation: { ...evaluated.evaluation!, stale: true },
+    };
+    function SourceHarness() {
+      const [lead, setLead] = useState(candidate);
+      const [review, setReview] = useState<leads.LeadReview | null>(evaluated);
+      return (
+        <LeadEvaluation
+          candidate={lead}
+          review={review}
+          countries={[["DE", "Germany"]]}
+          onCandidate={setLead}
+          onChanged={setReview}
+        />
+      );
+    }
+    render(<SourceHarness />);
+    await userEvent.click(
+      screen.getByText("补充一条来源", { selector: "summary" }),
+    );
+    const save = screen.getByRole("button", { name: "保存补充来源" });
+    expect(save).toBeDisabled();
+    await userEvent.type(screen.getByLabelText("来源名称"), "展会名录");
+    await userEvent.type(
+      screen.getByLabelText("原文摘录"),
+      "Importer of vacuum flasks",
+    );
+    await userEvent.type(screen.getByLabelText("看到的日期"), "2026-11-29");
+    vi.mocked(leads.addLeadSource).mockRejectedValueOnce(
+      "来源日期不能晚于今天。",
+    );
+    await userEvent.click(save);
+    expect(await screen.findByText(/来源日期不能晚于今天/)).toBeVisible();
+    expect(screen.getByLabelText("来源名称")).toHaveValue("展会名录");
+
+    vi.mocked(leads.addLeadSource).mockResolvedValueOnce({
+      candidate: { ...candidate, manualSources: [source] },
+      review: stale,
+    });
+    await userEvent.click(save);
+    expect(leads.addLeadSource).toHaveBeenLastCalledWith(9, {
+      title: "展会名录",
+      url: "",
+      excerpt: "Importer of vacuum flasks",
+      observedOn: "2026-11-29",
+    });
+    expect(
+      await screen.findByText("摘录：Importer of vacuum flasks"),
+    ).toBeVisible();
+    expect(screen.getByText(/评估已过期/)).toBeVisible();
+    expect(screen.getByLabelText("来源名称")).toHaveValue("");
+
+    expect(
+      screen.getByText("补充一条来源", { selector: "summary" }),
+    ).toHaveFocus();
+
+    // A source added while the confirmation is open does not take it over.
+    const remove = () =>
+      screen.getByRole("button", { name: "删除补充来源：展会名录" });
+    await userEvent.click(remove());
+    expect(screen.getByRole("button", { name: "保留" })).toHaveFocus();
+    await userEvent.click(screen.getByRole("button", { name: "保留" }));
+    expect(remove()).toHaveFocus();
+    await userEvent.click(remove());
+    vi.mocked(leads.addLeadSource).mockResolvedValueOnce({
+      candidate: {
+        ...candidate,
+        manualSources: [{ ...source, title: "名片" }, source],
+      },
+      review: stale,
+    });
+    await userEvent.type(screen.getByLabelText("来源名称"), "名片");
+    await userEvent.type(screen.getByLabelText("原文摘录"), "x");
+    await userEvent.type(screen.getByLabelText("看到的日期"), "2026-11-29");
+    await userEvent.click(save);
+    expect(
+      await screen.findByRole("button", { name: "删除补充来源：名片" }),
+    ).toBeVisible();
+
+    vi.mocked(leads.deleteLeadSource).mockResolvedValueOnce({
+      candidate,
+      review: stale,
+    });
+    expect(leads.deleteLeadSource).not.toHaveBeenCalled();
+    await userEvent.click(
+      screen.getByRole("button", { name: "确认删除这条来源" }),
+    );
+    expect(leads.deleteLeadSource).toHaveBeenCalledWith(9, source);
+    expect(await screen.findByText(/补充来源已删除/)).toBeVisible();
+    expect(screen.queryByText("摘录：Importer of vacuum flasks")).toBeNull();
+  });
+});
+
+function NavigationHarness({
+  initial = null,
+}: {
+  initial?: leads.LeadReview | null;
+}) {
+  const guard = useGuardedNavigation();
+  const [left, setLeft] = useState(false);
+  return left ? (
+    <p>已离开线索</p>
+  ) : (
+    <>
+      <button onClick={() => guard(() => setLeft(true))}>离开线索</button>
+      <Harness initial={initial} />
+    </>
+  );
+}
+
+function protectedEvaluation(initial: leads.LeadReview | null = null) {
+  render(
+    <UnsavedChangesProvider>
+      <NavigationHarness initial={initial} />
+    </UnsavedChangesProvider>,
+  );
+}
+
+it("protects human review on navigation, retaining it after failure and saving once before leaving", async () => {
+  const user = userEvent.setup();
+  vi.mocked(leads.saveLeadReview)
+    .mockRejectedValueOnce("写入失败")
+    .mockResolvedValueOnce({
+      ...evaluated,
+      review: {
+        priority: "normal",
+        reason: "",
+        note: "展会复核",
+        updatedAt: "2026-12-05T00:00:00Z",
+      },
+    });
+  protectedEvaluation();
+  await user.type(screen.getByLabelText("人工备注"), "展会复核");
+  await user.click(screen.getByRole("button", { name: "离开线索" }));
+  expect(screen.getByRole("dialog")).toBeVisible();
+  expect(screen.getByRole("button", { name: "继续编辑" })).toHaveFocus();
+  await user.click(screen.getByRole("button", { name: "继续编辑" }));
+  expect(screen.getByLabelText("人工备注")).toHaveValue("展会复核");
+  await user.click(screen.getByRole("button", { name: "离开线索" }));
+  await user.click(screen.getByRole("button", { name: "保存后离开" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("写入失败");
+  expect(screen.getByLabelText("人工备注")).toHaveValue("展会复核");
+  expect(screen.queryByText("已离开线索")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "离开线索" }));
+  await user.click(screen.getByRole("button", { name: "保存后离开" }));
+  expect(await screen.findByText("已离开线索")).toBeVisible();
+  expect(leads.saveLeadReview).toHaveBeenCalledTimes(2);
+  expect(leads.saveLeadReview).toHaveBeenLastCalledWith(9, {
+    priority: "normal",
+    reason: "",
+    note: "展会复核",
+  });
+});
+
+it("blocks navigation and editing while a review write is pending, then leaves without a stale dirty prompt", async () => {
+  const user = userEvent.setup();
+  let finish!: (value: leads.LeadReview) => void;
+  vi.mocked(leads.saveLeadReview).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  protectedEvaluation();
+  await user.type(screen.getByLabelText("人工备注"), "已确认");
+  await user.click(screen.getByRole("button", { name: "保存人工复核" }));
+  expect(screen.getByLabelText("人工备注")).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "离开线索" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.queryByText("已离开线索")).not.toBeInTheDocument();
+  expect(leads.saveLeadReview).toHaveBeenCalledOnce();
+  await act(async () =>
+    finish({
+      ...evaluated,
+      review: {
+        priority: "normal",
+        reason: "",
+        note: "已确认",
+        updatedAt: "2026-12-05T00:00:00Z",
+      },
+    }),
+  );
+  await user.click(screen.getByRole("button", { name: "离开线索" }));
+  expect(screen.getByText("已离开线索")).toBeVisible();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+it("protects customer field edits without creating a customer through generic save-and-leave", async () => {
+  const user = userEvent.setup();
+  protectedEvaluation();
+  await user.click(screen.getByRole("button", { name: "预览转为客户" }));
+  await user.type(await screen.findByLabelText("公司名称"), " GmbH");
+  await user.click(screen.getByRole("button", { name: "离开线索" }));
+  await user.click(screen.getByRole("button", { name: "保存后离开" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("确认创建客户");
+  expect(screen.getByLabelText("公司名称")).toHaveValue("Alpha Trading GmbH");
+  expect(leads.convertLead).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "离开线索" }));
+  await user.click(screen.getByRole("button", { name: "放弃并离开" }));
+  expect(screen.getByText("已离开线索")).toBeVisible();
+  expect(leads.convertLead).not.toHaveBeenCalled();
+});
+
+it("protects an adopted model brief and saves it on request before leaving", async () => {
+  const user = userEvent.setup();
+  vi.mocked(leads.saveLeadBrief).mockResolvedValueOnce({
+    ...evaluated,
+    brief: {
+      ...brief,
+      evaluatedAt: evaluated.evaluation!.evaluatedAt,
+      edited: false,
+      outdated: false,
+      updatedAt: "2026-12-05T00:00:00Z",
+    },
+  });
+  protectedEvaluation(evaluated);
+  await user.click(screen.getByRole("button", { name: "查看模型与发送范围" }));
+  await user.click(
+    await screen.findByRole("button", { name: "发送搜索摘要并生成核实要点" }),
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "采用为核实要点" }),
+  );
+  await user.click(screen.getByRole("button", { name: "离开线索" }));
+  await user.click(screen.getByRole("button", { name: "继续编辑" }));
+  expect(screen.getByLabelText("模型核实要点内容")).toHaveValue(brief.body);
+  expect(leads.saveLeadBrief).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "离开线索" }));
+  await user.click(screen.getByRole("button", { name: "保存后离开" }));
+  expect(await screen.findByText("已离开线索")).toBeVisible();
+  expect(leads.saveLeadBrief).toHaveBeenCalledOnce();
+});
+
+it("locks manual source fields while saving before leaving and leaves only after the source is saved", async () => {
+  const user = userEvent.setup();
+  let finish!: (value: leads.LeadSourceChange) => void;
+  vi.mocked(leads.addLeadSource).mockReturnValueOnce(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  protectedEvaluation();
+  await user.click(screen.getByText("补充一条来源", { selector: "summary" }));
+  await user.type(screen.getByLabelText("来源名称"), "展会名录");
+  await user.type(
+    screen.getByLabelText("原文摘录"),
+    "Importer of vacuum flasks",
+  );
+  await user.type(screen.getByLabelText("看到的日期"), "2026-12-05");
+  await user.click(screen.getByRole("button", { name: "离开线索" }));
+  await user.click(screen.getByRole("button", { name: "保存后离开" }));
+  await waitFor(() => expect(leads.addLeadSource).toHaveBeenCalledOnce());
+  expect(screen.getByLabelText("来源名称")).toBeDisabled();
+  expect(screen.getByLabelText("原文摘录")).toBeDisabled();
+  expect(screen.getByLabelText("看到的日期")).toBeDisabled();
+  await user.type(screen.getByLabelText("原文摘录"), " lost text");
+  expect(screen.getByLabelText("原文摘录")).toHaveValue(
+    "Importer of vacuum flasks",
+  );
+  expect(screen.queryByText("已离开线索")).not.toBeInTheDocument();
+  await act(async () => finish({ candidate, review: evaluated }));
+  expect(await screen.findByText("已离开线索")).toBeVisible();
 });

@@ -8,6 +8,7 @@ import * as search from "@/lib/search";
 import { cancelAiTest, getAiStatus, type AiStatus } from "@/lib/ai";
 import { chooseSelectOption } from "@/test/select";
 import { LeadWorkspace } from "./LeadWorkspace";
+import { UnsavedChangesProvider } from "@/components/ui/unsaved-changes";
 
 vi.mock("@/lib/leads", async (original) => ({
   ...(await original<typeof import("@/lib/leads")>()),
@@ -21,6 +22,7 @@ vi.mock("@/lib/leads", async (original) => ({
   listLeadCandidates: vi.fn(),
   listLeadReviews: vi.fn(),
   parseLeadRequest: vi.fn(),
+  addLeadSource: vi.fn(),
 }));
 vi.mock("@/lib/ai", async (original) => ({
   ...(await original<typeof import("@/lib/ai")>()),
@@ -120,6 +122,7 @@ const candidate: leads.LeadCandidate = {
     },
   ],
   evidenceCount: 1,
+  manualSources: [],
   customerMatches: [],
   createdAt: "2026-11-30T03:01:00Z",
   updatedAt: "2026-11-30T03:01:00Z",
@@ -578,4 +581,99 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     await userEvent.click(screen.getByRole("button", { name: /已忽略/ }));
     expect(screen.queryByLabelText("调整理由")).toBeNull();
   });
+
+  it("counts the user's own sources apart and shows a change at once", async () => {
+    vi.mocked(leads.listLeadCandidates).mockResolvedValue([candidate]);
+    const source = {
+      title: "名片",
+      url: "",
+      description: "Importer",
+      retrievedAt: "2026-11-29",
+      query: "",
+      manual: true,
+    };
+    vi.mocked(leads.addLeadSource).mockResolvedValue({
+      candidate: { ...candidate, manualSources: [source] },
+      review: {
+        candidateId: 9,
+        evaluation: null,
+        review: null,
+        brief: null,
+        link: null,
+      },
+    });
+    render(<LeadWorkspace />);
+    expect(
+      await screen.findByText(/alpha-trading\.de · 1 条来源 · 更新于/),
+    ).toBeVisible();
+    await userEvent.click(
+      screen.getByRole("button", { name: "评估与转为客户" }),
+    );
+    await userEvent.click(
+      screen.getByText("补充一条来源", { selector: "summary" }),
+    );
+    await userEvent.type(screen.getByLabelText("来源名称"), "名片");
+    await userEvent.type(screen.getByLabelText("原文摘录"), "Importer");
+    await userEvent.type(screen.getByLabelText("看到的日期"), "2026-11-29");
+    await userEvent.click(screen.getByRole("button", { name: "保存补充来源" }));
+    expect(
+      await screen.findByText(/1 条来源 \+ 1 条人工补充 · 更新于/),
+    ).toBeVisible();
+  });
+});
+
+it("protects drafts before collapsing, switching pool tabs or ignoring the edited lead", async () => {
+  const user = userEvent.setup();
+  vi.mocked(leads.listLeadCandidates).mockResolvedValue([candidate]);
+  render(
+    <UnsavedChangesProvider>
+      <LeadWorkspace />
+    </UnsavedChangesProvider>,
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "评估与转为客户" }),
+  );
+  await user.type(screen.getByLabelText("人工备注"), "保留这条线索");
+  for (const name of ["收起评估", "已忽略（0）", "忽略"]) {
+    await user.click(screen.getByRole("button", { name }));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "继续编辑" }));
+    expect(screen.getByLabelText("人工备注")).toHaveValue("保留这条线索");
+  }
+  expect(leads.setLeadCandidateStatus).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "收起评估" }));
+  await user.click(screen.getByRole("button", { name: "放弃并离开" }));
+  expect(screen.queryByLabelText("人工备注")).not.toBeInTheDocument();
+});
+
+it("locks lead input and prevents repeated ignore or collapse while status is being written", async () => {
+  const user = userEvent.setup();
+  let reject!: (reason: string) => void;
+  vi.mocked(leads.listLeadCandidates).mockResolvedValue([candidate]);
+  vi.mocked(leads.setLeadCandidateStatus).mockReturnValueOnce(
+    new Promise((_, fail) => {
+      reject = fail;
+    }),
+  );
+  render(
+    <UnsavedChangesProvider>
+      <LeadWorkspace />
+    </UnsavedChangesProvider>,
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "评估与转为客户" }),
+  );
+  await user.click(screen.getByRole("button", { name: "忽略" }));
+  expect(screen.getByLabelText("人工备注")).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "忽略" }));
+  await user.click(screen.getByRole("button", { name: "收起评估" }));
+  await user.click(screen.getByRole("button", { name: "已忽略（0）" }));
+  expect(leads.setLeadCandidateStatus).toHaveBeenCalledOnce();
+  expect(screen.getByLabelText("人工备注")).toBeInTheDocument();
+  await act(async () => reject("状态保存失败"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("状态保存失败");
+  expect(screen.getByLabelText("人工备注")).toBeEnabled();
+  await user.type(screen.getByLabelText("人工备注"), "失败后继续复核");
+  await user.click(screen.getByRole("button", { name: "收起评估" }));
+  expect(screen.getByRole("dialog")).toBeVisible();
 });
