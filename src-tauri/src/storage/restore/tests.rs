@@ -333,16 +333,23 @@ fn restores_all_business_tables_pdf_versions_history_and_attachment_hashes() {
         [],
     )
     .unwrap();
+    db.execute(
+        "INSERT INTO competitor_pages(name,model,company,url,title,text,truncated,retrieved_at)
+         VALUES('qa','','','https://example.com/','t','x',0,'2026-12-02T00:00:00Z')",
+        [],
+    )
+    .unwrap();
     drop(db);
     let expected = business_tables(data.path());
     assert_eq!(
         expected.len(),
-        42,
+        43,
         "all tables except transient previews, including SQLite sequence and residue fixture"
     );
     assert_eq!(expected["competitor_reports"].len(), 1);
     assert_eq!(expected["knowledge_answers"].len(), 1);
     assert_eq!(expected["competitor_searches"].len(), 1);
+    assert_eq!(expected["competitor_pages"].len(), 1);
     assert_eq!(expected["ops_tasks"].len(), 1);
     let expected_files = attachment_hashes(&data.path().join(ATTACHMENTS));
     let output = tempfile::tempdir().unwrap();
@@ -1154,8 +1161,8 @@ fn a_genuine_schema_five_archive_adds_answers_without_changing_saved_records() {
     assert_eq!(expected["knowledge_versions"].len(), 3);
     assert_eq!(expected["knowledge_contents"].len(), 2);
     assert_eq!(expected["knowledge_content_pages"].len(), 3);
-    // Schemas 6–12 only append empty answer, competitor report, lead and ops tables; all
-    // schema 5 rows must be identical.
+    // Schemas 6–13 only append empty answer, competitor report, lead, ops and page tables;
+    // all schema 5 rows must be identical.
     expected.insert("knowledge_answers".into(), vec![]);
     expected.insert("competitor_reports".into(), vec![]);
     expected.insert("lead_searches".into(), vec![]);
@@ -1165,6 +1172,7 @@ fn a_genuine_schema_five_archive_adds_answers_without_changing_saved_records() {
     expected.insert("lead_customer_links".into(), vec![]);
     expected.insert("lead_briefs".into(), vec![]);
     expected.insert("competitor_searches".into(), vec![]);
+    expected.insert("competitor_pages".into(), vec![]);
     for table in amazon_ops_tables() {
         expected.insert(table.into(), vec![]);
     }

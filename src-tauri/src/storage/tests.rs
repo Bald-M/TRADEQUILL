@@ -519,7 +519,9 @@ fn schema_eleven_upgrade_adds_ops_tables_atomically_and_keeps_data() {
     let connection = configured_connection(&root.0.join(DATABASE)).unwrap();
     drop_ops_tables(&connection);
     connection
-        .execute_batch("CREATE TABLE ops_metrics(blocker TEXT); PRAGMA user_version = 11;")
+        .execute_batch(
+            "DROP TABLE competitor_pages; CREATE TABLE ops_metrics(blocker TEXT); PRAGMA user_version = 11;",
+        )
         .unwrap();
     assert!(initialize(root.0.clone()).is_err());
     let count = |sql: &str| -> i64 { connection.query_row(sql, [], |row| row.get(0)).unwrap() };

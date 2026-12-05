@@ -46,6 +46,7 @@ fn evidence(kind: EvidenceKind, excerpt: &str, observed_on: &str) -> Option<Evid
         excerpt: excerpt.into(),
         observed_on: observed_on.into(),
         search_id: None,
+        page_id: None,
     })
 }
 
@@ -413,7 +414,7 @@ fn schema_six_upgrades_to_seven_and_keeps_answers() {
         let conn = rusqlite::Connection::open(&db).unwrap();
         crate::storage::drop_ops_tables(&conn);
         conn.execute_batch(
-            "DROP TABLE competitor_searches; DROP TABLE lead_briefs; DROP TABLE lead_customer_links; DROP TABLE lead_reviews; DROP TABLE lead_evaluations; DROP TABLE lead_searches; DROP TABLE lead_candidates; DROP TABLE competitor_reports;
+            "DROP TABLE competitor_pages; DROP TABLE competitor_searches; DROP TABLE lead_briefs; DROP TABLE lead_customer_links; DROP TABLE lead_reviews; DROP TABLE lead_evaluations; DROP TABLE lead_searches; DROP TABLE lead_candidates; DROP TABLE competitor_reports;
              INSERT INTO knowledge_answers(request_key,payload_hash,data)
                 VALUES('legacy-answer-key-01','h','{}');
              PRAGMA user_version = 6;",
@@ -425,10 +426,10 @@ fn schema_six_upgrades_to_seven_and_keeps_answers() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 12);
+    assert_eq!(version, 13);
     assert!(serde_json::to_string(&status)
         .unwrap()
-        .contains("\"schemaVersion\":12"));
+        .contains("\"schemaVersion\":13"));
     let answers: i64 = conn
         .query_row("SELECT count(*) FROM knowledge_answers", [], |r| r.get(0))
         .unwrap();
@@ -626,6 +627,7 @@ fn snippet_report(search_id: Option<i64>, source: &str, excerpt: &str, day: &str
             excerpt: excerpt.into(),
             observed_on: day.into(),
             search_id,
+            page_id: None,
         }),
     }];
     r
@@ -930,7 +932,7 @@ fn a_citation_belongs_to_the_searched_subject_and_follows_it_through_renames() {
 }
 
 #[test]
-fn schema_ten_upgrades_to_eleven_and_keeps_reports() {
+fn schema_ten_upgrades_to_thirteen_and_keeps_reports() {
     let dir = tempfile::tempdir().unwrap();
     crate::storage::initialize(dir.path().to_path_buf()).unwrap();
     save(dir.path(), "upgrade-key-000001", report()).unwrap();
@@ -938,7 +940,7 @@ fn schema_ten_upgrades_to_eleven_and_keeps_reports() {
     {
         let conn = rusqlite::Connection::open(&db).unwrap();
         crate::storage::drop_ops_tables(&conn);
-        conn.execute_batch("DROP TABLE competitor_searches; PRAGMA user_version = 10;")
+        conn.execute_batch("DROP TABLE competitor_pages; DROP TABLE competitor_searches; PRAGMA user_version = 10;")
             .unwrap();
     }
     crate::storage::initialize(dir.path().to_path_buf()).unwrap();
@@ -947,9 +949,154 @@ fn schema_ten_upgrades_to_eleven_and_keeps_reports() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 12);
+    assert_eq!(version, 13);
     assert_eq!(list_reports(dir.path().into()).unwrap().len(), 1);
     assert!(search::list(dir.path().into()).unwrap().is_empty());
+}
+
+fn web_page(text: &str) -> crate::pages::Page {
+    crate::pages::Page {
+        url: "https://alpha.example/flask".into(),
+        title: "Alpha flask".into(),
+        text: text.into(),
+        truncated: false,
+        retrieved_at: chrono::Utc::now().to_rfc3339(),
+    }
+}
+
+#[test]
+fn page_citations_need_the_page_text_the_subject_and_the_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let subject = |name: &str, model: &str| search::SubjectInput {
+        name: name.into(),
+        model: model.into(),
+        company: String::new(),
+    };
+    crate::storage::initialize(dir.path().to_path_buf()).unwrap();
+    let own = report().subjects[1].clone();
+    let page = pages::record(
+        dir.path().into(),
+        subject(&own.name, &own.model),
+        web_page("Alpha flask\nCapacity 500 mL\nMOQ 1000 pcs"),
+    )
+    .unwrap();
+    let day = search::local_date(&page.retrieved_at).unwrap();
+    let cite = |change: &dyn Fn(&mut Evidence)| {
+        let mut r = report();
+        r.cells = vec![known(1, 0, "500 mL")];
+        let mut evidence = Evidence {
+            kind: EvidenceKind::WebPage,
+            source: page.url.clone(),
+            excerpt: "Capacity 500 mL MOQ 1000 pcs".into(),
+            observed_on: day.clone(),
+            search_id: None,
+            page_id: Some(page.id),
+        };
+        change(&mut evidence);
+        r.cells[0].evidence = Some(evidence);
+        r
+    };
+    let saved = save(dir.path(), "page-key-000000001", cite(&|_| {})).unwrap();
+    assert_eq!(
+        saved.report.cells[0].evidence.as_ref().unwrap().page_id,
+        Some(page.id)
+    );
+    let context = prepare_summary(dir.path().into(), saved.id, saved.revision).unwrap();
+    assert_eq!(context.cells[0].evidence, "网页正文（未核实）");
+    assert!(!serde_json::to_string(&context)
+        .unwrap()
+        .contains("alpha.example"));
+
+    for (key, bad) in [
+        ("page-key-000000002", cite(&|e| e.page_id = None)),
+        ("page-key-000000003", cite(&|e| e.page_id = Some(99))),
+        (
+            "page-key-000000004",
+            cite(&|e| e.source = "https://alpha.example/".into()),
+        ),
+        (
+            "page-key-000000005",
+            cite(&|e| e.excerpt = "MOQ 100".into()),
+        ),
+        (
+            "page-key-000000006",
+            cite(&|e| e.excerpt = "Capacity 750 mL".into()),
+        ),
+        (
+            "page-key-000000007",
+            cite(&|e| e.observed_on = "2026-01-01".into()),
+        ),
+    ] {
+        assert!(save(dir.path(), key, bad).is_err(), "{key}");
+    }
+    let mut other = cite(&|_| {});
+    other.subjects[1].company = "另一家".into();
+    assert!(save(dir.path(), "page-key-000000008", other)
+        .unwrap_err()
+        .contains("不是为这个对象"));
+    // Any other kind of evidence drops the link to the page.
+    let typed = cite(&|e| e.kind = EvidenceKind::UserMaterial);
+    let typed = save(dir.path(), "page-key-000000009", typed).unwrap();
+    assert!(typed.report.cells[0]
+        .evidence
+        .as_ref()
+        .unwrap()
+        .page_id
+        .is_none());
+
+    // Only this subject's pages are listed, and old ones make room.
+    assert_eq!(
+        pages::list(dir.path().into(), subject(&own.name, &own.model))
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(pages::list(dir.path().into(), subject("别的", ""))
+        .unwrap()
+        .is_empty());
+    for _ in 0..50 {
+        pages::record(dir.path().into(), subject("别的", ""), web_page("x")).unwrap();
+    }
+    assert!(
+        pages::list(dir.path().into(), subject(&own.name, &own.model))
+            .unwrap()
+            .is_empty()
+    );
+    // A citation that was already saved survives; a new one cannot be made.
+    let again = save_report(
+        dir.path().into(),
+        SaveInput {
+            id: Some(saved.id),
+            expected_revision: Some(saved.revision),
+            request_key: "page-key-000000001".into(),
+            report: saved.report.clone(),
+        },
+    );
+    assert!(again.is_ok(), "{again:?}");
+    assert!(save(dir.path(), "page-key-000000010", cite(&|_| {}))
+        .unwrap_err()
+        .contains("已被清理"));
+}
+
+#[test]
+fn schema_twelve_upgrades_to_thirteen_and_keeps_searches() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::storage::initialize(dir.path().to_path_buf()).unwrap();
+    save(dir.path(), "upgrade-key-000002", report()).unwrap();
+    let db = dir.path().join("tradequill.sqlite3");
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch("DROP TABLE competitor_pages; PRAGMA user_version = 12;")
+            .unwrap();
+    }
+    crate::storage::initialize(dir.path().to_path_buf()).unwrap();
+    crate::storage::initialize(dir.path().to_path_buf()).unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 13);
+    assert_eq!(list_reports(dir.path().into()).unwrap().len(), 1);
 }
 
 fn tier(min_quantity: u64, amount: &str) -> PriceTier {

@@ -430,7 +430,7 @@ pub(crate) fn is_directory(url: &str) -> bool {
 }
 
 /// One company site is one candidate, whichever subdomain the result came from.
-fn domain_of(url: &str) -> Option<String> {
+pub(crate) fn domain_of(url: &str) -> Option<String> {
     Some(registrable(url::Url::parse(url).ok()?.host_str()?))
 }
 

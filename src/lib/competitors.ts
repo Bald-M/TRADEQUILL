@@ -14,7 +14,8 @@ export type EvidenceKind =
   | "marketing"
   | "user-material"
   | "product-archive"
-  | "search-snippet";
+  | "search-snippet"
+  | "web-page";
 export type CellFlag = "ok" | "stale" | "archive-changed";
 
 export interface Subject {
@@ -38,6 +39,8 @@ export interface Evidence {
   observedOn: string;
   /** The saved search a "search-snippet" excerpt was quoted from. */
   searchId?: number | null;
+  /** The saved page a "web-page" excerpt was quoted from. */
+  pageId?: number | null;
 }
 
 export interface PriceTier {
@@ -133,6 +136,7 @@ export const evidenceLabels: Record<EvidenceKind, string> = {
   "user-material": "用户材料",
   "product-archive": "本方产品档案",
   "search-snippet": "搜索摘要（未读取网站）",
+  "web-page": "网页正文（未核实）",
 };
 
 export const flagLabels: Record<Exclude<CellFlag, "ok">, string> = {
@@ -366,6 +370,40 @@ export async function searchCompetitor(input: {
 
 export async function listCompetitorSearches(): Promise<CompetitorSearch[]> {
   return invoke<CompetitorSearch[]>("list_competitor_searches");
+}
+
+/** The text of one public page the user had the app read. */
+export interface CompetitorPage {
+  id: number;
+  name: string;
+  model: string;
+  company: string;
+  url: string;
+  title: string;
+  text: string;
+  truncated: boolean;
+  /** A platform or directory page, not one company's own site. */
+  directory: boolean;
+  retrievedAt: string;
+}
+
+/** Visits the reviewed address and saves the page's text. */
+export async function readCompetitorPage(input: {
+  subject: SearchSubject;
+  url: string;
+  requestId: string;
+}): Promise<CompetitorPage> {
+  return invoke<CompetitorPage>("read_competitor_page", { input });
+}
+
+export async function cancelPageRead(requestId: string): Promise<boolean> {
+  return invoke<boolean>("cancel_page_read", { requestId });
+}
+
+export async function listCompetitorPages(
+  subject: SearchSubject,
+): Promise<CompetitorPage[]> {
+  return invoke<CompetitorPage[]>("list_competitor_pages", { subject });
 }
 
 /** Local calendar date of a search, used as the date of evidence quoted from it. */

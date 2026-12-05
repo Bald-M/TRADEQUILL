@@ -48,6 +48,7 @@ import {
 } from "@/lib/competitors";
 import { ErrorNotice, Field } from "./CatalogForms";
 import { ModelPreview } from "./AnswerGeneration";
+import { CompetitorPage } from "./CompetitorPage";
 import { CompetitorSearch } from "./CompetitorSearch";
 
 interface Editor {
@@ -287,7 +288,7 @@ export function CompetitorWorkspace({
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <p className="max-w-2xl text-sm leading-6 text-muted-foreground">
-          手动整理本方产品与竞品的同口径对比，每个已知内容都附来源、摘录和日期。公开搜索和模型总结都由你单独发起，发送前显示内容；网址只作记录，不会打开。
+          手动整理本方产品与竞品的同口径对比，每个已知内容都附来源、摘录和日期。填写网址不会自动访问；网页读取、公开搜索和模型总结均需单独发起。
         </p>
         <Button onClick={() => open(null)}>
           <Plus aria-hidden="true" />
@@ -483,7 +484,7 @@ function ReportEditor({
           对比对象
         </h3>
         <p className="text-xs leading-5 text-muted-foreground">
-          同名企业或相似型号请填写型号和企业区分；网址只作记录，应用不会打开或抓取。
+          同名企业或相似型号请填写型号和企业区分；填写网址不会自动访问，网页读取需在单元格中单独发起。
         </p>
         {report.subjects.map((subject, index) => (
           <fieldset key={index} className="space-y-3 rounded-md border p-3">
@@ -973,7 +974,9 @@ function CellEditor({
           (archiveAllowed && dimension.kind === "text")) &&
         // Snippets come from a saved search, so they cannot be chosen by hand.
         (kind !== "search-snippet" ||
-          cell?.evidence?.kind === "search-snippet"),
+          cell?.evidence?.kind === "search-snippet") &&
+        // Page quotes come from a page that was read.
+        (kind !== "web-page" || cell?.evidence?.kind === "web-page"),
     )
     .map((value) => ({ value, label: evidenceLabels[value] }));
 
@@ -1035,6 +1038,30 @@ function CellEditor({
                   excerpt: result.description || result.title,
                   observedOn: searchDate(snapshot.retrievedAt),
                   searchId: snapshot.id,
+                },
+              })
+            }
+          />
+        </SearchDetails>
+      )}
+      {cell?.status === "known" && subject.role !== "own" && (
+        <SearchDetails label="从网页正文引用">
+          <CompetitorPage
+            subject={subject}
+            website={subject.website}
+            disabled={disabled}
+            replacesSource={
+              cell.evidence?.kind !== "web-page" &&
+              (cell.evidence?.source.trim() ?? "") !== ""
+            }
+            onCite={(page, excerpt) =>
+              set({
+                evidence: {
+                  kind: "web-page",
+                  source: page.url,
+                  excerpt,
+                  observedOn: searchDate(page.retrievedAt),
+                  pageId: page.id,
                 },
               })
             }

@@ -3,6 +3,7 @@ mod amazon_ops_commands;
 mod backup_commands;
 mod catalog;
 mod leads;
+mod pages;
 mod quote_pdf;
 mod search;
 mod storage;
@@ -721,9 +722,14 @@ async fn save_search_settings(
 ) -> Result<search::SearchSettings, String> {
     let handle = app.clone();
     settings_blocking(&app, move |dir| {
-        handle
+        let saved = handle
             .state::<search::SearchRuntime>()
-            .update(|| search::save_settings(&dir, input))
+            .update(|| search::save_settings(&dir, input))?;
+        // A page being read was allowed by the old setting.
+        if !saved.read_pages {
+            handle.state::<pages::PageRuntime>().cancel(None)?;
+        }
+        Ok(saved)
     })
     .await
 }
@@ -922,6 +928,60 @@ async fn list_competitor_searches(
     catalog_task(app, catalog::competitors::search::list).await
 }
 
+#[tauri::command]
+async fn read_competitor_page(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, pages::PageRuntime>,
+    input: catalog::competitors::pages::PageInput,
+) -> Result<catalog::competitors::pages::PageSnapshot, String> {
+    let subject = input.subject.checked()?;
+    let handle = app.clone();
+    let request_id = input.request_id.clone();
+    let prepared = settings_blocking(&app, move |dir| {
+        handle
+            .state::<pages::PageRuntime>()
+            .prepare(&dir, &request_id)
+    })
+    .await?;
+    let read = pages::read(&runtime, prepared, &input.url).await?;
+    let read_id = read.id();
+    let handle = app.clone();
+    let result = catalog_task(app, move |dir| {
+        catalog::competitors::pages::record_read(
+            dir,
+            subject,
+            read,
+            &handle.state::<pages::PageRuntime>(),
+        )
+    })
+    .await;
+    // Also release the request if the data gate refused the task before its closure ran.
+    runtime.finish(read_id);
+    result
+}
+
+#[tauri::command]
+async fn cancel_page_read(app: tauri::AppHandle, request_id: String) -> Result<bool, String> {
+    let handle = app.clone();
+    settings_blocking(&app, move |_| {
+        handle
+            .state::<pages::PageRuntime>()
+            .cancel(Some(&request_id))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn list_competitor_pages(
+    app: tauri::AppHandle,
+    subject: catalog::competitors::search::SubjectInput,
+) -> Result<Vec<catalog::competitors::pages::PageSnapshot>, String> {
+    catalog_task(app, move |dir| {
+        catalog::competitors::pages::list(dir, subject)
+    })
+    .await
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LeadQueryInput {
@@ -1108,6 +1168,7 @@ pub fn run() {
         .manage(ai::AiRuntime::default())
         .manage(storage::restore::RestoreRuntime::default())
         .manage(search::SearchRuntime::default())
+        .manage(pages::PageRuntime::default())
         .invoke_handler(tauri::generate_handler![
             workspace_status,
             backup_commands::create_backup,
@@ -1193,6 +1254,9 @@ pub fn run() {
             preview_competitor_query,
             search_competitor,
             list_competitor_searches,
+            read_competitor_page,
+            cancel_page_read,
+            list_competitor_pages,
             parse_lead_request,
             analyze_conversation,
             generate_lead_brief,
