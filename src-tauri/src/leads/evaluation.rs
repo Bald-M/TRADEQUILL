@@ -701,6 +701,15 @@ fn evidence_hash(evidence: &[Evidence]) -> String {
 pub fn default_profile(dir: PathBuf, candidate_id: i64) -> Result<Option<Criteria>, String> {
     let conn = open(dir)?;
     let (domain, _) = all_evidence(&conn, candidate_id)?;
+    Ok(search_profiles(&conn)?.remove(&domain))
+}
+
+/// Read the bounded search history once for a whole candidate list. Newer searches win;
+/// a missing or invalid snapshot leaves the target unknown rather than inferring it.
+pub(super) fn search_profiles(
+    conn: &Connection,
+) -> Result<std::collections::HashMap<String, Criteria>, String> {
+    let mut profiles = std::collections::HashMap::new();
     let mut statement = conn
         .prepare("SELECT criteria,results FROM lead_searches ORDER BY id DESC")
         .map_err(db_error)?;
@@ -709,6 +718,9 @@ pub fn default_profile(dir: PathBuf, candidate_id: i64) -> Result<Option<Criteri
         .map_err(db_error)?;
     for row in rows {
         let (criteria, results) = row.map_err(db_error)?;
+        let criteria = serde_json::from_str::<Criteria>(&criteria)
+            .ok()
+            .and_then(|criteria| super::normalize_criteria(criteria).ok());
         let urls: Vec<String> = serde_json::from_str::<serde_json::Value>(&results)
             .ok()
             .and_then(|v| v.get("results").cloned())
@@ -717,17 +729,19 @@ pub fn default_profile(dir: PathBuf, candidate_id: i64) -> Result<Option<Criteri
             .into_iter()
             .filter_map(|r| r.get("url").and_then(|u| u.as_str()).map(str::to_string))
             .collect();
-        let found = urls.iter().any(|u| {
-            url::Url::parse(u)
+        for url in urls {
+            if let Some(domain) = url::Url::parse(&url)
                 .ok()
                 .and_then(|u| u.host_str().map(registrable))
-                .is_some_and(|d| d == domain)
-        });
-        if found {
-            return Ok(serde_json::from_str(&criteria).ok());
+            {
+                profiles.entry(domain).or_insert_with(|| criteria.clone());
+            }
         }
     }
-    Ok(None)
+    Ok(profiles
+        .into_iter()
+        .filter_map(|(domain, profile)| profile.map(|profile| (domain, profile)))
+        .collect())
 }
 
 pub fn evaluate(dir: PathBuf, candidate_id: i64, profile: Criteria) -> Result<LeadReview, String> {

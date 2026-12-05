@@ -427,3 +427,100 @@ fn lists_only_the_newest_evidence_with_the_full_count() {
     assert_eq!(pool[0].evidence.len(), 3);
     assert_eq!(pool[0].evidence[0].query, "q4", "newest first");
 }
+
+#[test]
+fn candidate_targets_follow_retained_searches_and_expire_without_losing_the_lead() {
+    let dir = setup();
+    let view = record_search(
+        dir.path().to_path_buf(),
+        criteria(),
+        "first".into(),
+        report(vec![result("Alpha", "https://alpha.example/")]),
+    )
+    .unwrap();
+    let saved = mark_candidate(
+        dir.path().to_path_buf(),
+        view.id,
+        "alpha.example".into(),
+        CandidateStatus::Saved,
+    )
+    .unwrap();
+    assert_eq!(saved.search_profile.as_ref().unwrap().country, "DE");
+    let mut next_profile = criteria();
+    next_profile.product = "lunch box".into();
+    next_profile.country = "GB".into();
+    next_profile.buyer_type = BuyerType::Distributor;
+    record_search(
+        dir.path().to_path_buf(),
+        next_profile,
+        "second".into(),
+        report(vec![result("Alpha", "https://shop.alpha.example/products")]),
+    )
+    .unwrap();
+    let newest = list_candidates(dir.path().to_path_buf()).unwrap().remove(0);
+    let target = newest.search_profile.unwrap();
+    assert_eq!(target.product, "lunch box");
+    assert_eq!(target.country, "GB");
+    assert!(matches!(target.buyer_type, BuyerType::Distributor));
+    assert_eq!(
+        evaluation::default_profile(dir.path().to_path_buf(), saved.id).unwrap(),
+        Some(target)
+    );
+    // The history limit evicts both Alpha searches. The lead and its evidence survive,
+    // but an old target must not be inferred from the name, domain or snippet.
+    for index in 0..30 {
+        record_search(
+            dir.path().to_path_buf(),
+            criteria(),
+            format!("other {index}"),
+            report(vec![result("Other", "https://other.example/")]),
+        )
+        .unwrap();
+    }
+    storage::initialize(dir.path().to_path_buf()).unwrap();
+    let reopened = list_candidates(dir.path().to_path_buf()).unwrap().remove(0);
+    assert_eq!(reopened.id, saved.id);
+    assert_eq!(reopened.evidence_count, 1);
+    assert!(reopened.search_profile.is_none());
+}
+
+#[test]
+fn a_corrupt_newest_target_is_unknown_instead_of_silently_using_an_old_target() {
+    let dir = setup();
+    let view = record_search(
+        dir.path().to_path_buf(),
+        criteria(),
+        "first".into(),
+        report(vec![result("Alpha", "https://alpha.example/")]),
+    )
+    .unwrap();
+    let saved = mark_candidate(
+        dir.path().to_path_buf(),
+        view.id,
+        "alpha.example".into(),
+        CandidateStatus::Saved,
+    )
+    .unwrap();
+    let later = record_search(
+        dir.path().to_path_buf(),
+        criteria(),
+        "second".into(),
+        report(vec![result("Alpha", "https://alpha.example/")]),
+    )
+    .unwrap();
+    open(dir.path().to_path_buf())
+        .unwrap()
+        .execute(
+            "UPDATE lead_searches SET criteria='invalid-json' WHERE id=?1",
+            [later.id],
+        )
+        .unwrap();
+    assert!(list_candidates(dir.path().to_path_buf()).unwrap()[0]
+        .search_profile
+        .is_none());
+    assert!(
+        evaluation::default_profile(dir.path().to_path_buf(), saved.id)
+            .unwrap()
+            .is_none()
+    );
+}

@@ -76,6 +76,9 @@ export function LeadWorkspace() {
     Grade | "none" | "pending" | ""
   >("");
   const [priorityFilter, setPriorityFilter] = useState<Priority | "">("");
+  const [profileProduct, setProfileProduct] = useState("");
+  const [profileCountry, setProfileCountry] = useState("");
+  const [profileBuyer, setProfileBuyer] = useState<BuyerType | "">("");
   const [expanded, setExpanded] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -259,6 +262,7 @@ export function LeadWorkspace() {
   ];
   const visiblePool = (pool ?? []).filter((c) => {
     const review = reviews.get(c.id);
+    const profile = review?.evaluation?.profile ?? c.searchProfile;
     const assessment = review?.evaluation?.assessment;
     const grade = assessment?.grade;
     const pending = Boolean(
@@ -280,10 +284,25 @@ export function LeadWorkspace() {
             ? pending
             : grade === gradeFilter)) &&
       (priorityFilter === "" ||
-        (review?.review?.priority ?? "normal") === priorityFilter)
+        (review?.review?.priority ?? "normal") === priorityFilter) &&
+      (!profileProduct.trim() ||
+        profile?.product
+          .toLowerCase()
+          .includes(profileProduct.trim().toLowerCase())) &&
+      (profileCountry === "" ||
+        profile?.country ===
+          (profileCountry === "any" ? "" : profileCountry)) &&
+      (profileBuyer === "" || profile?.buyerType === profileBuyer)
     );
   });
-  const filtering = Boolean(poolFilter.trim() || gradeFilter || priorityFilter);
+  const filtering = Boolean(
+    poolFilter.trim() ||
+    gradeFilter ||
+    priorityFilter ||
+    profileProduct.trim() ||
+    profileCountry ||
+    profileBuyer,
+  );
 
   return (
     <div className="space-y-6">
@@ -615,6 +634,60 @@ export function LeadWorkspace() {
             </Field>
           </div>
         </div>
+        <div className="grid gap-3 lg:grid-cols-3">
+          <Field id="lead-profile-product-filter" label="按目标产品筛选">
+            <Input
+              id="lead-profile-product-filter"
+              value={profileProduct}
+              onChange={(e) => setProfileProduct(e.target.value)}
+            />
+          </Field>
+          <div className="space-y-1.5">
+            <label
+              id="lead-profile-country-filter"
+              className="text-sm font-medium"
+            >
+              按目标国家筛选
+            </label>
+            <SelectField
+              aria-labelledby="lead-profile-country-filter"
+              value={profileCountry}
+              options={[
+                { value: "", label: "全部目标国家" },
+                { value: "any", label: "不限国家的画像" },
+                ...countries.map(([value, name]) => ({
+                  value,
+                  label: `${name}（${value}）`,
+                })),
+              ]}
+              onValueChange={setProfileCountry}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label
+              id="lead-profile-buyer-filter"
+              className="text-sm font-medium"
+            >
+              按目标买家类型筛选
+            </label>
+            <SelectField
+              aria-labelledby="lead-profile-buyer-filter"
+              value={profileBuyer}
+              options={[
+                { value: "", label: "全部目标买家类型" },
+                ...(Object.keys(buyerTypeLabels) as BuyerType[]).map(
+                  (value) => ({ value, label: buyerTypeLabels[value] }),
+                ),
+              ]}
+              onValueChange={(value) =>
+                setProfileBuyer(value as BuyerType | "")
+              }
+            />
+          </div>
+        </div>
+        <p className="text-xs leading-5 text-muted-foreground">
+          按最近一次已保存评估的画像筛选（包括已过期评估）；未评估时使用最近保留的搜索目标。两者都没有时不猜测画像，启用目标筛选后不匹配。这是搜索或评估的目标，不代表企业实际产品、所在国家或买家身份。正在编辑的线索保持显示，收起后应用筛选。
+        </p>
         {pool === null ? (
           !error && (
             <p role="status" className="text-sm text-muted-foreground">

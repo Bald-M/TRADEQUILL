@@ -87,6 +87,8 @@ export interface LeadCandidate {
   /** Every source the user added, newest first. */
   manualSources: LeadEvidence[];
   customerMatches: CustomerMatch[];
+  /** Target of the newest retained search, not a claim about the company. */
+  searchProfile: LeadCriteria | null;
   createdAt: string;
   updatedAt: string;
 }
