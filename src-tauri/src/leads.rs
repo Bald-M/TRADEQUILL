@@ -276,6 +276,8 @@ pub struct Candidate {
     /// Every source the user added by hand, newest first.
     pub manual_sources: Vec<Evidence>,
     pub customer_matches: Vec<CustomerMatch>,
+    /// Newest retained search target; evaluation targets are stored separately.
+    pub search_profile: Option<Criteria>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -794,14 +796,16 @@ pub fn set_candidate_status(
 
 fn read_candidate(conn: &Connection, id: i64) -> Result<Candidate, String> {
     let people = customers(conn)?;
-    conn.query_row(
+    let mut candidate = conn.query_row(
         "SELECT id,domain,name,status,evidence,created_at,updated_at FROM lead_candidates WHERE id=?1",
         [id],
         |r| candidate_row(r, &people),
     )
     .optional()
     .map_err(db_error)?
-    .ok_or_else(|| "线索不存在，请刷新。".into())
+    .ok_or_else(|| "线索不存在，请刷新。".to_string())?;
+    candidate.search_profile = evaluation::search_profiles(conn)?.remove(&candidate.domain);
+    Ok(candidate)
 }
 
 fn candidate_row(r: &rusqlite::Row<'_>, people: &[CustomerRow]) -> rusqlite::Result<Candidate> {
@@ -816,6 +820,7 @@ fn candidate_row(r: &rusqlite::Row<'_>, people: &[CustomerRow]) -> rusqlite::Res
     Ok(Candidate {
         id: r.get(0)?,
         customer_matches,
+        search_profile: None,
         evidence_count,
         manual_sources,
         domain,
@@ -836,12 +841,16 @@ pub fn list_candidates(dir: PathBuf) -> Result<Vec<Candidate>, String> {
              ORDER BY updated_at DESC,id DESC",
         )
         .map_err(db_error)?;
-    let rows = statement
+    let mut profiles = evaluation::search_profiles(&conn)?;
+    let mut rows = statement
         .query_map([], |r| candidate_row(r, &people))
         .map_err(db_error)?
         .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(db_error);
-    rows
+        .map_err(db_error)?;
+    for candidate in &mut rows {
+        candidate.search_profile = profiles.remove(&candidate.domain);
+    }
+    Ok(rows)
 }
 
 #[cfg(test)]

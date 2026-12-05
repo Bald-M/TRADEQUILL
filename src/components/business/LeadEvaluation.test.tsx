@@ -64,6 +64,7 @@ const candidate: leads.LeadCandidate = {
   evidence: [],
   evidenceCount: 1,
   manualSources: [],
+  searchProfile: null,
   customerMatches: [],
   createdAt: "2026-11-30T03:01:00Z",
   updatedAt: "2026-11-30T03:01:00Z",
@@ -78,6 +79,7 @@ const profile: leads.LeadCriteria = {
 
 const evaluated: leads.LeadReview = {
   candidateId: 9,
+  evaluationError: null,
   evaluation: {
     profile,
     evaluatedAt: "2026-11-30T04:00:00Z",
