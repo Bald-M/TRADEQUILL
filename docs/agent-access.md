@@ -38,7 +38,17 @@
 | Codex            | `TRADEQUILL_TOKEN_CODEX`  | `codex mcp add … --bearer-token-env-var …`，或写入 `config.toml`                           |
 | DeepSeek Harness | `TRADEQUILL_TOKEN_DSH`    | 为 `@deepseek-ai/dsh-mcp-client` 增加 Cordis 补丁条目，合并进 `$DSH_HOME/cordis.patch.yml` |
 
-DeepSeek Harness 处于公开预览，配置字段可能变化，以其官方文档为准。
+DeepSeek Harness 处于公开预览，配置字段可能变化，以其官方文档为准。2026-12-05 已对照 0.2.1-rc.5 自带的 `dsh-mcp-client` 文档核对：条目字段（`serverName`、`transport: streamable-http`、`url`、`headers`）和 `!!js` 读取环境变量的写法与上表一致。
+
+Codex 交互模式下第一次调用工具会请求批准；非交互的 `codex exec` 默认不批准 MCP 工具，需要加 `-c 'mcp_servers.tradequill.tools.whoami.approval_mode="approve"'`。
+
+## 真实客户端验收记录
+
+| 客户端           | 版本       | 平台        | 结果                                                                                                   |
+| ---------------- | ---------- | ----------- | ------------------------------------------------------------------------------------------------------ |
+| Claude Code      | 2.1.287    | macOS arm64 | 2026-12-01，按生成的命令登记后 `✔ Connected`，停用后收到 403                                           |
+| Codex            | 0.169.0    | macOS arm64 | 2026-12-05，`codex mcp add` 生成的配置与片段一致；`codex exec` 调用 `whoami` 返回「Codex · Mac」、只读 |
+| DeepSeek Harness | 0.2.1-rc.5 | macOS arm64 | 未验收：需在本机 `~/.dsh/cordis.patch.yml` 加入条目并重启应用                                          |
 
 ## 测试连接
 
@@ -54,7 +64,7 @@ DeepSeek Harness 处于公开预览，配置字段可能变化，以其官方文
 
 ## 未完成与限制
 
-- 待桌面验收：真实 Claude Code、Codex、DeepSeek Harness 连接；真实卖家精灵授权的连接测试；Windows 凭据管理器；界面的浅色、深色和最小窗口检查。目前只有自动化测试和代码审查，不能视为已验证。
+- 待桌面验收：DeepSeek Harness 真实连接；Windows 上的凭据管理器、PowerShell 片段和三种客户端。macOS 上 Claude Code、Codex 和卖家精灵测试连接已验收（见上表和 PR #105）。
 - 只有 `whoami`，权限级别 `read-submit` 尚无可提交的工具。
 - 过渡期内，外部 Agent 仍可按 sellersprite 技能直连卖家精灵，用量和出处不经过平台，直到 #63 完成。
 - 令牌丢失只能重置，无法找回。
