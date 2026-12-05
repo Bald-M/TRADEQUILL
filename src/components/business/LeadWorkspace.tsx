@@ -799,6 +799,7 @@ export function LeadWorkspace() {
                         variant="ghost"
                         size="sm"
                         aria-expanded={expanded === candidate.id}
+                        disabled={!reviewsLoaded && expanded !== candidate.id}
                         onClick={() =>
                           guard(() =>
                             setExpanded(
@@ -816,7 +817,7 @@ export function LeadWorkspace() {
                       candidate.status === "saved" && (
                         <LeadEvaluation
                           candidate={candidate}
-                          blocked={busyDomain !== null}
+                          blocked={busyDomain !== null || !reviewsLoaded}
                           review={reviews.get(candidate.id) ?? null}
                           countries={countries}
                           onCandidate={(next) =>

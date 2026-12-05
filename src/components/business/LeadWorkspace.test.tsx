@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as leads from "@/lib/leads";
@@ -863,17 +870,29 @@ it("does not replace an unreadable evaluation with a different search target and
   vi.mocked(leads.listLeadReviews)
     .mockRejectedValueOnce("评估读取失败")
     .mockResolvedValueOnce([
-      profileReview(candidate.id, {
-        product: "vacuum flask",
-        country: "DE",
-        buyerType: "importer",
-        exclusions: [],
-      }),
+      {
+        ...profileReview(candidate.id, {
+          product: "vacuum flask",
+          country: "DE",
+          buyerType: "importer",
+          exclusions: [],
+        }),
+        review: {
+          priority: "high",
+          reason: "保存的复核理由",
+          note: "不能清空的原备注",
+          updatedAt: "2026-12-05T00:00:00Z",
+        },
+      },
     ]);
   render(<LeadWorkspace />);
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "评估状态尚未确认",
   );
+  const expand = screen.getByRole("button", { name: "评估与转为客户" });
+  expect(expand).toBeDisabled();
+  await user.click(expand);
+  expect(screen.queryByLabelText("人工备注")).not.toBeInTheDocument();
   await chooseSelectOption("按目标国家筛选", "United Kingdom（GB）");
   expect(
     screen.queryByText(/^alpha-trading\.de · 1 条来源/),
@@ -892,4 +911,15 @@ it("does not replace an unreadable evaluation with a different search target and
   expect(
     await screen.findByText(/^alpha-trading\.de · 1 条来源/),
   ).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "评估与转为客户" }));
+  expect(screen.getByLabelText("人工备注")).toHaveValue("不能清空的原备注");
+  expect(screen.getByLabelText("调整理由")).toHaveValue("保存的复核理由");
+  expect(
+    within(screen.getByRole("group", { name: "人工复核" })).getByRole(
+      "combobox",
+      { name: "人工优先级" },
+    ),
+  ).toHaveTextContent("优先跟进");
+  await user.click(screen.getByRole("button", { name: "收起评估" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
