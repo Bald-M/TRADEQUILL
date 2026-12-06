@@ -36,6 +36,8 @@ export interface CustomerMatch {
 export interface PoolState {
   candidateId: number;
   status: CandidateStatus;
+  /** Equal to the domain while no name has been confirmed. */
+  name: string;
 }
 
 export interface ResultGroup {
@@ -44,8 +46,11 @@ export interface ResultGroup {
   customerMatches: CustomerMatch[];
   pool: PoolState | null;
   directory: boolean;
+  /** First result title as plain text, at most 120 characters. */
+  suggestedName: string;
 }
 
+/** A search of this run; results are held in memory only and never saved. */
 export interface LeadSearch {
   id: number;
   criteria: LeadCriteria;
@@ -62,10 +67,10 @@ export interface LeadSearchSummary {
   domains: number;
 }
 
+/** A source the user verified and added; `retrievedAt` is the day they saw it. */
 export interface LeadEvidence extends LeadResult {
   retrievedAt: string;
   query: string;
-  /** Added by the user; `retrievedAt` is the day they saw it. */
   manual?: boolean;
 }
 
@@ -81,13 +86,10 @@ export interface LeadCandidate {
   domain: string;
   name: string;
   status: CandidateStatus;
-  /** Newest few search sources, newest first. */
-  evidence: LeadEvidence[];
-  evidenceCount: number;
-  /** Every source the user added, newest first. */
+  /** Every source the user added, newest first; search results are never kept. */
   manualSources: LeadEvidence[];
   customerMatches: CustomerMatch[];
-  /** Target of the newest retained search, not a claim about the company. */
+  /** Target of the search the lead was last saved from, not a claim about the company. */
   searchProfile: LeadCriteria | null;
   createdAt: string;
   updatedAt: string;
@@ -143,25 +145,30 @@ export async function getLeadSearch(searchId: number): Promise<LeadSearch> {
   return invoke<LeadSearch>("get_lead_search", { searchId });
 }
 
+/** `name` is the company name the user confirmed; required to save a new lead. */
 export async function markLeadCandidate(
   searchId: number,
   domain: string,
   status: CandidateStatus,
+  name?: string,
 ): Promise<LeadCandidate> {
   return invoke<LeadCandidate>("mark_lead_candidate", {
     searchId,
     domain,
     status,
+    name: name ?? null,
   });
 }
 
 export async function setLeadCandidateStatus(
   candidateId: number,
   status: CandidateStatus,
+  name?: string,
 ): Promise<LeadCandidate> {
   return invoke<LeadCandidate>("set_lead_candidate_status", {
     candidateId,
     status,
+    name: name ?? null,
   });
 }
 

@@ -12,15 +12,20 @@ fn profile(country: &str, buyer: BuyerType) -> Criteria {
     }
 }
 
-fn evidence(title: &str, description: &str) -> Evidence {
+/// A source the user added from the given page.
+fn at(url: &str, title: &str, description: &str) -> Evidence {
     Evidence {
         title: title.into(),
-        url: "https://alpha-trading.de/".into(),
+        url: url.into(),
         description: description.into(),
-        retrieved_at: "2026-11-30T03:00:00Z".into(),
-        query: "q".into(),
-        manual: false,
+        retrieved_at: "2026-11-30".into(),
+        query: String::new(),
+        manual: true,
     }
+}
+
+fn evidence(title: &str, description: &str) -> Evidence {
+    at("https://alpha-trading.de/", title, description)
 }
 
 fn status_of(a: &Assessment, d: Dimension) -> FindingStatus {
@@ -52,10 +57,31 @@ fn saved_lead(dir: &std::path::Path, results: Vec<(&str, &str, &str)>) -> i64 {
         },
     )
     .unwrap();
-    let domain = view.groups[0].domain.clone();
-    mark_candidate(dir.to_path_buf(), view.id, domain, CandidateStatus::Saved)
-        .unwrap()
-        .id
+    let group = &view.groups[0];
+    let id = mark_candidate(
+        dir.to_path_buf(),
+        view.id,
+        group.domain.clone(),
+        CandidateStatus::Saved,
+        Some(group.results[0].title.clone()),
+    )
+    .unwrap()
+    .id;
+    // What the user then verified on each page and entered by hand.
+    for result in &group.results {
+        add_source(
+            dir.to_path_buf(),
+            id,
+            ManualSourceInput {
+                title: result.title.clone(),
+                url: result.url.clone(),
+                excerpt: result.description.clone(),
+                observed_on: "2026-11-30".into(),
+            },
+        )
+        .unwrap();
+    }
+    id
 }
 
 fn count(dir: &std::path::Path, table: &str) -> i64 {
@@ -88,7 +114,7 @@ fn full_evidence_grades_a_with_citations_and_recomputable_scores() {
     );
     let product = &a.findings[0];
     assert_eq!(product.citations[0].url, "https://alpha-trading.de/");
-    assert_eq!(product.citations[0].retrieved_at, "2026-11-30T03:00:00Z");
+    assert_eq!(product.citations[0].retrieved_at, "2026-11-30");
     assert!(product.citations[0]
         .excerpt
         .to_lowercase()
@@ -125,7 +151,11 @@ fn partial_evidence_scores_by_weight_and_conflicts_are_listed() {
     let a = assess(
         &profile("DE", BuyerType::Importer),
         "alpha.com",
-        &[evidence("Alpha flasks", "Vacuum flask range")],
+        &[at(
+            "https://alpha.com/",
+            "Alpha flasks",
+            "Vacuum flask range",
+        )],
     );
     assert_eq!(
         (a.match_score, a.evidence_score, a.grade),
@@ -136,7 +166,11 @@ fn partial_evidence_scores_by_weight_and_conflicts_are_listed() {
     let a = assess(
         &profile("DE", BuyerType::Importer),
         "alpha.fr",
-        &[evidence("Alpha importer", "Vacuum flask importer")],
+        &[at(
+            "https://alpha.fr/",
+            "Alpha importer",
+            "Vacuum flask importer",
+        )],
     );
     assert_eq!(status_of(&a, Dimension::Market), FindingStatus::Conflict);
     assert_eq!(a.conflicts.len(), 1);
@@ -152,7 +186,7 @@ fn unset_profile_conditions_are_left_out_of_the_weights() {
     let a = assess(
         &profile("", BuyerType::Any),
         "alpha.com",
-        &[evidence("Alpha", "Vacuum flask maker")],
+        &[at("https://alpha.com/", "Alpha", "Vacuum flask maker")],
     );
     assert_eq!(
         status_of(&a, Dimension::Market),
@@ -389,7 +423,7 @@ fn schema_eight_upgrades_to_nine_and_keeps_leads() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 13);
+    assert_eq!(version, 14);
     assert_eq!(count(dir.path(), "lead_candidates"), 1);
     assert_eq!(count(dir.path(), "lead_evaluations"), 0);
 }
@@ -557,8 +591,13 @@ fn ignored_leads_and_conflicting_conversions_are_refused() {
     );
 
     let ignored = saved_lead(dir.path(), vec![("Beta", "https://beta.de/", "Importer")]);
-    crate::leads::set_candidate_status(dir.path().to_path_buf(), ignored, CandidateStatus::Ignored)
-        .unwrap();
+    crate::leads::set_candidate_status(
+        dir.path().to_path_buf(),
+        ignored,
+        CandidateStatus::Ignored,
+        None,
+    )
+    .unwrap();
     assert!(evaluate(
         dir.path().to_path_buf(),
         ignored,
@@ -629,10 +668,10 @@ fn reviews_validate_input_and_profiles_may_be_missing() {
         },
     )
     .is_err());
-    // Once every search snapshot that found the site is pruned, the user fills the profile.
+    // Without a stored search target the user fills the profile.
     storage::open(dir.path().to_path_buf())
         .unwrap()
-        .execute("DELETE FROM lead_searches", [])
+        .execute("UPDATE lead_candidates SET search_profile=NULL", [])
         .unwrap();
     assert_eq!(default_profile(dir.path().to_path_buf(), id).unwrap(), None);
 }
@@ -823,7 +862,7 @@ fn schema_nine_upgrades_to_ten_and_keeps_reviews() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 13);
+    assert_eq!(version, 14);
     assert_eq!(count(dir.path(), "lead_reviews"), 1);
     assert_eq!(count(dir.path(), "lead_briefs"), 0);
 }
@@ -856,8 +895,7 @@ fn manual_sources_support_findings_expire_evaluations_and_can_be_removed() {
     )
     .unwrap();
     assert!(change.review.evaluation.unwrap().stale);
-    assert_eq!(change.candidate.evidence_count, 1);
-    assert_eq!(change.candidate.manual_sources.len(), 1);
+    assert_eq!(change.candidate.manual_sources.len(), 2);
     assert!(add_source(
         path.clone(),
         id,
@@ -873,31 +911,26 @@ fn manual_sources_support_findings_expire_evaluations_and_can_be_removed() {
     assert_eq!(after.assessment.grade, Grade::A);
     for finding in &after.assessment.findings[..3] {
         assert!(finding.citations[0].manual, "{finding:?}");
-        assert!(
-            finding.explanation.starts_with("人工补充来源"),
-            "{finding:?}"
-        );
+        assert!(finding.explanation.starts_with("人工来源"), "{finding:?}");
         assert_eq!(finding.citations[0].retrieved_at, "2026-11-29");
     }
+    // Only the source on the company's own site makes it verifiable.
     let site = &after.assessment.findings[3];
-    assert!(!site.citations[0].manual);
-    assert!(site.explanation.contains("共 1 条搜索来源"));
+    assert_eq!(site.citations[0].url, "https://alpha.com/");
+    assert!(site.explanation.contains("共 1 条"), "{site:?}");
 
-    // The text the user added never reaches a model.
+    // The brief sends the sources the user entered, labels and excerpts included.
     let context = prepare_brief(path.clone(), id, &after.evaluated_at).unwrap();
-    assert_eq!((context.total_sources, context.sources.len()), (1, 1));
-    assert!(!serde_json::to_string(&context)
-        .unwrap()
-        .contains("Fair list"));
+    assert_eq!((context.total_sources, context.sources.len()), (2, 2));
+    assert_eq!(context.sources[0].title, "Fair list");
 
     let source = change.candidate.manual_sources[0].clone();
-    let search = change.candidate.evidence[0].clone();
-    assert!(delete_source(path.clone(), id, search).is_err());
+    assert_eq!(source.title, "Fair list");
     let change = delete_source(path.clone(), id, source.clone()).unwrap();
-    assert!(change.candidate.manual_sources.is_empty());
+    assert_eq!(change.candidate.manual_sources.len(), 1);
     assert!(change.review.evaluation.unwrap().stale);
     assert!(delete_source(path.clone(), id, source).is_err());
-    // With the original evidence back, the fingerprint is the original one too.
+    // With the original evidence back, the result is the original one too.
     let again = evaluate(path, id, conditions).unwrap().evaluation.unwrap();
     assert_eq!(again.assessment, before.assessment);
 }
@@ -920,32 +953,38 @@ fn manual_sources_are_validated_limited_and_kept_by_new_searches() {
     bad(&|i| i.observed_on = "2026-13-01".into());
     bad(&|i| i.observed_on = "2999-01-01".into());
 
-    // No link is fine, and a link equal to a later search result does not hide that result.
+    // No link is fine.
     let mut card = manual("Business card", "Met at the fair\nImporter");
     card.url.clear();
     add_source(path.clone(), id, card).unwrap();
-    let mut same = manual("Own site", "Seen by hand");
-    same.url = "https://alpha.com/about".into();
-    add_source(path.clone(), id, same).unwrap();
-    let results: Vec<(String, String)> = (0..60)
-        .map(|i| (format!("p{i}"), format!("https://alpha.com/{i}")))
-        .chain([("about".to_string(), "https://alpha.com/about".to_string())])
-        .collect();
-    saved_lead(
-        &path,
-        results
-            .iter()
-            .map(|(t, u)| (t.as_str(), u.as_str(), "d"))
-            .collect(),
-    );
+    // Saving the lead again from a new search keeps every source.
+    let view = record_search(
+        path.clone(),
+        profile("DE", BuyerType::Importer),
+        "again".into(),
+        SearchReport {
+            results: vec![SearchResult {
+                title: "Alpha".into(),
+                url: "https://alpha.com/about".into(),
+                description: "d".into(),
+            }],
+            omitted_results: 0,
+            retrieved_at: "2026-12-01T00:00:00Z".into(),
+        },
+    )
+    .unwrap();
+    mark_candidate(
+        path.clone(),
+        view.id,
+        "alpha.com".into(),
+        CandidateStatus::Saved,
+        None,
+    )
+    .unwrap();
     let candidate = crate::leads::list_candidates(path.clone())
         .unwrap()
         .remove(0);
-    assert_eq!(
-        (candidate.evidence_count, candidate.manual_sources.len()),
-        (50, 2)
-    );
-    assert_eq!(candidate.evidence[0].url, "https://alpha.com/about");
+    assert_eq!(candidate.manual_sources.len(), 2);
 
     for i in 0..18 {
         add_source(path.clone(), id, manual(&format!("s{i}"), "x")).unwrap();
@@ -953,7 +992,7 @@ fn manual_sources_are_validated_limited_and_kept_by_new_searches() {
     assert!(add_source(path.clone(), id, manual("one more", "x"))
         .unwrap_err()
         .contains("最多补充 20 条"));
-    crate::leads::set_candidate_status(path.clone(), id, CandidateStatus::Ignored).unwrap();
+    crate::leads::set_candidate_status(path.clone(), id, CandidateStatus::Ignored, None).unwrap();
     assert!(add_source(path.clone(), id, manual("ignored", "x"))
         .unwrap_err()
         .contains("已忽略"));
@@ -974,26 +1013,27 @@ fn evidence_stored_before_manual_sources_keeps_its_fingerprint() {
 #[test]
 fn the_name_of_a_manual_source_is_not_evidence() {
     let conditions = profile("DE", BuyerType::Importer);
-    let label = Evidence {
-        manual: true,
-        ..evidence(
-            "Germany Importers Directory: vacuum flask",
-            "Alpha BV, Rotterdam",
-        )
-    };
-    // Manual first, as after older search sources were dropped.
-    let a = assess(
-        &conditions,
-        "alpha.nl",
-        &[label.clone(), evidence("Alpha", "")],
+    let label = at(
+        "https://directory.example/germany",
+        "Germany Importers Directory: vacuum flask",
+        "Alpha BV, Rotterdam",
     );
+    let a = assess(&conditions, "alpha.nl", &[label]);
     assert_eq!(status_of(&a, Dimension::Product), FindingStatus::Unknown);
     assert_eq!(status_of(&a, Dimension::BuyerType), FindingStatus::Unknown);
     assert_eq!(status_of(&a, Dimension::Market), FindingStatus::Conflict);
-    let site = &a.findings[1].citations[0];
-    assert_eq!((site.evidence_index, site.manual), (1, false));
-    // Only a search finds the company's own site.
+    // The domain is the evidence; no source on the site exists to cite.
+    assert!(a.findings[1].citations.is_empty());
+    // A page elsewhere does not make the company's own site verifiable.
     assert_eq!(status_of(&a, Dimension::Verifiable), FindingStatus::Unknown);
+    let own = at(
+        "https://www.alpha.nl/about",
+        "About",
+        "Alpha BV imports flasks",
+    );
+    let b = assess(&conditions, "alpha.nl", &[own]);
+    assert_eq!(status_of(&b, Dimension::Verifiable), FindingStatus::Matched);
+    assert_eq!(b.findings[1].citations[0].excerpt, "网站域名：alpha.nl");
 }
 
 #[test]

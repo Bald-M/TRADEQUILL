@@ -20,7 +20,7 @@ pub use restore::import_database;
 const DATABASE: &str = "tradequill.sqlite3";
 const ATTACHMENTS: &str = "attachments";
 
-const SCHEMA_VERSION: i64 = 13;
+const SCHEMA_VERSION: i64 = 14;
 const FOLLOW_UP_STAGES: [&str; 6] = ["new", "contacted", "quoted", "sampling", "won", "paused"];
 const SAMPLE_STAGES: [&str; 6] = [
     "requested",
@@ -326,6 +326,9 @@ fn initialize_database(data_dir: &Path) -> Result<WorkspaceStatus, String> {
         fs::create_dir_all(&attachments_path)?;
         let database_path = data_dir.join(DATABASE);
         let mut connection = configured_connection(&database_path)?;
+        // Migrations that delete data (schema 14 drops stored search results) zero the
+        // freed pages, so the removed content cannot be read back from the file.
+        connection.pragma_update(None, "secure_delete", "ON")?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut version: i64 =
             transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -479,6 +482,12 @@ fn initialize_database(data_dir: &Path) -> Result<WorkspaceStatus, String> {
         if version == 12 {
             crate::catalog::competitors::pages::migrate(&transaction)?;
             transaction.pragma_update(None, "user_version", 13)?;
+            version = 13;
+        }
+        if version == 13 {
+            crate::leads::migrate_without_search_results(&transaction)?;
+            crate::catalog::competitors::search::migrate_without_results(&transaction)?;
+            transaction.pragma_update(None, "user_version", 14)?;
         }
         transaction.commit()?;
         Ok(WorkspaceStatus {
@@ -503,9 +512,38 @@ fn configured_connection(path: &Path) -> rusqlite::Result<Connection> {
     Ok(connection)
 }
 
-/// Lets migration tests rebuild a database from before schema 12.
+/// Lets migration tests rebuild a database from before schema 14: the stored search
+/// tables come back and leads lose their search target column.
+#[cfg(test)]
+pub(crate) fn undo_schema_14(connection: &Connection) {
+    connection
+        .execute_batch(
+            "ALTER TABLE lead_candidates DROP COLUMN search_profile;
+             CREATE TABLE lead_searches (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                criteria TEXT NOT NULL,
+                query TEXT NOT NULL,
+                retrieved_at TEXT NOT NULL,
+                results TEXT NOT NULL
+             );
+             CREATE TABLE competitor_searches (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                model TEXT NOT NULL,
+                company TEXT NOT NULL,
+                query TEXT NOT NULL,
+                retrieved_at TEXT NOT NULL,
+                results TEXT NOT NULL,
+                omitted_results INTEGER NOT NULL
+             );",
+        )
+        .unwrap();
+}
+
+/// Lets migration tests rebuild a database from before schema 12 (and so before 14).
 #[cfg(test)]
 pub(crate) fn drop_ops_tables(connection: &Connection) {
+    undo_schema_14(connection);
     let drops: String = connection
         .query_row(
             "SELECT group_concat('DROP TABLE ' || name || ';', '') FROM sqlite_master

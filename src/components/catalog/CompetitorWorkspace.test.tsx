@@ -592,7 +592,7 @@ describe("CompetitorWorkspace", { timeout: 15_000 }, () => {
     });
   });
 
-  it("searches with a reviewed query, confirms the website and quotes a snippet as evidence", async () => {
+  it("searches with a reviewed query and confirms the website, but never cites a snippet", async () => {
     const snapshot: api.CompetitorSearch = {
       id: 5,
       name: "竞品 A",
@@ -623,7 +623,7 @@ describe("CompetitorWorkspace", { timeout: 15_000 }, () => {
       await screen.findByRole("button", { name: "打开编辑" }),
     );
     await userEvent.click(screen.getByRole("button", { name: /500 mL/ }));
-    await userEvent.click(screen.getByText("从公开搜索引用"));
+    await userEvent.click(screen.getByText("用公开搜索找网页（结果不保存）"));
     const query = await screen.findByDisplayValue('"竞品 A" "A-500"');
     // Nothing is sent until the user sends the reviewed query.
     expect(api.searchCompetitor).not.toHaveBeenCalled();
@@ -647,25 +647,12 @@ describe("CompetitorWorkspace", { timeout: 15_000 }, () => {
     expect(
       screen.getAllByRole("button", { name: "设为该对象网址" })[1],
     ).toBeDisabled();
-    // The cell already has a typed source, so citing says it replaces it.
-    await userEvent.click(
-      screen.getAllByRole("button", { name: "替换现有来源并引用" })[0],
-    );
-    expect(
-      screen.getByRole("combobox", { name: "证据类型" }),
-    ).toHaveTextContent("搜索摘要（未读取网站）");
-    expect(screen.getByLabelText("来源摘录")).toHaveValue(
-      "Capacity 500 mL, MOQ 1,000 pcs.",
-    );
+    // Results are not saved, so a snippet cannot become the cell's evidence.
+    expect(screen.queryByRole("button", { name: /引用/ })).toBeNull();
+    expect(screen.getByText(/不保存，也不能直接引用到单元格/)).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "保存报告" }));
     const sent = vi.mocked(api.saveCompetitorReport).mock.calls[0][0].report;
-    expect(sent.cells[0].evidence).toEqual({
-      kind: "search-snippet",
-      source: "https://competitor-a.example/flask",
-      excerpt: "Capacity 500 mL, MOQ 1,000 pcs.",
-      observedOn: api.searchDate("2026-11-30T04:00:00Z"),
-      searchId: 5,
-    });
+    expect(sent.cells[0].evidence?.kind).not.toBe("search-snippet");
     expect(sent.subjects[1].website).toBe("https://competitor-a.example");
   });
 
@@ -719,7 +706,7 @@ describe("CompetitorWorkspace", { timeout: 15_000 }, () => {
       await screen.findByRole("button", { name: "打开编辑" }),
     );
     await userEvent.click(screen.getByRole("button", { name: /500 mL/ }));
-    await userEvent.click(screen.getByText("从公开搜索引用"));
+    await userEvent.click(screen.getByText("用公开搜索找网页（结果不保存）"));
     await screen.findByDisplayValue('"竞品 A" "A-500"');
     await userEvent.click(screen.getByRole("button", { name: "发送搜索" }));
     await userEvent.click(screen.getByRole("button", { name: "取消搜索" }));

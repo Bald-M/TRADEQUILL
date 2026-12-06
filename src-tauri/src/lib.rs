@@ -832,9 +832,10 @@ async fn mark_lead_candidate(
     search_id: i64,
     domain: String,
     status: leads::CandidateStatus,
+    name: Option<String>,
 ) -> Result<leads::Candidate, String> {
     catalog_task(app, move |dir| {
-        leads::mark_candidate(dir, search_id, domain, status)
+        leads::mark_candidate(dir, search_id, domain, status, name)
     })
     .await
 }
@@ -844,9 +845,10 @@ async fn set_lead_candidate_status(
     app: tauri::AppHandle,
     candidate_id: i64,
     status: leads::CandidateStatus,
+    name: Option<String>,
 ) -> Result<leads::Candidate, String> {
     catalog_task(app, move |dir| {
-        leads::set_candidate_status(dir, candidate_id, status)
+        leads::set_candidate_status(dir, candidate_id, status, name)
     })
     .await
 }

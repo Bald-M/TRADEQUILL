@@ -38,7 +38,7 @@ pub struct SearchStatus {
     pub test_query: &'static str,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResult {
     pub title: String,

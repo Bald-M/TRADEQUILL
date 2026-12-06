@@ -37,7 +37,8 @@ export interface Evidence {
   source: string;
   excerpt: string;
   observedOn: string;
-  /** The saved search a "search-snippet" excerpt was quoted from. */
+  /** The search a "search-snippet" excerpt was quoted from; only in reports saved before
+   *  search results stopped being stored. New snippet citations are refused. */
   searchId?: number | null;
   /** The saved page a "web-page" excerpt was quoted from. */
   pageId?: number | null;
@@ -135,7 +136,7 @@ export const evidenceLabels: Record<EvidenceKind, string> = {
   marketing: "营销自述",
   "user-material": "用户材料",
   "product-archive": "本方产品档案",
-  "search-snippet": "搜索摘要（未读取网站）",
+  "search-snippet": "搜索摘要（旧版引用，未读取网站）",
   "web-page": "网页正文（未核实）",
 };
 
@@ -329,7 +330,7 @@ export async function generateCompetitorSummary(input: {
   });
 }
 
-/** One saved public search; results are plain text and never opened. */
+/** One public search of this run, held in memory only; results are plain text and never opened. */
 export interface CompetitorSearch {
   id: number;
   name: string;
@@ -360,7 +361,7 @@ export async function previewCompetitorQuery(
   return invoke<string>("preview_competitor_query", { subject });
 }
 
-/** Sends the reviewed query to the configured public search and saves the results. */
+/** Sends the reviewed query to the configured public search; results are not saved. */
 export async function searchCompetitor(input: {
   subject: SearchSubject;
   query: string;
