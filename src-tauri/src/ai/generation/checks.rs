@@ -134,6 +134,11 @@ pub(super) fn asserts(text: &str, word: &str) -> bool {
             .into_iter()
             .rev()
             .collect();
-        !harmless && !NEGATIONS.iter().any(|n| before.contains(n))
+        // This explicit negative predicate exceeds the short look-behind window.
+        // Match it exactly instead of letting a distant, unrelated "不" negate a claim.
+        let unsupported_promotion = text[..at]
+            .strip_suffix("不支持宣传")
+            .is_some_and(|prefix| !["不是", "并非"].iter().any(|n| prefix.ends_with(n)));
+        !harmless && !unsupported_promotion && !NEGATIONS.iter().any(|n| before.contains(n))
     })
 }
