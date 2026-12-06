@@ -134,11 +134,17 @@ pub(super) fn asserts(text: &str, word: &str) -> bool {
             .into_iter()
             .rev()
             .collect();
-        // This explicit negative predicate exceeds the short look-behind window.
-        // Match it exactly instead of letting a distant, unrelated "不" negate a claim.
-        let unsupported_promotion = text[..at]
-            .strip_suffix("不支持宣传")
-            .is_some_and(|prefix| !["不是", "并非"].iter().any(|n| prefix.ends_with(n)));
-        !harmless && !unsupported_promotion && !NEGATIONS.iter().any(|n| before.contains(n))
+        // Recognize only these complete final disclaimer clauses. Arbitrary outer
+        // negations or trailing qualifications could reverse their meaning.
+        let clause_prefix = text[..at]
+            .rsplit(['。', '；', ';', '\n'])
+            .next()
+            .unwrap_or("")
+            .trim();
+        let suffix = text[at + word.len()..].trim();
+        let price_disclaimer = word == "价格优势"
+            && matches!(clause_prefix, "不支持宣传" | "现有材料不支持宣传")
+            && matches!(suffix, "" | "。");
+        !harmless && !price_disclaimer && !NEGATIONS.iter().any(|n| before.contains(n))
     })
 }
