@@ -105,6 +105,7 @@ const result: leads.LeadSearch = {
         },
       ],
       directory: false,
+      suggestedName: "Alpha Trading GmbH",
       customerMatches: [
         {
           customerId: 1,
@@ -505,7 +506,10 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     vi.mocked(leads.searchLeads).mockResolvedValue({
       ...result,
       groups: [
-        { ...result.groups[0], pool: { candidateId: 9, status: "saved" } },
+        {
+          ...result.groups[0],
+          pool: { candidateId: 9, status: "saved", name: "Alpha Trading GmbH" },
+        },
         {
           domain: "linkedin.com",
           results: [
@@ -518,6 +522,7 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
           customerMatches: [],
           pool: null,
           directory: true,
+          suggestedName: "Acme",
         },
       ],
     });

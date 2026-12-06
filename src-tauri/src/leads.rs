@@ -244,6 +244,8 @@ pub struct ResultGroup {
     pub pool: Option<PoolState>,
     /// A platform or directory site: listed, but not savable as one company.
     pub directory: bool,
+    /// Starting value for the name the user confirms: the first title as plain text.
+    pub suggested_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -251,6 +253,8 @@ pub struct ResultGroup {
 pub struct PoolState {
     pub candidate_id: i64,
     pub status: CandidateStatus,
+    /// Lead name; equal to the domain while no name has been confirmed.
+    pub name: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -626,12 +630,13 @@ fn matches(customers: &[CustomerRow], domain: &str, titles: &[&str]) -> Vec<Cust
 
 fn pool_state(conn: &Connection, domain: &str) -> Result<Option<PoolState>, String> {
     conn.query_row(
-        "SELECT id,status FROM lead_candidates WHERE domain=?1",
+        "SELECT id,status,name FROM lead_candidates WHERE domain=?1",
         [domain],
         |r| {
             Ok(PoolState {
                 candidate_id: r.get(0)?,
                 status: CandidateStatus::parse(&r.get::<_, String>(1)?),
+                name: r.get(2)?,
             })
         },
     )
@@ -674,8 +679,20 @@ fn search_view(conn: &Connection, search: HeldSearch) -> Result<SearchView, Stri
         .map(|domain| {
             let rows = map.remove(&domain).unwrap_or_default();
             let titles: Vec<&str> = rows.iter().map(|r| r.title.as_str()).collect();
+            let suggested: String = rows
+                .first()
+                .map(|r| evaluation::plain_text(&r.title))
+                .unwrap_or_default()
+                .chars()
+                .take(120)
+                .collect();
             Ok(ResultGroup {
                 customer_matches: matches(&people, &domain, &titles),
+                suggested_name: if suggested.trim().is_empty() {
+                    domain.clone()
+                } else {
+                    suggested.trim().to_string()
+                },
                 pool: pool_state(conn, &domain)?,
                 directory: DIRECTORIES.contains(&domain.as_str()),
                 results: rows,
@@ -708,8 +725,9 @@ pub fn record_search(
         results: report.results,
         omitted_results: report.omitted_results,
     };
-    hold(&dir, search.clone());
-    search_view(&open(dir)?, search)
+    let view = search_view(&open(dir.clone())?, search.clone())?;
+    hold(&dir, search);
+    Ok(view)
 }
 
 /// Searches of this run, newest first; nothing survives a restart.
@@ -757,23 +775,31 @@ pub fn mark_candidate(
     }
     let profile = serde_json::to_string(&normalize_criteria(view.criteria.clone())?)
         .map_err(|_| "无法保存线索。")?;
-    let existing: Option<i64> = tx
-        .query_row(
-            "SELECT id FROM lead_candidates WHERE domain=?1",
-            [&domain],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(db_error)?;
-    let id = match existing {
-        Some(id) => {
+    let id = match group.pool.clone() {
+        // Ignoring keeps the target the lead was saved with; saving takes this search's.
+        Some(pool) if status == CandidateStatus::Ignored => {
             tx.execute(
-                "UPDATE lead_candidates SET status=?1,search_profile=?2,
-                 updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?3",
-                params![status.as_str(), profile, id],
+                "UPDATE lead_candidates SET status=?1,
+                 updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?2",
+                params![status.as_str(), pool.candidate_id],
             )
             .map_err(db_error)?;
-            id
+            pool.candidate_id
+        }
+        Some(pool) => {
+            // A site first ignored is named after its domain; saving it needs a real name.
+            let name = match name {
+                _ if pool.name != domain => pool.name,
+                Some(name) => clean(&name, "企业名称", 120, true)?,
+                None => return Err("请先确认企业名称。".into()),
+            };
+            tx.execute(
+                "UPDATE lead_candidates SET status=?1,search_profile=?2,name=?3,
+                 updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?4",
+                params![status.as_str(), profile, name, pool.candidate_id],
+            )
+            .map_err(db_error)?;
+            pool.candidate_id
         }
         None => {
             let count: i64 = tx

@@ -223,7 +223,11 @@ export function LeadWorkspace() {
         status,
         name,
       );
-      patchResults(group.domain, { candidateId: candidate.id, status });
+      patchResults(group.domain, {
+        candidateId: candidate.id,
+        status,
+        name: candidate.name,
+      });
       setMessage(
         status === "saved"
           ? `已将 ${group.domain} 保存到线索池（未创建客户）。`
@@ -256,7 +260,11 @@ export function LeadWorkspace() {
       setPool((current) =>
         (current ?? []).map((c) => (c.id === next.id ? next : c)),
       );
-      patchResults(next.domain, { candidateId: next.id, status: next.status });
+      patchResults(next.domain, {
+        candidateId: next.id,
+        status: next.status,
+        name: next.name,
+      });
     } catch (failure) {
       setError(catalogError(failure));
     } finally {
@@ -549,7 +557,7 @@ export function LeadWorkspace() {
           ) : (
             <ul className="space-y-3">
               {search.groups.map((group) => (
-                <li key={group.domain}>
+                <li key={`${search.id}-${group.domain}`}>
                   <ResultCard
                     group={group}
                     busy={busyDomain !== null}
@@ -878,9 +886,13 @@ function ResultCard({
   busy: boolean;
   onMark: (status: CandidateStatus, name?: string) => void;
 }) {
-  // A new lead needs a name the user confirms; it starts from the first result title.
-  const [name, setName] = useState(group.results[0]?.title ?? group.domain);
-  const isNew = !group.pool && !group.directory;
+  // A lead needs a name the user confirms before it is saved: a new site, or one
+  // ignored earlier (named after its domain). It starts from the first result title.
+  const [name, setName] = useState(group.suggestedName);
+  const isNew =
+    !group.directory &&
+    (!group.pool ||
+      (group.pool.status === "ignored" && group.pool.name === group.domain));
   return (
     <Card className="shadow-none">
       <CardContent className="space-y-2 p-4 text-sm">

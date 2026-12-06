@@ -326,6 +326,9 @@ fn initialize_database(data_dir: &Path) -> Result<WorkspaceStatus, String> {
         fs::create_dir_all(&attachments_path)?;
         let database_path = data_dir.join(DATABASE);
         let mut connection = configured_connection(&database_path)?;
+        // Migrations that delete data (schema 14 drops stored search results) zero the
+        // freed pages, so the removed content cannot be read back from the file.
+        connection.pragma_update(None, "secure_delete", "ON")?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut version: i64 =
             transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;

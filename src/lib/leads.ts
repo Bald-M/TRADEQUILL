@@ -36,6 +36,8 @@ export interface CustomerMatch {
 export interface PoolState {
   candidateId: number;
   status: CandidateStatus;
+  /** Equal to the domain while no name has been confirmed. */
+  name: string;
 }
 
 export interface ResultGroup {
@@ -44,6 +46,8 @@ export interface ResultGroup {
   customerMatches: CustomerMatch[];
   pool: PoolState | null;
   directory: boolean;
+  /** First result title as plain text, at most 120 characters. */
+  suggestedName: string;
 }
 
 /** A search of this run; results are held in memory only and never saved. */

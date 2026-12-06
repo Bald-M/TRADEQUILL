@@ -212,7 +212,8 @@ fn saves_ignores_and_restores_with_a_confirmed_name_only() {
         second.groups[0].pool,
         Some(PoolState {
             candidate_id: saved.id,
-            status: CandidateStatus::Saved
+            status: CandidateStatus::Saved,
+            name: "Alpha Trading GmbH".into(),
         })
     );
     let ignored = mark_candidate(
@@ -413,7 +414,7 @@ fn schema_thirteen_drops_stored_search_results_and_keeps_human_work() {
     let dir = setup();
     let db = dir.path().join("tradequill.sqlite3");
     let found = serde_json::json!({
-        "title": "Alpha search title", "url": "https://alpha.de/", "description": "snippet",
+        "title": "Alpha search title", "url": "https://alpha.de/", "description": "old-snippet-marker",
         "retrievedAt": "2026-11-30T03:00:00Z", "query": "q"
     });
     let hand = serde_json::json!({
@@ -440,7 +441,7 @@ fn schema_thirteen_drops_stored_search_results_and_keeps_human_work() {
         })
         .unwrap();
         let newer = serde_json::to_string(&criteria()).unwrap();
-        let results = r#"{"results":[{"title":"t","url":"https://shop.alpha.de/x","description":"d"}],"omittedResults":0}"#;
+        let results = r#"{"results":[{"title":"t","url":"https://shop.alpha.de/x","description":"old-result-marker"}],"omittedResults":0}"#;
         for c in [&older, &newer] {
             conn.execute(
                 "INSERT INTO lead_searches(criteria,query,retrieved_at,results) VALUES(?1,'q','t',?2)",
@@ -471,6 +472,14 @@ fn schema_thirteen_drops_stored_search_results_and_keeps_human_work() {
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
     assert_eq!(version, 14);
+    // Dropped results are overwritten, not left readable in free pages of the file.
+    let bytes = std::fs::read(&db).unwrap();
+    for marker in ["old-snippet-marker", "old-result-marker"] {
+        assert!(
+            !bytes.windows(marker.len()).any(|w| w == marker.as_bytes()),
+            "{marker} is still in the database file"
+        );
+    }
     let tables: i64 = conn
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE name IN ('lead_searches','competitor_searches')",
@@ -650,6 +659,58 @@ fn a_lead_keeps_the_target_of_the_search_it_was_last_saved_from() {
         evaluation::default_profile(dir.path().to_path_buf(), saved.id).unwrap(),
         Some(target)
     );
+}
+
+#[test]
+fn a_site_first_ignored_needs_a_confirmed_name_and_ignoring_keeps_the_target() {
+    let dir = setup();
+    let long = format!("<strong>Beta</strong> &amp; Co {}", "x".repeat(300));
+    let view = record_search(
+        dir.path().to_path_buf(),
+        criteria(),
+        "first".into(),
+        report(vec![result(&long, "https://beta.example/")]),
+    )
+    .unwrap();
+    // The suggested name is plain text and short enough to save as is.
+    let suggested = &view.groups[0].suggested_name;
+    assert!(suggested.starts_with("Beta & Co "));
+    assert_eq!(suggested.chars().count(), 120);
+    let mark = |id, status, name: Option<&str>| {
+        mark_candidate(
+            dir.path().to_path_buf(),
+            id,
+            "beta.example".into(),
+            status,
+            name.map(Into::into),
+        )
+    };
+    assert_eq!(
+        mark(view.id, CandidateStatus::Ignored, None).unwrap().name,
+        "beta.example"
+    );
+    assert_eq!(
+        mark(view.id, CandidateStatus::Saved, None).unwrap_err(),
+        "请先确认企业名称。"
+    );
+    let saved = mark(view.id, CandidateStatus::Saved, Some("Beta & Co")).unwrap();
+    assert_eq!(saved.name, "Beta & Co");
+    // A confirmed name is kept; ignoring from another search keeps the saved target.
+    let mut other = criteria();
+    other.country = "GB".into();
+    let second = record_search(
+        dir.path().to_path_buf(),
+        other,
+        "second".into(),
+        report(vec![result("Beta", "https://beta.example/")]),
+    )
+    .unwrap();
+    let ignored = mark(second.id, CandidateStatus::Ignored, Some("Other")).unwrap();
+    assert_eq!(ignored.name, "Beta & Co");
+    assert_eq!(ignored.search_profile.unwrap().country, "DE");
+    let restored = mark(second.id, CandidateStatus::Saved, Some("Other")).unwrap();
+    assert_eq!(restored.name, "Beta & Co");
+    assert_eq!(restored.search_profile.unwrap().country, "GB");
 }
 
 #[test]
