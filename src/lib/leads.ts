@@ -163,10 +163,12 @@ export async function markLeadCandidate(
 export async function setLeadCandidateStatus(
   candidateId: number,
   status: CandidateStatus,
+  name?: string,
 ): Promise<LeadCandidate> {
   return invoke<LeadCandidate>("set_lead_candidate_status", {
     candidateId,
     status,
+    name: name ?? null,
   });
 }
 

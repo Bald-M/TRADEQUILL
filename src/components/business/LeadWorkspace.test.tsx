@@ -432,7 +432,11 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     // The last ignore button belongs to the pool card (the result card keeps its own).
     const ignore = await screen.findAllByRole("button", { name: "忽略" });
     await userEvent.click(ignore[ignore.length - 1]);
-    expect(leads.setLeadCandidateStatus).toHaveBeenCalledWith(9, "ignored");
+    expect(leads.setLeadCandidateStatus).toHaveBeenCalledWith(
+      9,
+      "ignored",
+      undefined,
+    );
   });
 
   it("filters the pool and separates saved from ignored", async () => {
@@ -457,6 +461,33 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     await userEvent.click(screen.getByRole("button", { name: /已忽略/ }));
     expect(screen.getByText(/beta\.de · 0 条人工来源/)).toBeVisible();
     expect(screen.getByRole("button", { name: "恢复到已保存" })).toBeVisible();
+  });
+  it("asks for a name before restoring a site that was ignored unnamed", async () => {
+    vi.mocked(leads.listLeadCandidates).mockResolvedValue([
+      {
+        ...candidate,
+        id: 10,
+        domain: "beta.de",
+        name: "beta.de",
+        status: "ignored",
+      },
+    ]);
+    render(<LeadWorkspace />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: /已忽略/ }),
+    );
+    const restore = screen.getByRole("button", { name: "恢复到已保存" });
+    expect(restore).toBeDisabled();
+    await userEvent.type(
+      screen.getByLabelText("企业名称（恢复前确认）"),
+      "Beta GmbH",
+    );
+    await userEvent.click(restore);
+    expect(leads.setLeadCandidateStatus).toHaveBeenCalledWith(
+      10,
+      "saved",
+      "Beta GmbH",
+    );
   });
   it("does not get stuck when a snapshot is opened during a search", async () => {
     let finish: (value: leads.LeadSearch) => void = () => undefined;

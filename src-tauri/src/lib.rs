@@ -845,9 +845,10 @@ async fn set_lead_candidate_status(
     app: tauri::AppHandle,
     candidate_id: i64,
     status: leads::CandidateStatus,
+    name: Option<String>,
 ) -> Result<leads::Candidate, String> {
     catalog_task(app, move |dir| {
-        leads::set_candidate_status(dir, candidate_id, status)
+        leads::set_candidate_status(dir, candidate_id, status, name)
     })
     .await
 }

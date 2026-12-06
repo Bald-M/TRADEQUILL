@@ -591,8 +591,13 @@ fn ignored_leads_and_conflicting_conversions_are_refused() {
     );
 
     let ignored = saved_lead(dir.path(), vec![("Beta", "https://beta.de/", "Importer")]);
-    crate::leads::set_candidate_status(dir.path().to_path_buf(), ignored, CandidateStatus::Ignored)
-        .unwrap();
+    crate::leads::set_candidate_status(
+        dir.path().to_path_buf(),
+        ignored,
+        CandidateStatus::Ignored,
+        None,
+    )
+    .unwrap();
     assert!(evaluate(
         dir.path().to_path_buf(),
         ignored,
@@ -987,7 +992,7 @@ fn manual_sources_are_validated_limited_and_kept_by_new_searches() {
     assert!(add_source(path.clone(), id, manual("one more", "x"))
         .unwrap_err()
         .contains("最多补充 20 条"));
-    crate::leads::set_candidate_status(path.clone(), id, CandidateStatus::Ignored).unwrap();
+    crate::leads::set_candidate_status(path.clone(), id, CandidateStatus::Ignored, None).unwrap();
     assert!(add_source(path.clone(), id, manual("ignored", "x"))
         .unwrap_err()
         .contains("已忽略"));

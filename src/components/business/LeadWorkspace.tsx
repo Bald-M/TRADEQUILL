@@ -249,13 +249,14 @@ export function LeadWorkspace() {
   const setStatus = async (
     candidate: LeadCandidate,
     status: CandidateStatus,
+    name?: string,
   ) => {
     if (writing.current) return;
     writing.current = true;
     setBusyDomain(candidate.domain);
     setError("");
     try {
-      const next = await setLeadCandidateStatus(candidate.id, status);
+      const next = await setLeadCandidateStatus(candidate.id, status, name);
       if (next.status !== "saved" && expanded === next.id) setExpanded(null);
       setPool((current) =>
         (current ?? []).map((c) => (c.id === next.id ? next : c)),
@@ -785,25 +786,38 @@ export function LeadWorkspace() {
                           条人工来源 · 更新于 {formatTime(candidate.updatedAt)}
                         </p>
                       </div>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={busyDomain !== null}
-                        onClick={() =>
-                          guard(
-                            () =>
-                              void setStatus(
-                                candidate,
-                                candidate.status === "saved"
-                                  ? "ignored"
-                                  : "saved",
-                              ),
-                          )
-                        }
-                      >
-                        {candidate.status === "saved" ? "忽略" : "恢复到已保存"}
-                      </Button>
+                      {!needsName(candidate) && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={busyDomain !== null}
+                          onClick={() =>
+                            guard(
+                              () =>
+                                void setStatus(
+                                  candidate,
+                                  candidate.status === "saved"
+                                    ? "ignored"
+                                    : "saved",
+                                ),
+                            )
+                          }
+                        >
+                          {candidate.status === "saved"
+                            ? "忽略"
+                            : "恢复到已保存"}
+                        </Button>
+                      )}
                     </div>
+                    {needsName(candidate) && (
+                      <RestoreWithName
+                        candidate={candidate}
+                        busy={busyDomain !== null}
+                        onRestore={(name) =>
+                          guard(() => void setStatus(candidate, "saved", name))
+                        }
+                      />
+                    )}
                     <ReviewSummary review={reviews.get(candidate.id)} />
                     <Matches matches={candidate.customerMatches} />
                     {candidate.status === "saved" && (
@@ -873,6 +887,48 @@ function Matches({ matches }: { matches: CustomerMatch[] }) {
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+/** An ignored site still named after its domain has no confirmed name yet. */
+function needsName(candidate: LeadCandidate) {
+  return candidate.status === "ignored" && candidate.name === candidate.domain;
+}
+
+function RestoreWithName({
+  candidate,
+  busy,
+  onRestore,
+}: {
+  candidate: LeadCandidate;
+  busy: boolean;
+  onRestore: (name: string) => void;
+}) {
+  const [name, setName] = useState("");
+  const id = `lead-restore-name-${candidate.id}`;
+  return (
+    <div className="flex flex-wrap items-end gap-2">
+      <Field
+        id={id}
+        label="企业名称（恢复前确认）"
+        hint="忽略时以域名作为名称，恢复到已保存前请填写核实后的企业名称。"
+      >
+        <Input
+          id={id}
+          value={name}
+          maxLength={120}
+          onChange={(e) => setName(e.target.value)}
+        />
+      </Field>
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={busy || !name.trim()}
+        onClick={() => onRestore(name)}
+      >
+        恢复到已保存
+      </Button>
     </div>
   );
 }

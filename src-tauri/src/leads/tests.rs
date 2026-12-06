@@ -231,8 +231,13 @@ fn saves_ignores_and_restores_with_a_confirmed_name_only() {
         "an existing name is kept"
     );
 
-    let restored =
-        set_candidate_status(dir.path().to_path_buf(), saved.id, CandidateStatus::Saved).unwrap();
+    let restored = set_candidate_status(
+        dir.path().to_path_buf(),
+        saved.id,
+        CandidateStatus::Saved,
+        None,
+    )
+    .unwrap();
     assert_eq!(restored.status, CandidateStatus::Saved);
     assert_eq!(list_candidates(dir.path().to_path_buf()).unwrap().len(), 1);
     assert!(mark_candidate(
@@ -692,6 +697,23 @@ fn a_site_first_ignored_needs_a_confirmed_name_and_ignoring_keeps_the_target() {
     assert_eq!(
         mark(view.id, CandidateStatus::Saved, None).unwrap_err(),
         "请先确认企业名称。"
+    );
+    // Restoring from the pool asks for the name too.
+    let id = list_candidates(dir.path().to_path_buf()).unwrap()[0].id;
+    assert_eq!(
+        set_candidate_status(dir.path().to_path_buf(), id, CandidateStatus::Saved, None)
+            .unwrap_err(),
+        "请先确认企业名称。"
+    );
+    assert_eq!(
+        set_candidate_status(
+            dir.path().to_path_buf(),
+            id,
+            CandidateStatus::Saved,
+            Some(" ".into())
+        )
+        .unwrap_err(),
+        "企业名称不能为空，不能超过 120 字符或换行。"
     );
     let saved = mark(view.id, CandidateStatus::Saved, Some("Beta & Co")).unwrap();
     assert_eq!(saved.name, "Beta & Co");

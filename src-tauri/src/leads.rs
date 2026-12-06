@@ -787,12 +787,7 @@ pub fn mark_candidate(
             pool.candidate_id
         }
         Some(pool) => {
-            // A site first ignored is named after its domain; saving it needs a real name.
-            let name = match name {
-                _ if pool.name != domain => pool.name,
-                Some(name) => clean(&name, "企业名称", 120, true)?,
-                None => return Err("请先确认企业名称。".into()),
-            };
+            let name = confirmed_name(pool.name, &domain, name)?;
             tx.execute(
                 "UPDATE lead_candidates SET status=?1,search_profile=?2,name=?3,
                  updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?4",
@@ -827,22 +822,42 @@ pub fn mark_candidate(
     Ok(candidate)
 }
 
+/// A site first ignored is named after its domain; saving it needs a name the user
+/// confirms. A name already confirmed is kept.
+fn confirmed_name(stored: String, domain: &str, name: Option<String>) -> Result<String, String> {
+    match name {
+        _ if stored != domain => Ok(stored),
+        Some(name) => clean(&name, "企业名称", 120, true),
+        None => Err("请先确认企业名称。".into()),
+    }
+}
+
 pub fn set_candidate_status(
     dir: PathBuf,
     id: i64,
     status: CandidateStatus,
+    name: Option<String>,
 ) -> Result<Candidate, String> {
     let conn = open(dir)?;
-    let changed = conn
-        .execute(
-            "UPDATE lead_candidates SET status=?1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
-             WHERE id=?2",
-            params![status.as_str(), id],
+    let (stored, domain): (String, String) = conn
+        .query_row(
+            "SELECT name,domain FROM lead_candidates WHERE id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .map_err(db_error)?;
-    if changed == 0 {
-        return Err("线索不存在，请刷新。".into());
-    }
+        .optional()
+        .map_err(db_error)?
+        .ok_or("线索不存在，请刷新。")?;
+    let name = match status {
+        CandidateStatus::Saved => confirmed_name(stored, &domain, name)?,
+        CandidateStatus::Ignored => stored,
+    };
+    conn.execute(
+        "UPDATE lead_candidates SET status=?1,name=?2,
+         updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?3",
+        params![status.as_str(), name, id],
+    )
+    .map_err(db_error)?;
     read_candidate(&conn, id)
 }
 
