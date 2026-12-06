@@ -1,27 +1,42 @@
 //! Public web search as evidence for competitor cells (#25).
 //!
-//! A search sends only the query the user reviewed. Results are saved as a snapshot of
-//! plain-text titles, links and snippets; websites are never opened. A cell may cite a
-//! snapshot only with an exact excerpt of one of its results.
+//! A search sends only the query the user reviewed; websites are never opened. The search
+//! service is used without result-storage rights (#17), so results are held in this process
+//! only and never written to SQLite. They help find a page: evidence comes from reading the
+//! page or from what the user enters. Search-snippet citations saved before schema 14 stay
+//! in their reports; new ones are refused.
 
 use super::{subject_label, Cell, CellStatus, Evidence, EvidenceKind, Report, Subject};
 use crate::{
-    ai::generation::is_whole_excerpt,
-    catalog::{db_error, open_catalog},
     leads::evaluation::plain_text,
     search::{SearchReport, WebQuery},
 };
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{Connection, Transaction};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicI64, Ordering},
+        Mutex,
+    },
+};
 
 const RESULTS_PER_SEARCH: usize = 10;
 const MAX_QUERY_CHARS: usize = 300;
 /// Brave accepts at most 50 words per query.
 const MAX_QUERY_WORDS: usize = 50;
-/// Older snapshots are dropped; evidence already saved in a report keeps its excerpt.
-const MAX_SNAPSHOTS: i64 = 100;
-const RECENT_SNAPSHOTS: i64 = 20;
+/// Searches held in memory per workspace; older ones are dropped.
+const RECENT_SNAPSHOTS: usize = 20;
+
+static NEXT_SEARCH: AtomicI64 = AtomicI64::new(1);
+/// Newest last, per workspace directory.
+static SEARCHES: Mutex<Vec<(PathBuf, Snapshot)>> = Mutex::new(Vec::new());
+
+fn held() -> std::sync::MutexGuard<'static, Vec<(PathBuf, Snapshot)>> {
+    SEARCHES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -74,7 +89,7 @@ pub struct Snapshot {
     pub omitted_results: usize,
 }
 
-/// schema 11: saved competitor searches.
+/// schema 11: saved competitor searches (dropped again in schema 14).
 pub(crate) fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
     tx.execute_batch(
         "CREATE TABLE competitor_searches (
@@ -88,6 +103,11 @@ pub(crate) fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             omitted_results INTEGER NOT NULL
          );",
     )
+}
+
+/// schema 14: search results are no longer stored (#17).
+pub(crate) fn migrate_without_results(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch("DROP TABLE competitor_searches;")
 }
 
 fn field(value: &str, label: &str, required: bool) -> Result<String, String> {
@@ -165,99 +185,56 @@ pub fn web_query(input: &CompetitorSearchInput) -> Result<(SubjectInput, WebQuer
     ))
 }
 
-/// Saves a completed search and returns it with its new id.
+/// Holds a completed search in memory and returns it with its new id.
 pub fn record(
     dir: PathBuf,
     subject: SubjectInput,
     query: String,
     report: SearchReport,
 ) -> Result<Snapshot, String> {
-    let mut conn = open_catalog(dir)?;
-    let results: Vec<SnapshotResult> = report
-        .results
-        .into_iter()
-        .map(|r| SnapshotResult {
-            title: plain_text(&r.title),
-            directory: crate::leads::is_directory(&r.url),
-            description: plain_text(&r.description),
-            url: r.url,
-        })
-        .collect();
-    let tx = conn.transaction().map_err(db_error)?;
-    tx.execute(
-        "INSERT INTO competitor_searches
-           (name,model,company,query,retrieved_at,results,omitted_results)
-         VALUES(?1,?2,?3,?4,?5,?6,?7)",
-        params![
-            subject.name,
-            subject.model,
-            subject.company,
-            query,
-            report.retrieved_at,
-            serde_json::to_string(&results).map_err(|_| "无法保存搜索结果。")?,
-            i64::try_from(report.omitted_results).unwrap_or(i64::MAX),
-        ],
-    )
-    .map_err(db_error)?;
-    let id = tx.last_insert_rowid();
-    tx.execute(
-        "DELETE FROM competitor_searches WHERE id NOT IN
-           (SELECT id FROM competitor_searches ORDER BY id DESC LIMIT ?1)",
-        [MAX_SNAPSHOTS],
-    )
-    .map_err(db_error)?;
-    let snapshot = read(&tx, id)?.ok_or("搜索结果保存失败。")?;
-    tx.commit().map_err(db_error)?;
+    let snapshot = Snapshot {
+        id: NEXT_SEARCH.fetch_add(1, Ordering::Relaxed),
+        name: subject.name,
+        model: subject.model,
+        company: subject.company,
+        query,
+        retrieved_at: report.retrieved_at,
+        results: report
+            .results
+            .into_iter()
+            .map(|r| SnapshotResult {
+                title: plain_text(&r.title),
+                directory: crate::leads::is_directory(&r.url),
+                description: plain_text(&r.description),
+                url: r.url,
+            })
+            .collect(),
+        omitted_results: report.omitted_results,
+    };
+    let mut searches = held();
+    searches.push((dir.clone(), snapshot.clone()));
+    let mine = searches.iter().filter(|(d, _)| *d == dir).count();
+    let mut excess = mine.saturating_sub(RECENT_SNAPSHOTS);
+    searches.retain(|(d, _)| {
+        let drop = *d == dir && excess > 0;
+        excess -= usize::from(drop);
+        !drop
+    });
     Ok(snapshot)
 }
 
-fn read(conn: &Connection, id: i64) -> Result<Option<Snapshot>, String> {
-    conn.query_row(
-        "SELECT id,name,model,company,query,retrieved_at,omitted_results,results
-         FROM competitor_searches WHERE id=?1",
-        [id],
-        |r| {
-            Ok((
-                Snapshot {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                    model: r.get(2)?,
-                    company: r.get(3)?,
-                    query: r.get(4)?,
-                    retrieved_at: r.get(5)?,
-                    omitted_results: usize::try_from(r.get::<_, i64>(6)?).unwrap_or(0),
-                    results: Vec::new(),
-                },
-                r.get::<_, String>(7)?,
-            ))
-        },
-    )
-    .optional()
-    .map_err(db_error)?
-    .map(|(snapshot, results)| {
-        Ok(Snapshot {
-            results: serde_json::from_str(&results)
-                .map_err(|_| "已保存的搜索结果无法读取。".to_string())?,
-            ..snapshot
-        })
-    })
-    .transpose()
+/// Searches of this run, newest first; nothing survives a restart.
+pub fn list(dir: PathBuf) -> Result<Vec<Snapshot>, String> {
+    Ok(held_for(&dir))
 }
 
-/// The newest snapshots, newest first.
-pub fn list(dir: PathBuf) -> Result<Vec<Snapshot>, String> {
-    let conn = open_catalog(dir)?;
-    let ids = conn
-        .prepare("SELECT id FROM competitor_searches ORDER BY id DESC LIMIT ?1")
-        .map_err(db_error)?
-        .query_map([RECENT_SNAPSHOTS], |r| r.get::<_, i64>(0))
-        .map_err(db_error)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(db_error)?;
-    Ok(ids
-        .into_iter()
-        .filter_map(|id| read(&conn, id).ok().flatten())
-        .collect())
+fn held_for(dir: &Path) -> Vec<Snapshot> {
+    held()
+        .iter()
+        .rev()
+        .filter(|(d, _)| d == dir)
+        .map(|(_, s)| s.clone())
+        .collect()
 }
 
 /// The local date of a snapshot, which is the evidence date of anything cited from it.
@@ -272,11 +249,10 @@ pub fn local_date(retrieved_at: &str) -> Option<String> {
         })
 }
 
-/// Checks cells that cite a saved search: it must be a search for that very subject, the
-/// excerpt must come from the cited result and the date must be the search date. A
-/// citation already saved for the same subject stays valid after its snapshot is dropped.
+/// Search snippets cannot be cited any more: only a citation saved before schema 14,
+/// unchanged and for the same subject, is kept.
 pub fn verify_citations(
-    tx: &Connection,
+    _tx: &Connection,
     report: &Report,
     previous: Option<&Report>,
 ) -> Result<(), String> {
@@ -294,41 +270,10 @@ pub fn verify_citations(
         if previous.is_some_and(|p| already_saved(p, cell, subject, evidence)) {
             continue;
         }
-        let place = place(report, cell);
-        let id = evidence.search_id.ok_or(format!(
-            "{place}的搜索摘要缺少对应的搜索记录，请重新从结果中引用。"
-        ))?;
-        let snapshot = read(tx, id)?.ok_or(format!(
-            "{place}引用的搜索记录已被清理，请重新搜索后引用，或改用其他证据类型。"
-        ))?;
-        if !same_identity(
-            (&snapshot.name, &snapshot.model, &snapshot.company),
-            subject,
-        ) {
-            return Err(format!(
-                "{place}引用的搜索不是针对这个对象（名称、型号、企业须一致），请重新搜索后引用。"
-            ));
-        }
-        let same_link: Vec<&SnapshotResult> = snapshot
-            .results
-            .iter()
-            .filter(|r| r.url == evidence.source)
-            .collect();
-        if same_link.is_empty() {
-            return Err(format!("{place}的来源链接不在所引的搜索结果里。"));
-        }
-        if !same_link.iter().any(|r| {
-            is_whole_excerpt(&r.title, &evidence.excerpt)
-                || is_whole_excerpt(&r.description, &evidence.excerpt)
-        }) {
-            return Err(format!(
-                "{place}的摘录不是所引搜索结果的原文，请重新引用，或改用其他证据类型。"
-            ));
-        }
-        let day = local_date(&snapshot.retrieved_at).unwrap_or_default();
-        if day != evidence.observed_on {
-            return Err(format!("{place}的日期必须是该次搜索的日期 {day}。"));
-        }
+        return Err(format!(
+            "{}不能引用搜索摘要：搜索结果不保存。请读取该网页正文取证，或改用人工录入的来源。",
+            place(report, cell)
+        ));
     }
     Ok(())
 }

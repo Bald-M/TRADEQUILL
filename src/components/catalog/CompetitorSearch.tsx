@@ -17,8 +17,6 @@ import {
 } from "@/lib/search";
 import { ErrorNotice, Field } from "./CatalogForms";
 
-type Result = Snapshot["results"][number];
-
 /** Why a search cannot be sent yet, or an empty string. */
 function notReady(status: SearchStatus | null) {
   if (!status) return "";
@@ -41,22 +39,18 @@ function siteOf(url: string) {
 }
 
 /**
- * Public search for one competitor: review the query, send it, confirm the company from
- * the results and quote a snippet. Results are text only; pages are never opened.
+ * Public search for one competitor: review the query, send it and confirm the company
+ * and its site from the results. Results are text only, held for this run and never
+ * saved or cited; evidence comes from reading the page or from the user.
  */
 export function CompetitorSearch({
   subject,
   disabled,
-  replacesSource = false,
   onSetWebsite,
-  onCite,
 }: {
   subject: SearchSubject;
   disabled: boolean;
-  /** Citing would replace a source the user already entered. */
-  replacesSource?: boolean;
   onSetWebsite: (site: string) => void;
-  onCite?: (result: Result, snapshot: Snapshot) => void;
 }) {
   const name = subject.name.trim();
   const model = subject.model.trim();
@@ -79,7 +73,7 @@ export function CompetitorSearch({
     );
   }, []);
 
-  // A different competitor starts from its own query and saved searches. Editing the
+  // A different competitor starts from its own query and this run's searches. Editing the
   // competitor while a search runs cancels it, so nothing it returns is kept.
   useEffect(() => {
     const id = ++request.current;
@@ -110,7 +104,7 @@ export function CompetitorSearch({
         },
         (failure: unknown) =>
           id === request.current &&
-          setError(`已保存的搜索读取失败：${catalogError(failure)}`),
+          setError(`本次运行的搜索读取失败：${catalogError(failure)}`),
       );
     }, 300);
     return () => {
@@ -139,7 +133,7 @@ export function CompetitorSearch({
       setHistory((current) => [next, ...current]);
       setMessage(
         next.results.length
-          ? "搜索完成。请核对是否为同一企业和型号，再采用网址或引用摘要。"
+          ? "搜索完成。请核对是否为同一企业和型号，再采用网址；取证请读取网页正文或手动填写来源。"
           : "没有结果。可以修改语句再搜，或手动填写材料。",
       );
     } catch (failure) {
@@ -174,7 +168,7 @@ export function CompetitorSearch({
       <p className="text-xs leading-6 text-muted-foreground">
         只把下面的搜索语句（默认含名称、型号和企业）发给设置中启用的 Brave
         公开搜索，最多 10
-        条结果；不发送报告、价格或客户资料，不打开网页。每次搜索可能消耗配额或产生费用，以服务商为准。结果是搜索摘要，未读取网站；同名企业或型号请逐条核对。
+        条结果；不发送报告、价格或客户资料，不打开网页。每次搜索可能消耗配额或产生费用，以服务商为准。结果是搜索摘要，未读取网站；同名企业或型号请逐条核对。搜索结果只在本次运行中临时显示，不保存，也不能直接引用到单元格：请用「从网页正文引用」读取网页取证，或手动填写来源。
       </p>
       {blocked && <p className="text-sm">{blocked}</p>}
       <Field id="competitor-query" label="搜索语句">
@@ -231,7 +225,7 @@ export function CompetitorSearch({
       )}
       {history.length > 1 && (
         <div className="space-y-1.5">
-          <p className="text-sm font-medium">已保存的搜索</p>
+          <p className="text-sm font-medium">本次运行的搜索（不保存）</p>
           <div className="flex flex-wrap gap-2">
             {history.map((item) => (
               <Button
@@ -286,24 +280,6 @@ export function CompetitorSearch({
                         }}
                       >
                         设为该对象网址
-                      </Button>
-                    )}
-                    {onCite && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={disabled}
-                        onClick={() => {
-                          onCite(result, snapshot);
-                          setMessage(
-                            "已引用到此单元格，请核对内容与摘录一致；保存报告时平台核对摘录。",
-                          );
-                        }}
-                      >
-                        {replacesSource
-                          ? "替换现有来源并引用"
-                          : "引用到此单元格"}
                       </Button>
                     )}
                   </div>

@@ -384,7 +384,7 @@ fn normalize(mut report: Report) -> Result<Report, String> {
         if snippet {
             if evidence.search_id.is_none() {
                 return Err(format!(
-                    "{place}的搜索摘要缺少对应的搜索记录，请从搜索结果中引用。"
+                    "{place}不能引用搜索摘要：搜索结果不保存。请读取该网页正文取证，或改用人工录入的来源。"
                 ));
             }
         } else {

@@ -122,14 +122,6 @@ const candidate: leads.LeadCandidate = {
   domain: "alpha-trading.de",
   name: "Alpha Trading GmbH",
   status: "saved",
-  evidence: [
-    {
-      ...result.groups[0].results[0],
-      retrievedAt: result.retrievedAt,
-      query: result.query,
-    },
-  ],
-  evidenceCount: 1,
   manualSources: [],
   searchProfile: null,
   customerMatches: [],
@@ -375,7 +367,7 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     render(<LeadWorkspace />);
     expect(await screen.findByText(/公开搜索未启用/)).toBeVisible();
     expect(
-      await screen.findByText(/alpha-trading\.de · 1 条来源/),
+      await screen.findByText(/alpha-trading\.de · 0 条人工来源/),
     ).toBeVisible();
     await userEvent.type(screen.getByLabelText("产品或服务"), "flask");
     await userEvent.click(screen.getByRole("button", { name: "生成搜索语句" }));
@@ -421,13 +413,17 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     await userEvent.click(
       await screen.findByRole("button", { name: "搜索公开企业" }),
     );
-    await userEvent.click(
-      await screen.findByRole("button", { name: "保存到线索池" }),
-    );
+    // A new lead is saved under the name the user confirms, not the result title.
+    const name = await screen.findByLabelText("企业名称（保存前确认）");
+    await userEvent.clear(name);
+    expect(screen.getByRole("button", { name: "保存到线索池" })).toBeDisabled();
+    await userEvent.type(name, "Alpha Trading GmbH");
+    await userEvent.click(screen.getByRole("button", { name: "保存到线索池" }));
     expect(leads.markLeadCandidate).toHaveBeenCalledWith(
       3,
       "alpha-trading.de",
       "saved",
+      "Alpha Trading GmbH",
     );
     expect(await screen.findByText(/未创建客户/)).toBeVisible();
     expect(screen.getByText("已在线索池")).toBeVisible();
@@ -451,14 +447,14 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     ]);
     render(<LeadWorkspace />);
     expect(
-      await screen.findByText(/alpha-trading\.de · 1 条来源/),
+      await screen.findByText(/alpha-trading\.de · 0 条人工来源/),
     ).toBeVisible();
     expect(screen.queryByText(/beta\.de/)).not.toBeInTheDocument();
     await userEvent.type(screen.getByLabelText("检索线索池"), "zzz");
     expect(screen.getByText("没有符合检索条件的线索。")).toBeVisible();
     await userEvent.clear(screen.getByLabelText("检索线索池"));
     await userEvent.click(screen.getByRole("button", { name: /已忽略/ }));
-    expect(screen.getByText(/beta\.de · 1 条来源/)).toBeVisible();
+    expect(screen.getByText(/beta\.de · 0 条人工来源/)).toBeVisible();
     expect(screen.getByRole("button", { name: "恢复到已保存" })).toBeVisible();
   });
   it("does not get stuck when a snapshot is opened during a search", async () => {
@@ -579,9 +575,9 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     render(<LeadWorkspace />);
     expect(await screen.findByText(/规则：B 级/)).toBeVisible();
     await chooseSelectOption("评估分级", "有待核实项");
-    expect(screen.getByText(/alpha-trading\.de · 1 条来源/)).toBeVisible();
+    expect(screen.getByText(/alpha-trading\.de · 0 条人工来源/)).toBeVisible();
     await chooseSelectOption("评估分级", "A 级");
-    expect(screen.queryByText(/alpha-trading\.de · 1 条来源/)).toBeNull();
+    expect(screen.queryByText(/alpha-trading\.de · 0 条人工来源/)).toBeNull();
     await chooseSelectOption("评估分级", "全部");
 
     await userEvent.click(
@@ -616,7 +612,7 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     });
     render(<LeadWorkspace />);
     expect(
-      await screen.findByText(/alpha-trading\.de · 1 条来源 · 更新于/),
+      await screen.findByText(/alpha-trading\.de · 0 条人工来源 · 更新于/),
     ).toBeVisible();
     await userEvent.click(
       screen.getByRole("button", { name: "评估与转为客户" }),
@@ -628,9 +624,7 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     await userEvent.type(screen.getByLabelText("原文摘录"), "Importer");
     await userEvent.type(screen.getByLabelText("看到的日期"), "2026-11-29");
     await userEvent.click(screen.getByRole("button", { name: "保存补充来源" }));
-    expect(
-      await screen.findByText(/1 条来源 \+ 1 条人工补充 · 更新于/),
-    ).toBeVisible();
+    expect(await screen.findByText(/· 1 条人工来源 · 更新于/)).toBeVisible();
   });
 });
 
@@ -789,9 +783,11 @@ it("combines evaluation or retained search targets without guessing unknown prof
   render(<LeadWorkspace />);
   const row = (domain: string) =>
     screen.queryByText(
-      new RegExp(`^${domain.replace(/\./g, "\\.")} · 1 条来源`),
+      new RegExp(`^${domain.replace(/\./g, "\\.")} · 0 条人工来源`),
     );
-  expect(await screen.findByText(/^unknown\.example · 1 条来源/)).toBeVisible();
+  expect(
+    await screen.findByText(/^unknown\.example · 0 条人工来源/),
+  ).toBeVisible();
   await user.type(screen.getByLabelText("按目标产品筛选"), " VACUUM ");
   expect(row("alpha-trading.de")).toBeVisible();
   expect(row("searched.example")).toBeVisible(); // A retained search target works without an evaluation.
@@ -900,7 +896,7 @@ it("does not replace an unreadable evaluation with a different search target and
   expect(screen.queryByLabelText("人工备注")).not.toBeInTheDocument();
   await chooseSelectOption("按目标国家筛选", "United Kingdom（GB）");
   expect(
-    screen.queryByText(/^alpha-trading\.de · 1 条来源/),
+    screen.queryByText(/^alpha-trading\.de · 0 条人工来源/),
   ).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "重试读取线索与评估" }));
   await waitFor(() =>
@@ -910,11 +906,11 @@ it("does not replace an unreadable evaluation with a different search target and
     screen.getByRole("combobox", { name: "按目标国家筛选" }),
   ).toHaveTextContent("United Kingdom（GB）");
   expect(
-    screen.queryByText(/^alpha-trading\.de · 1 条来源/),
+    screen.queryByText(/^alpha-trading\.de · 0 条人工来源/),
   ).not.toBeInTheDocument();
   await chooseSelectOption("按目标国家筛选", "Germany（DE）");
   expect(
-    await screen.findByText(/^alpha-trading\.de · 1 条来源/),
+    await screen.findByText(/^alpha-trading\.de · 0 条人工来源/),
   ).toBeVisible();
   await user.click(screen.getByRole("button", { name: "评估与转为客户" }));
   expect(screen.getByLabelText("人工备注")).toHaveValue("不能清空的原备注");
@@ -969,17 +965,17 @@ it("keeps an unreadable saved assessment distinct from never evaluated and prese
   expect(await screen.findByText(/有 1 条已有评估无法读取/)).toBeVisible();
   await chooseSelectOption("按目标国家筛选", "United Kingdom（GB）");
   expect(
-    screen.queryByText(/^alpha-trading\.de · 1 条来源/),
+    screen.queryByText(/^alpha-trading\.de · 0 条人工来源/),
   ).not.toBeInTheDocument();
   expect(screen.getByText(/有 1 条已有评估无法读取/)).toBeVisible();
   await chooseSelectOption("按目标国家筛选", "全部目标国家");
   await chooseSelectOption("评估分级", "未评估");
   expect(
-    screen.queryByText(/^alpha-trading\.de · 1 条来源/),
+    screen.queryByText(/^alpha-trading\.de · 0 条人工来源/),
   ).not.toBeInTheDocument();
   await chooseSelectOption("评估分级", "有待核实项");
   expect(
-    await screen.findByText(/^alpha-trading\.de · 1 条来源/),
+    await screen.findByText(/^alpha-trading\.de · 0 条人工来源/),
   ).toBeVisible();
   await user.click(screen.getByRole("button", { name: "评估与转为客户" }));
   expect(

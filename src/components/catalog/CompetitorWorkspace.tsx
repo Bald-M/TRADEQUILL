@@ -972,7 +972,7 @@ function CellEditor({
       (kind) =>
         (kind !== "product-archive" ||
           (archiveAllowed && dimension.kind === "text")) &&
-        // Snippets come from a saved search, so they cannot be chosen by hand.
+        // Snippet citations are no longer made; one saved earlier stays selectable.
         (kind !== "search-snippet" ||
           cell?.evidence?.kind === "search-snippet") &&
         // Page quotes come from a page that was read.
@@ -1021,26 +1021,11 @@ function CellEditor({
         />
       </div>
       {cell?.status === "known" && subject.role !== "own" && (
-        <SearchDetails label="从公开搜索引用">
+        <SearchDetails label="用公开搜索找网页（结果不保存）">
           <CompetitorSearch
             subject={subject}
             disabled={disabled}
-            replacesSource={
-              cell.evidence?.kind !== "search-snippet" &&
-              (cell.evidence?.source.trim() ?? "") !== ""
-            }
             onSetWebsite={onSetWebsite}
-            onCite={(result, snapshot) =>
-              set({
-                evidence: {
-                  kind: "search-snippet",
-                  source: result.url,
-                  excerpt: result.description || result.title,
-                  observedOn: searchDate(snapshot.retrievedAt),
-                  searchId: snapshot.id,
-                },
-              })
-            }
           />
         </SearchDetails>
       )}

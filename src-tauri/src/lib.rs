@@ -832,9 +832,10 @@ async fn mark_lead_candidate(
     search_id: i64,
     domain: String,
     status: leads::CandidateStatus,
+    name: Option<String>,
 ) -> Result<leads::Candidate, String> {
     catalog_task(app, move |dir| {
-        leads::mark_candidate(dir, search_id, domain, status)
+        leads::mark_candidate(dir, search_id, domain, status, name)
     })
     .await
 }

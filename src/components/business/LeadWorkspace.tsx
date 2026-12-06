@@ -163,7 +163,7 @@ export function LeadWorkspace() {
     setMessage("");
     try {
       const next = await searchLeads(input);
-      // Show it unless the user opened another snapshot meanwhile; it is in history either way.
+      // Show it unless the user opened another search meanwhile; it is in this run's list either way.
       if (view === viewRequest.current) setSearch(next);
     } catch (failure) {
       // Keep the previous results; a failed or cancelled search adds nothing.
@@ -207,7 +207,11 @@ export function LeadWorkspace() {
         : current,
     );
 
-  const mark = async (group: ResultGroup, status: CandidateStatus) => {
+  const mark = async (
+    group: ResultGroup,
+    status: CandidateStatus,
+    name?: string,
+  ) => {
     if (!search || writing.current) return;
     writing.current = true;
     setBusyDomain(group.domain);
@@ -217,6 +221,7 @@ export function LeadWorkspace() {
         search.id,
         group.domain,
         status,
+        name,
       );
       patchResults(group.domain, { candidateId: candidate.id, status });
       setMessage(
@@ -534,6 +539,9 @@ export function LeadWorkspace() {
           >
             用相同语句重新搜索
           </Button>
+          <p className="text-xs leading-5 text-muted-foreground">
+            搜索结果只在本次运行中临时显示，不写入本地数据库，退出后清空。保存线索只记录你确认的企业名称、网站域名和这次的搜索条件；请打开网页核实后，在「评估与转为客户」里补充来源。
+          </p>
           {search.groups.length === 0 ? (
             <p className="rounded-md border border-dashed p-6 text-sm text-muted-foreground">
               没有搜索结果。可以换一种产品说法、放宽国家或买家类型后重试。
@@ -545,8 +553,8 @@ export function LeadWorkspace() {
                   <ResultCard
                     group={group}
                     busy={busyDomain !== null}
-                    onMark={(status) => {
-                      const action = () => void mark(group, status);
+                    onMark={(status, name) => {
+                      const action = () => void mark(group, status, name);
                       if (
                         status === "ignored" &&
                         group.pool?.candidateId === expanded
@@ -565,7 +573,7 @@ export function LeadWorkspace() {
       {history.length > 0 && (
         <section aria-labelledby="lead-history" className="space-y-2">
           <h3 id="lead-history" className="font-medium">
-            最近搜索（保留 30 次快照）
+            本次运行的搜索（最多 30 次，不保存，退出后清空）
           </h3>
           <ul className="flex flex-wrap gap-2">
             {history.map((item) => (
@@ -709,7 +717,7 @@ export function LeadWorkspace() {
           </div>
         </div>
         <p className="text-xs leading-5 text-muted-foreground">
-          按最近一次已保存评估的画像筛选（包括已过期评估）；未评估时使用最近保留的搜索目标。两者都没有时不猜测画像，启用目标筛选后不匹配。这是搜索或评估的目标，不代表企业实际产品、所在国家或买家身份。正在编辑的线索保持显示，收起后应用筛选。
+          按最近一次已保存评估的画像筛选（包括已过期评估）；未评估时使用保存线索时的搜索目标。两者都没有时不猜测画像，启用目标筛选后不匹配。这是搜索或评估的目标，不代表企业实际产品、所在国家或买家身份。正在编辑的线索保持显示，收起后应用筛选。
         </p>
         {reviewsLoaded && unreadableReviews > 0 && (
           <p role="status" className="text-sm">
@@ -765,10 +773,8 @@ export function LeadWorkspace() {
                           {candidate.name}
                         </p>
                         <p className="break-all text-xs text-muted-foreground">
-                          {candidate.domain} · {candidate.evidenceCount} 条来源
-                          {candidate.manualSources.length > 0 &&
-                            ` + ${candidate.manualSources.length} 条人工补充`}{" "}
-                          · 更新于 {formatTime(candidate.updatedAt)}
+                          {candidate.domain} · {candidate.manualSources.length}{" "}
+                          条人工来源 · 更新于 {formatTime(candidate.updatedAt)}
                         </p>
                       </div>
                       <Button
@@ -792,20 +798,6 @@ export function LeadWorkspace() {
                     </div>
                     <ReviewSummary review={reviews.get(candidate.id)} />
                     <Matches matches={candidate.customerMatches} />
-                    {candidate.evidence.map((e, index) => (
-                      <div key={index} className="border-l-2 pl-3">
-                        <p className="break-words">{e.title}</p>
-                        <p className="break-all text-xs text-muted-foreground">
-                          {e.url}
-                        </p>
-                        <p className="break-words text-xs leading-5 text-muted-foreground">
-                          搜索摘要（未读取网站）：{e.description || "无摘要"}
-                        </p>
-                        <p className="text-xs text-muted-foreground">
-                          「{e.query}」· {formatTime(e.retrievedAt)}
-                        </p>
-                      </div>
-                    ))}
                     {candidate.status === "saved" && (
                       <Button
                         variant="ghost"
@@ -884,8 +876,11 @@ function ResultCard({
 }: {
   group: ResultGroup;
   busy: boolean;
-  onMark: (status: CandidateStatus) => void;
+  onMark: (status: CandidateStatus, name?: string) => void;
 }) {
+  // A new lead needs a name the user confirms; it starts from the first result title.
+  const [name, setName] = useState(group.results[0]?.title ?? group.domain);
+  const isNew = !group.pool && !group.directory;
   return (
     <Card className="shadow-none">
       <CardContent className="space-y-2 p-4 text-sm">
@@ -912,13 +907,27 @@ function ResultCard({
             </p>
           </div>
         ))}
+        {isNew && (
+          <Field
+            id={`lead-name-${group.domain}`}
+            label="企业名称（保存前确认）"
+            hint="默认取第一条结果的标题，请改成核实后的企业名称。只保存名称、域名和搜索条件，不保存搜索结果。"
+          >
+            <Input
+              id={`lead-name-${group.domain}`}
+              value={name}
+              maxLength={120}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </Field>
+        )}
         <div className="flex flex-wrap gap-2">
           {!group.directory && group.pool?.status !== "saved" && (
             <Button
               size="sm"
               variant="outline"
-              disabled={busy}
-              onClick={() => onMark("saved")}
+              disabled={busy || (isNew && !name.trim())}
+              onClick={() => onMark("saved", isNew ? name : undefined)}
             >
               {group.pool?.status === "ignored"
                 ? "恢复并保存到线索池"
