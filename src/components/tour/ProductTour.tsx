@@ -39,6 +39,11 @@ export const tourSteps: TourStep[] = [
     body: "维护产品档案和资料，在本机检索，整理问答草稿和竞品对比。",
   },
   {
+    target: "nav-chat",
+    title: "AI 对话",
+    body: "在设置页配置模型服务后，可在这里多轮提问，并在 DeepSeek、ChatGPT 和 Claude 之间切换。只发送你输入的内容，记录只存本机。",
+  },
+  {
     target: "nav-amazon",
     title: "亚马逊运营 · 团队",
     body: "团队选品、成本、竞品与补货的规划区。目前只有运营总览说明页，其余页面尚未实现。",

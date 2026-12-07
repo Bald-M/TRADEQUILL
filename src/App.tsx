@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   BookOpen,
+  Bot,
   BriefcaseBusiness,
   Check,
   ChevronRight,
@@ -38,6 +39,7 @@ import { emptyConversation, rememberConversation } from "@/lib/conversation";
 import { FollowUpWorkspace } from "@/components/business/FollowUpWorkspace";
 import { CatalogWorkspace } from "@/components/catalog/CatalogWorkspace";
 import { AiSettingsCard } from "@/components/settings/AiSettingsCard";
+import { ChatWorkspace } from "@/components/chat/ChatWorkspace";
 import { BackupWorkspace } from "@/components/backup/BackupWorkspace";
 import { SafetyBackupsCard } from "@/components/backup/SafetyBackupsCard";
 import { SearchSettingsCard } from "@/components/settings/SearchSettingsCard";
@@ -76,6 +78,7 @@ const workspacePages = [
   { id: "customers", label: "客户管理", icon: Users },
   { id: "business", label: "业务管理", icon: BriefcaseBusiness },
   { id: "catalog", label: "产品与知识库", icon: BookOpen },
+  { id: "chat", label: "AI 对话", icon: Bot },
 ] as const;
 const systemPages = [
   { id: "data", label: "数据管理", icon: FolderArchive },
@@ -115,6 +118,8 @@ function Workspace() {
     if (next !== page) guard(() => setPageNow(next));
   };
   const [storage, setStorage] = useState<StorageState>({ kind: "loading" });
+  const [chatOpened, setChatOpened] = useState(false);
+  if (page === "chat" && !chatOpened) setChatOpened(true);
   const [business, setBusiness] = useState<BusinessState>({ kind: "idle" });
   const [attempt, setAttempt] = useState(0);
   const [backupBusy, setBackupBusy] = useState(false);
@@ -444,11 +449,13 @@ function Workspace() {
                     ? "维护产品、供应商、报价、订单与经营测算，安排后续跟进。"
                     : page === "catalog"
                       ? "维护产品档案、确认资料并在本机检索，整理竞品对比。公开搜索和 AI 均为可选，默认关闭。"
-                      : amazonPage
-                        ? page === "ops-overview"
-                          ? "每一步里，人、Agent、平台和数据源各自负责什么。"
-                          : "亚马逊运营模块的规划页面。"
-                        : "一个专注、轻量的本地外贸工作空间。"}
+                      : page === "chat"
+                        ? "向已配置的模型临时提问、改写或整理思路。只发送你输入的内容和本会话历史，记录只存本机。"
+                        : amazonPage
+                          ? page === "ops-overview"
+                            ? "每一步里，人、Agent、平台和数据源各自负责什么。"
+                            : "亚马逊运营模块的规划页面。"
+                          : "一个专注、轻量的本地外贸工作空间。"}
             </p>
           </div>
 
@@ -774,6 +781,17 @@ function Workspace() {
 
           {page === "catalog" && storage.kind === "ready" && (
             <CatalogWorkspace />
+          )}
+
+          {/* Kept mounted once opened, so a reply keeps streaming while other pages are used. */}
+          {chatOpened && storage.kind === "ready" && (
+            <div hidden={page !== "chat"}>
+              <ChatWorkspace
+                key={attempt}
+                active={page === "chat"}
+                onOpenSettings={() => setPage("settings")}
+              />
+            </div>
           )}
 
           {page === "ops-overview" && <AmazonOpsOverview />}

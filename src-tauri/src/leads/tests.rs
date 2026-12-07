@@ -403,7 +403,7 @@ fn schema_seven_upgrades_to_current_and_keeps_competitor_reports() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 14);
+    assert_eq!(version, 15);
     let reports: i64 = conn
         .query_row("SELECT count(*) FROM competitor_reports", [], |r| r.get(0))
         .unwrap();
@@ -428,6 +428,7 @@ fn schema_thirteen_drops_stored_search_results_and_keeps_human_work() {
     });
     {
         let conn = Connection::open(&db).unwrap();
+        crate::storage::undo_schema_15(&conn);
         conn.execute_batch(
             "ALTER TABLE lead_candidates DROP COLUMN search_profile;
              CREATE TABLE lead_searches (id INTEGER PRIMARY KEY AUTOINCREMENT, criteria TEXT NOT NULL,
@@ -476,7 +477,7 @@ fn schema_thirteen_drops_stored_search_results_and_keeps_human_work() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 14);
+    assert_eq!(version, 15);
     // Dropped results are overwritten, not left readable in free pages of the file.
     let bytes = std::fs::read(&db).unwrap();
     for marker in ["old-snippet-marker", "old-result-marker"] {
