@@ -20,7 +20,7 @@ pub use restore::import_database;
 const DATABASE: &str = "tradequill.sqlite3";
 const ATTACHMENTS: &str = "attachments";
 
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 15;
 const FOLLOW_UP_STAGES: [&str; 6] = ["new", "contacted", "quoted", "sampling", "won", "paused"];
 const SAMPLE_STAGES: [&str; 6] = [
     "requested",
@@ -488,6 +488,11 @@ fn initialize_database(data_dir: &Path) -> Result<WorkspaceStatus, String> {
             crate::leads::migrate_without_search_results(&transaction)?;
             crate::catalog::competitors::search::migrate_without_results(&transaction)?;
             transaction.pragma_update(None, "user_version", 14)?;
+            version = 14;
+        }
+        if version == 14 {
+            crate::ai::chat::migrate(&transaction)?;
+            transaction.pragma_update(None, "user_version", 15)?;
         }
         transaction.commit()?;
         Ok(WorkspaceStatus {
@@ -512,10 +517,19 @@ fn configured_connection(path: &Path) -> rusqlite::Result<Connection> {
     Ok(connection)
 }
 
-/// Lets migration tests rebuild a database from before schema 14: the stored search
-/// tables come back and leads lose their search target column.
+/// Lets migration tests rebuild a database from before schema 15: the chat tables go.
+#[cfg(test)]
+pub(crate) fn undo_schema_15(connection: &Connection) {
+    connection
+        .execute_batch("DROP TABLE chat_messages; DROP TABLE chat_sessions;")
+        .unwrap();
+}
+
+/// Lets migration tests rebuild a database from before schema 14 (and so before 15): the
+/// stored search tables come back and leads lose their search target column.
 #[cfg(test)]
 pub(crate) fn undo_schema_14(connection: &Connection) {
+    undo_schema_15(connection);
     connection
         .execute_batch(
             "ALTER TABLE lead_candidates DROP COLUMN search_profile;

@@ -290,6 +290,8 @@ async fn order_report(
 #[tauri::command]
 async fn import_database(app: tauri::AppHandle) -> Result<Option<String>, String> {
     let data_dir = app_data_dir(&app)?;
+    // A reply in flight belongs to the database being replaced.
+    app.state::<ChatRuntime>().0.cancel();
     tauri::async_runtime::spawn_blocking(move || {
         // Parent both dialogs to the main window so it stays blocked while they are open.
         let window = app.get_webview_window("main");
@@ -643,10 +645,12 @@ async fn ai_status(
 async fn save_ai_settings(
     app: tauri::AppHandle,
     runtime: tauri::State<'_, ai::AiRuntime>,
+    chat: tauri::State<'_, ChatRuntime>,
     input: ai::AiSettings,
 ) -> Result<ai::AiSettings, String> {
     let saved = settings_blocking(&app, move |dir| ai::save_settings(&dir, input)).await?;
     runtime.cancel();
+    chat.0.cancel();
     Ok(saved)
 }
 
@@ -654,6 +658,7 @@ async fn save_ai_settings(
 async fn set_ai_credential(
     app: tauri::AppHandle,
     runtime: tauri::State<'_, ai::AiRuntime>,
+    chat: tauri::State<'_, ChatRuntime>,
     provider: ai::Provider,
     key: String,
 ) -> Result<(), String> {
@@ -662,6 +667,7 @@ async fn set_ai_credential(
     })
     .await?;
     runtime.cancel();
+    chat.0.cancel();
     Ok(())
 }
 
@@ -669,6 +675,7 @@ async fn set_ai_credential(
 async fn clear_ai_credential(
     app: tauri::AppHandle,
     runtime: tauri::State<'_, ai::AiRuntime>,
+    chat: tauri::State<'_, ChatRuntime>,
     provider: ai::Provider,
 ) -> Result<(), String> {
     settings_blocking(&app, move |_| {
@@ -676,6 +683,7 @@ async fn clear_ai_credential(
     })
     .await?;
     runtime.cancel();
+    chat.0.cancel();
     Ok(())
 }
 
@@ -703,6 +711,162 @@ async fn list_ai_models(
     })
     .await?;
     ai::fetch_models(provider, provider.endpoint(), &key).await
+}
+
+/// Chat replies use their own request slot, so a long conversation does not block
+/// tests or other generation; changing AI settings or keys stops both.
+#[derive(Default)]
+pub(crate) struct ChatRuntime(pub(crate) ai::AiRuntime);
+
+async fn chat_task<T: Send + 'static>(
+    app: &tauri::AppHandle,
+    operation: impl FnOnce(&mut rusqlite::Connection) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let data_dir = app_data_dir(app)?;
+    storage_task(move || operation(&mut storage::open(data_dir)?))
+        .await
+        .map_err(|_| "本地对话记录任务未完成，请重试。".to_string())?
+}
+
+#[tauri::command]
+async fn list_chat_sessions(app: tauri::AppHandle) -> Result<Vec<ai::chat::Session>, String> {
+    chat_task(&app, |db| ai::chat::list_sessions(db)).await
+}
+
+#[tauri::command]
+async fn create_chat_session(
+    app: tauri::AppHandle,
+    choice: ai::chat::ModelChoice,
+) -> Result<ai::chat::Session, String> {
+    chat_task(&app, move |db| ai::chat::create_session(db, choice)).await
+}
+
+#[tauri::command]
+async fn rename_chat_session(
+    app: tauri::AppHandle,
+    id: i64,
+    title: String,
+) -> Result<ai::chat::Session, String> {
+    chat_task(&app, move |db| ai::chat::rename_session(db, id, &title)).await
+}
+
+#[tauri::command]
+async fn delete_chat_session(app: tauri::AppHandle, id: i64) -> Result<(), String> {
+    chat_task(&app, move |db| ai::chat::delete_session(db, id)).await
+}
+
+#[tauri::command]
+async fn set_chat_session_model(
+    app: tauri::AppHandle,
+    id: i64,
+    choice: ai::chat::ModelChoice,
+) -> Result<ai::chat::Session, String> {
+    chat_task(&app, move |db| ai::chat::set_session_model(db, id, choice)).await
+}
+
+#[tauri::command]
+async fn list_chat_messages(
+    app: tauri::AppHandle,
+    session_id: i64,
+) -> Result<Vec<ai::chat::Message>, String> {
+    chat_task(&app, move |db| ai::chat::messages(db, session_id)).await
+}
+
+/// Sends `content` (or, without it, regenerates the last reply) with `choice`, streaming
+/// visible text to `on_text`. An error means nothing was stored or sent; once the user
+/// message is stored, failures come back in the result with any partial reply saved.
+async fn chat_reply(
+    app: tauri::AppHandle,
+    runtime: &ChatRuntime,
+    session_id: i64,
+    content: Option<String>,
+    choice: ai::chat::ModelChoice,
+    on_text: tauri::ipc::Channel<String>,
+) -> Result<ai::chat::SendResult, String> {
+    let handle = app.clone();
+    let (outcome, target) = ai::chat::run(
+        &runtime.0,
+        async move {
+            let planned = choice.clone();
+            let plan = settings_blocking(&handle, move |dir| {
+                ai::chat::plan(&dir, &ai::KeyringStore, planned)
+            })
+            .await?;
+            let (turns, target) = chat_task(&handle, move |db| {
+                let regenerate = match content {
+                    Some(content) => {
+                        ai::chat::add_user_message(db, session_id, &content, &choice)?;
+                        false
+                    }
+                    None => {
+                        ai::chat::set_session_model(db, session_id, choice)?;
+                        true
+                    }
+                };
+                ai::chat::history(db, session_id, regenerate)
+            })
+            .await?;
+            Ok((plan, turns, target))
+        },
+        |text| {
+            let _ = on_text.send(text.to_string());
+        },
+    )
+    .await?;
+    chat_task(&app, move |db| ai::chat::save_outcome(db, target, outcome)).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatSendInput {
+    session_id: i64,
+    content: String,
+    choice: ai::chat::ModelChoice,
+}
+
+#[tauri::command]
+async fn send_chat_message(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, ChatRuntime>,
+    input: ChatSendInput,
+    on_text: tauri::ipc::Channel<String>,
+) -> Result<ai::chat::SendResult, String> {
+    chat_reply(
+        app,
+        &runtime,
+        input.session_id,
+        Some(input.content),
+        input.choice,
+        on_text,
+    )
+    .await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatRegenerateInput {
+    session_id: i64,
+    choice: ai::chat::ModelChoice,
+}
+
+#[tauri::command]
+async fn regenerate_chat_reply(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, ChatRuntime>,
+    input: ChatRegenerateInput,
+    on_text: tauri::ipc::Channel<String>,
+) -> Result<ai::chat::SendResult, String> {
+    chat_reply(app, &runtime, input.session_id, None, input.choice, on_text).await
+}
+
+#[tauri::command]
+fn stop_chat_reply(runtime: tauri::State<'_, ChatRuntime>) -> bool {
+    runtime.0.cancel()
+}
+
+#[tauri::command]
+fn chat_reply_running(runtime: tauri::State<'_, ChatRuntime>) -> bool {
+    runtime.0.is_running()
 }
 
 #[tauri::command]
@@ -1168,6 +1332,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(ai::AiRuntime::default())
+        .manage(ChatRuntime::default())
         .manage(storage::restore::RestoreRuntime::default())
         .manage(search::SearchRuntime::default())
         .manage(pages::PageRuntime::default())
@@ -1235,6 +1400,16 @@ pub fn run() {
             test_ai_connection,
             cancel_ai_test,
             list_ai_models,
+            list_chat_sessions,
+            create_chat_session,
+            rename_chat_session,
+            delete_chat_session,
+            set_chat_session_model,
+            list_chat_messages,
+            send_chat_message,
+            regenerate_chat_reply,
+            stop_chat_reply,
+            chat_reply_running,
             search_status,
             save_search_settings,
             set_search_credential,
