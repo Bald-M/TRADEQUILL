@@ -2,9 +2,13 @@
 
 本文件记录 TradeQuill 的重要变更。
 
-格式参考 [EasyDeployMesh](https://github.com/Bald-M/EasyDeployMesh/blob/main/CHANGELOG.md) 的分类结构及 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。当前项目版本为 `0.0.1`，尚未正式发布；已完成的开发变更统一记录在 `Unreleased` 下，正式发布时再按版本及实际发布日期归档。
+格式参考 [EasyDeployMesh](https://github.com/Bald-M/EasyDeployMesh/blob/main/CHANGELOG.md) 的分类结构及 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。未发布的变更记录在 `Unreleased` 下，发布时按版本及实际发布日期归档。
 
 ## Unreleased
+
+## [0.0.1] - 2026-12-07
+
+首个发布版本，对应 Sprint 1（#139）。线索智搜与评估、竞品分析、知识问答模型预览、沟通分析、AI 服务设置和亚马逊运营界面骨架为预览，尚未完成真实服务与 Windows 验收。
 
 ### Changed
 
