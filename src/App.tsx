@@ -6,6 +6,7 @@ import {
   Check,
   ChevronRight,
   CircleAlert,
+  CircleHelp,
   CircleCheck,
   Database,
   Feather,
@@ -47,6 +48,7 @@ import {
 } from "@/components/ui/unsaved-changes";
 import { useTheme } from "@/hooks/use-theme";
 import { useDailyReminder } from "@/hooks/use-daily-reminder";
+import { ProductTour, useProductTour } from "@/components/tour/ProductTour";
 import {
   getBusinessSnapshot,
   taskBucket,
@@ -164,6 +166,7 @@ function Workspace() {
   };
 
   const { dark, toggleTheme } = useTheme();
+  const tour = useProductTour();
   const activePage = pages.find((item) => item.id === page)!;
   const amazonPage = amazonPages.find((item) => item.id === page);
   const workspaceBusy =
@@ -321,6 +324,7 @@ function Workspace() {
           {navGroups.map((group) => (
             <div
               key={group.id}
+              data-tour={`nav-${group.id}`}
               role="group"
               aria-labelledby={`nav-${group.id}`}
               className="space-y-1"
@@ -334,6 +338,7 @@ function Workspace() {
               {group.pages.map(({ id, label, icon: Icon }) => (
                 <Button
                   key={id}
+                  data-tour={`nav-${id}`}
                   variant={page === id ? "secondary" : "ghost"}
                   className="h-11 w-full justify-start gap-3"
                   aria-current={page === id ? "page" : undefined}
@@ -391,9 +396,19 @@ function Workspace() {
             <span>{activePage.label}</span>
           </div>
           <div className="flex items-center gap-3">
-            <Badge variant="outline">
+            <Badge variant="outline" data-tour="header-status">
               {amazonPage ? "未连接团队" : "本地模式"}
             </Badge>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="功能导览"
+              title="功能导览"
+              data-tour="tour-trigger"
+              onClick={tour.start}
+            >
+              <CircleHelp aria-hidden="true" />
+            </Button>
             <Button
               variant="ghost"
               size="icon"
@@ -798,6 +813,17 @@ function Workspace() {
                     {dark ? "切换浅色" : "切换深色"}
                   </Button>
                 </div>
+                <div className="flex items-center justify-between gap-6">
+                  <div>
+                    <span className="text-sm">功能导览</span>
+                    <p className="mt-1 text-sm text-muted-foreground">
+                      逐步介绍各区域的用途，首次启动时自动出现。
+                    </p>
+                  </div>
+                  <Button variant="outline" onClick={tour.start}>
+                    重新查看
+                  </Button>
+                </div>
                 <Separator />
                 {storage.kind === "ready" ? (
                   <dl className="space-y-5 text-sm">
@@ -914,6 +940,7 @@ function Workspace() {
           )}
         </main>
       </div>
+      {tour.open && <ProductTour onClose={tour.finish} />}
     </div>
   );
 }

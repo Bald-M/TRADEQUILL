@@ -17,6 +17,8 @@ vi.mock("@/lib/workspace", () => ({
 }));
 
 beforeEach(() => {
+  // Skip the first-launch tour; ProductTour.test.tsx covers it.
+  localStorage.setItem("tradequill-tour", "done");
   vi.mocked(getWorkspaceStatus).mockRejectedValue(new Error("需要桌面环境"));
 });
 afterEach(cleanup);

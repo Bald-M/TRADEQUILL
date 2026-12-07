@@ -67,6 +67,8 @@ function deferred<T>() {
 }
 
 beforeEach(() => {
+  // Skip the first-launch tour; ProductTour.test.tsx covers it.
+  localStorage.setItem("tradequill-tour", "done");
   vi.mocked(getCommerceSnapshot).mockReset().mockResolvedValue(emptyCommerce);
 });
 
