@@ -23,6 +23,8 @@ pnpm desktop:dev
 
 `pnpm build` 执行前端类型检查与生产构建；`pnpm desktop:build` 生成当前平台的桌面包。`pnpm desktop:build:all` 通过 GitHub Actions 构建 Windows/macOS 安装包，等待完成后下载到 `release/<run-id>/`。
 
+修改版本号用 `pnpm set-version <x.y.z>`，一次更新 `package.json`、`src-tauri/tauri.conf.json`、各 Cargo crate 与 `Cargo.lock`、中英文 README 徽章；`pnpm set-version --check` 检查这些位置是否一致。不要手工逐个修改。
+
 ## 修改流程
 
 1. 检查工作区和分支，保留已有改动；先查看相关 Issue/PR，避免重复工作。

@@ -2,11 +2,13 @@
 
 本文件记录 TradeQuill 的重要变更。
 
-格式参考 [EasyDeployMesh](https://github.com/Bald-M/EasyDeployMesh/blob/main/CHANGELOG.md) 的分类结构及 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。当前项目版本为 `0.1.0`，尚未正式发布；已完成的开发变更统一记录在 `Unreleased` 下，正式发布时再按版本及实际发布日期归档。
+格式参考 [EasyDeployMesh](https://github.com/Bald-M/EasyDeployMesh/blob/main/CHANGELOG.md) 的分类结构及 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)。当前项目版本为 `0.0.1`，尚未正式发布；已完成的开发变更统一记录在 `Unreleased` 下，正式发布时再按版本及实际发布日期归档。
 
 ## Unreleased
 
 ### Changed
+
+- 版本号统一由 `pnpm set-version <x.y.z>` 修改（#139）：同步 `package.json`、`tauri.conf.json`、各 Cargo crate 与 `Cargo.lock`、README 徽章，`--check` 检查一致；侧栏版本改为读取 `package.json`。首个发布版本定为 `0.0.1`（此前开发版为 `0.1.0`），已安装 0.1.0 开发版的机器可能需要先卸载再安装。
 
 - 线索评估补齐未保存保护（#17 / #22）：人工复核、补充来源、模型核实要点和转客户字段在收起、切换或忽略线索前保留输入；写入失败可重试，处理中暂停切换及相关编辑。转客户仍须在预览中显式确认，通用「保存后离开」不会创建客户。
 

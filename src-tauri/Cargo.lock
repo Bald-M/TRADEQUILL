@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "amazon-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "chrono",
  "rust_decimal",
@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "amazon-ops"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "amazon-core",
  "chrono",
@@ -5159,7 +5159,7 @@ dependencies = [
 
 [[package]]
 name = "tradequill"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "amazon-ops",
  "chrono",

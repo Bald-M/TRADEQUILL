@@ -67,6 +67,7 @@ import {
   type CommerceRoute,
 } from "@/lib/commerce";
 import "./App.css";
+import { version } from "../package.json";
 
 const workspacePages = [
   { id: "overview", label: "工作台", icon: LayoutDashboard },
@@ -364,7 +365,7 @@ function Workspace() {
             </p>
           </div>
           <p className="pb-1 text-xs text-muted-foreground">
-            TradeQuill <span className="float-right">v0.1.0</span>
+            TradeQuill <span className="float-right">v{version}</span>
           </p>
         </div>
       </aside>

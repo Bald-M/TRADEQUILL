@@ -22,7 +22,7 @@
 
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-APACHE%202.0-06b6d4?style=for-the-badge&amp;labelColor=525252" alt="License: Apache 2.0"></a>
-    <img src="https://img.shields.io/badge/VERSION-0.1.0-0284c7?style=for-the-badge&amp;labelColor=525252" alt="Version: 0.1.0">
+    <img src="https://img.shields.io/badge/VERSION-0.0.1-0284c7?style=for-the-badge&amp;labelColor=525252" alt="Version: 0.0.1">
     <img src="https://img.shields.io/badge/STATUS-IN%20DEVELOPMENT-16a34a?style=for-the-badge&amp;labelColor=525252" alt="Status: In development">
   </p>
   <p>
