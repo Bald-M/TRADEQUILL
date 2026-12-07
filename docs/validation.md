@@ -660,3 +660,20 @@ Windows/macOS Intel 实机流程、安装包安装、签名及公证未执行；
 ### 验证边界
 
 "写入成功但刷新失败"无法在真实应用中稳定注入，只由组件测试覆盖（只重试读取、不重复写入、二次失败重新聚焦错误）。WebKit 后台窗口不绘制焦点样式，成功提示获得焦点未在桌面截图中确认。Windows 实机 WebView、macOS Intel、安装包安装、签名和公证未执行。未执行额外部署。
+
+## v0.0.1 发布构建（Issue #139）
+
+环境：2026-12-07；发布提交 `8f81063`（tag `v0.0.1`，PR #144 合入后）。
+
+### 构建与发布
+
+- 发布前 PR #144 的 Desktop checks（run 47817599642）macOS 与 Windows 均通过。
+- `package.yml` 在 tag `v0.0.1` 上构建（Desktop packages run 47821956164），三个任务均成功：Windows x64（`x86_64-pc-windows-msvc`，MSI 与 NSIS）、macOS Apple Silicon（`aarch64-apple-darwin`，dmg）、macOS Intel（`x86_64-apple-darwin`，dmg）。
+- 下载的两个 dmg 均可挂载，`Info.plist` 版本为 `0.0.1`，主程序架构分别为 `arm64` 与 `x86_64`。
+- [GitHub Release v0.0.1](https://github.com/Bald-M/TRADEQUILL/releases/tag/v0.0.1) 附四个安装包和 `SHA256SUMS.txt`，SHA-256 由下载后的文件计算。
+
+### 未验证
+
+- 未从 Release 安装包在 macOS 或 Windows 上实际安装并启动；在已装 0.1.0 的 Windows 上覆盖安装或需先卸载的结果未记录。
+- 安装包未签名、未公证（macOS 仅 ad-hoc 签名）。
+- #133–#137 及 Sprint 2 预览功能的验收不在本次范围。
