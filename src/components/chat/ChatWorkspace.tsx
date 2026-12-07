@@ -52,6 +52,7 @@ import {
   sendChatMessage,
   setChatSessionModel,
   stopChatReply,
+  chatReplyRunning,
   type ChatMessage,
   type ChatSession,
   type ModelChoice,
@@ -111,14 +112,21 @@ export function ChatWorkspace({
     {},
   );
   const [pending, setPending] = useState<Pending | null>(null);
-  const [errors, setErrors] = useState<Record<number, string>>({});
-  const [draft, setDraft] = useState("");
+  /** `retry` is false when the message never reached storage: retrying would act on an older reply. */
+  const [errors, setErrors] = useState<
+    Record<number, { message: string; retry: boolean }>
+  >({});
+  const [drafts, setDrafts] = useState<Record<number, string>>({});
+  /** A reply started before this page was remounted is still running in the backend. */
+  const [background, setBackground] = useState(false);
+  const [focusKey, setFocusKey] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [renaming, setRenaming] = useState<{ id: number; title: string }>();
   const [deleting, setDeleting] = useState<number | null>(null);
   const [copied, setCopied] = useState<number | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const selectedRef = useRef<number | null>(null);
   selectedRef.current = selectedId;
@@ -128,6 +136,9 @@ export function ChatWorkspace({
   const sessionList = sessions.kind === "ready" ? sessions.data : [];
   const session = sessionList.find((s) => s.id === selectedId) ?? null;
   const running = pending !== null;
+  const draft = selectedId !== null ? (drafts[selectedId] ?? "") : "";
+  const setDraftFor = (id: number, value: string) =>
+    setDrafts((current) => ({ ...current, [id]: value }));
 
   const refreshStatus = useCallback(async () => {
     try {
@@ -184,6 +195,23 @@ export function ChatWorkspace({
   useEffect(() => {
     if (ready && sessions.kind === "loading") void refreshSessions();
   }, [ready, sessions.kind, refreshSessions]);
+
+  useEffect(() => {
+    if (!ready) return;
+    chatReplyRunning().then(setBackground, () => undefined);
+  }, [ready]);
+
+  // Returns focus to a control after the element that held it was replaced.
+  useEffect(() => {
+    if (!focusKey) return;
+    const target = rootRef.current?.querySelector<HTMLElement>(
+      `[data-focus-key="${focusKey}"]`,
+    );
+    if (target) {
+      target.focus();
+      setFocusKey(null);
+    }
+  }, [focusKey, sessions, renaming, deleting]);
 
   useEffect(() => {
     if (selectedId === null) return;
@@ -295,7 +323,6 @@ export function ChatWorkspace({
           : current,
       );
       setSelectedId(created.id);
-      setDraft("");
       inputRef.current?.focus();
     });
 
@@ -325,20 +352,36 @@ export function ChatWorkspace({
         );
     });
 
-  const saveRename = () =>
-    act(async () => {
-      if (!renaming) return;
-      replaceSession(await renameChatSession(renaming.id, renaming.title));
-      setRenaming(undefined);
-    });
+  const closeRename = (id: number) => {
+    setRenaming(undefined);
+    setFocusKey(`rename-${id}`);
+  };
 
-  const confirmDelete = (id: number) =>
-    act(async () => {
+  const saveRename = () => {
+    if (busy || !renaming) return;
+    const { id, title } = renaming;
+    void act(async () => {
+      replaceSession(await renameChatSession(id, title));
+      closeRename(id);
+    });
+  };
+
+  const keepSession = (id: number) => {
+    setDeleting(null);
+    setFocusKey(`delete-${id}`);
+  };
+
+  const confirmDelete = (id: number) => {
+    if (busy) return;
+    void act(async () => {
       await deleteChatSession(id);
       setDeleting(null);
       setErrors((current) => without(current, id));
+      setDrafts((current) => without(current, id));
       await refreshSessions();
+      setFocusKey("new-session");
     });
+  };
 
   /** Runs a send or regenerate; reloads the stored messages whatever the result. */
   const reply = async (
@@ -350,6 +393,7 @@ export function ChatWorkspace({
     setErrors((current) => without(current, sessionId));
     let failure: string | null = null;
     let stored = true;
+    setBackground(false);
     try {
       const result = await request((text) =>
         setPending((current) =>
@@ -363,22 +407,28 @@ export function ChatWorkspace({
     }
     const saved = await refreshMessages(sessionId);
     setPending(null);
-    if (failure) setErrors((current) => ({ ...current, [sessionId]: failure }));
-    // A message that was never stored goes back into the input.
     const last = saved ? saved[saved.length - 1] : undefined;
-    if (
+    const unsent =
       user !== null &&
       !stored &&
-      !(last?.role === "user" && last.content === user)
-    )
-      setDraft((current) => current || user);
+      !(last?.role === "user" && last.content === user);
+    if (failure)
+      setErrors((current) => ({
+        ...current,
+        [sessionId]: { message: failure, retry: !unsent && !!last },
+      }));
+    // A message that was never stored goes back into that session's input.
+    if (unsent)
+      setDrafts((current) =>
+        current[sessionId] ? current : { ...current, [sessionId]: user },
+      );
     void refreshSessions();
   };
 
   const send = () => {
     const content = draft;
-    if (!session || running || !content.trim()) return;
-    setDraft("");
+    if (!session || running || background || !content.trim()) return;
+    setDraftFor(session.id, "");
     const choice = { provider: session.provider, model: session.model };
     void reply(session.id, content, (onText) =>
       sendChatMessage(session.id, content, choice, onText),
@@ -386,7 +436,7 @@ export function ChatWorkspace({
   };
 
   const regenerate = () => {
-    if (!session || running) return;
+    if (!session || running || background) return;
     const choice = { provider: session.provider, model: session.model };
     void reply(session.id, null, (onText) =>
       regenerateChatReply(session.id, choice, onText),
@@ -394,6 +444,11 @@ export function ChatWorkspace({
   };
 
   const stop = () => void stopChatReply();
+  const stopBackground = async () => {
+    await stopChatReply().catch(() => undefined);
+    setBackground(false);
+    if (selectedId !== null) void refreshMessages(selectedId);
+  };
 
   const copy = async (message: ChatMessage) => {
     try {
@@ -420,7 +475,8 @@ export function ChatWorkspace({
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape" && running) {
+    // Only the reply shown on screen is stopped.
+    if (event.key === "Escape" && shownPending) {
       event.preventDefault();
       stop();
     }
@@ -431,6 +487,7 @@ export function ChatWorkspace({
     pending && pending.sessionId === selectedId ? pending : null;
   const last = list[list.length - 1] as ChatMessage | undefined;
   const sessionError = selectedId !== null ? errors[selectedId] : undefined;
+  const errorMessage = sessionError?.message ?? actionError;
   const modelList = session ? models[session.provider] : undefined;
   const modelOptions: ModelOption[] = [
     ...(modelList?.kind === "ready" ? modelList.models : []),
@@ -440,6 +497,7 @@ export function ChatWorkspace({
 
   return (
     <div
+      ref={rootRef}
       className="grid gap-4 lg:grid-cols-[15rem_minmax(0,1fr)]"
       onKeyDown={onKeyDown}
     >
@@ -449,8 +507,11 @@ export function ChatWorkspace({
           <Button
             size="sm"
             variant="outline"
-            disabled={busy}
-            onClick={() => void newSession()}
+            data-focus-key="new-session"
+            aria-disabled={busy}
+            onClick={() => {
+              if (!busy) void newSession();
+            }}
           >
             <MessageSquarePlus aria-hidden="true" />
             新建对话
@@ -503,7 +564,7 @@ export function ChatWorkspace({
                       onKeyDown={(event) => {
                         if (event.key === "Escape") {
                           event.stopPropagation();
-                          setRenaming(undefined);
+                          closeRename(item.id);
                         }
                       }}
                     />
@@ -512,7 +573,7 @@ export function ChatWorkspace({
                       size="icon-sm"
                       variant="ghost"
                       aria-label="保存名称"
-                      disabled={busy}
+                      aria-disabled={busy}
                     >
                       <Check aria-hidden="true" />
                     </Button>
@@ -521,7 +582,7 @@ export function ChatWorkspace({
                       size="icon-sm"
                       variant="ghost"
                       aria-label="取消重命名"
-                      onClick={() => setRenaming(undefined)}
+                      onClick={() => closeRename(item.id)}
                     >
                       <X aria-hidden="true" />
                     </Button>
@@ -540,15 +601,15 @@ export function ChatWorkspace({
                         autoFocus
                         size="sm"
                         variant="outline"
-                        onClick={() => setDeleting(null)}
+                        onClick={() => keepSession(item.id)}
                       >
                         保留
                       </Button>
                       <Button
                         size="sm"
                         variant="destructive"
-                        disabled={busy}
-                        onClick={() => void confirmDelete(item.id)}
+                        aria-disabled={busy}
+                        onClick={() => confirmDelete(item.id)}
                       >
                         删除
                       </Button>
@@ -579,6 +640,7 @@ export function ChatWorkspace({
                       size="icon-sm"
                       variant="ghost"
                       aria-label={`重命名「${item.title}」`}
+                      data-focus-key={`rename-${item.id}`}
                       onClick={() =>
                         setRenaming({ id: item.id, title: item.title })
                       }
@@ -589,6 +651,7 @@ export function ChatWorkspace({
                       size="icon-sm"
                       variant="ghost"
                       aria-label={`删除「${item.title}」`}
+                      data-focus-key={`delete-${item.id}`}
                       disabled={pending?.sessionId === item.id}
                       onClick={() => setDeleting(item.id)}
                     >
@@ -753,15 +816,31 @@ export function ChatWorkspace({
             </div>
 
             <div className="space-y-2 border-t p-3">
-              {(sessionError || actionError) && (
+              {background && !running && (
+                <div
+                  role="status"
+                  className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-sm"
+                >
+                  <span className="min-w-0 flex-1">
+                    之前的一条回复仍在后台生成，完成后才能发送新消息。
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void stopBackground()}
+                  >
+                    <Square aria-hidden="true" />
+                    停止
+                  </Button>
+                </div>
+              )}
+              {errorMessage && (
                 <div
                   role="alert"
                   className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
                 >
-                  <span className="min-w-0 flex-1">
-                    {sessionError ?? actionError}
-                  </span>
-                  {sessionError && last && !running && (
+                  <span className="min-w-0 flex-1">{errorMessage}</span>
+                  {sessionError?.retry && last && !running && (
                     <Button size="sm" variant="outline" onClick={regenerate}>
                       <RefreshCw aria-hidden="true" />
                       {last.role === "user" ? "重试" : "重新生成"}
@@ -777,29 +856,29 @@ export function ChatWorkspace({
                   className="max-h-48 min-h-16 resize-none"
                   placeholder="输入消息，Enter 发送，Shift+Enter 换行"
                   value={draft}
-                  onChange={(event) => setDraft(event.target.value)}
+                  onChange={(event) =>
+                    setDraftFor(session.id, event.target.value)
+                  }
                   onKeyDown={onComposerKey}
                 />
-                {running ? (
-                  <Button
-                    variant="outline"
-                    className="h-10"
-                    disabled={shownPending === null}
-                    onClick={stop}
-                  >
+                {/* One element for both actions keeps keyboard focus when it switches. */}
+                <Button
+                  variant={shownPending ? "outline" : "default"}
+                  className="h-10"
+                  aria-disabled={
+                    shownPending
+                      ? false
+                      : running || background || busy || !draft.trim()
+                  }
+                  onClick={shownPending ? stop : send}
+                >
+                  {shownPending ? (
                     <Square aria-hidden="true" />
-                    停止
-                  </Button>
-                ) : (
-                  <Button
-                    className="h-10"
-                    disabled={!draft.trim() || busy}
-                    onClick={send}
-                  >
+                  ) : (
                     <Send aria-hidden="true" />
-                    发送
-                  </Button>
-                )}
+                  )}
+                  {shownPending ? "停止" : "发送"}
+                </Button>
               </div>
               <p className="text-xs text-muted-foreground">
                 只发送你输入的内容和本会话历史，不附带客户、报价等业务数据；发往{" "}

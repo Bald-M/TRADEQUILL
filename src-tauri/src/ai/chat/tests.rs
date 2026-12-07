@@ -133,8 +133,8 @@ fn history_merges_same_role_turns_and_regenerate_replaces_the_last_reply() {
     add_user_message(&mut db, session.id, "one", &pick).unwrap();
     // A failed send leaves the user message without a reply; the next one merges with it.
     add_user_message(&mut db, session.id, "two", &pick).unwrap();
-    let (turns, replace) = history(&db, session.id, false).unwrap();
-    assert_eq!(replace, None);
+    let (turns, first) = history(&db, session.id, false).unwrap();
+    assert_eq!(first.replace, None);
     assert_eq!(
         turns,
         vec![Turn {
@@ -145,8 +145,7 @@ fn history_merges_same_role_turns_and_regenerate_replaces_the_last_reply() {
 
     let saved = save_outcome(
         &mut db,
-        session.id,
-        None,
+        first.clone(),
         reply("first answer", Status::Complete),
     )
     .unwrap()
@@ -157,15 +156,14 @@ fn history_merges_same_role_turns_and_regenerate_replaces_the_last_reply() {
     assert_eq!(saved.output_tokens, None);
     assert!(history(&db, session.id, false).is_err());
 
-    let (turns, replace) = history(&db, session.id, true).unwrap();
-    assert_eq!(replace, Some(saved.id));
+    let (turns, again) = history(&db, session.id, true).unwrap();
+    assert_eq!(again.replace, Some(saved.id));
     assert_eq!(turns.len(), 1);
 
     // A regenerate that produced no text keeps the old reply.
     let failed = save_outcome(
         &mut db,
-        session.id,
-        replace,
+        again.clone(),
         Outcome {
             reply: None,
             error: Some("凭据无效".into()),
@@ -176,15 +174,10 @@ fn history_merges_same_role_turns_and_regenerate_replaces_the_last_reply() {
     assert_eq!(failed.error.as_deref(), Some("凭据无效"));
     assert_eq!(messages(&db, session.id).unwrap().len(), 3);
 
-    let partial = save_outcome(
-        &mut db,
-        session.id,
-        replace,
-        reply("second", Status::Interrupted),
-    )
-    .unwrap()
-    .message
-    .unwrap();
+    let partial = save_outcome(&mut db, again, reply("second", Status::Interrupted))
+        .unwrap()
+        .message
+        .unwrap();
     let all = messages(&db, session.id).unwrap();
     assert_eq!(all.len(), 3);
     assert_eq!(all[2].id, partial.id);
@@ -194,7 +187,7 @@ fn history_merges_same_role_turns_and_regenerate_replaces_the_last_reply() {
 
     // A reply to a deleted session is refused.
     delete_session(&db, session.id).unwrap();
-    assert!(save_outcome(&mut db, session.id, None, reply("late", Status::Complete)).is_err());
+    assert!(save_outcome(&mut db, first, reply("late", Status::Complete)).is_err());
 }
 
 #[test]
@@ -404,26 +397,100 @@ fn http_errors_are_classified_without_the_key() {
 }
 
 #[test]
-fn stopping_before_the_reply_keeps_nothing_and_frees_the_slot() {
+fn stopping_while_preparing_sends_nothing_and_frees_the_slot() {
     let runtime = AiRuntime::default();
-    let result = tauri::async_runtime::block_on(async {
-        let pending = run(
-            &runtime,
-            std::future::pending::<Result<(TestPlan, Vec<Turn>, ()), String>>(),
-            |_| {},
-        );
-        tokio::pin!(pending);
-        tokio::select! {
-            biased;
-            result = &mut pending => result,
-            _ = std::future::ready(()) => {
-                assert!(runtime.cancel());
-                pending.await
-            }
-        }
-    });
-    assert_eq!(result.unwrap_err(), STOPPED);
+    let (outcome, ()) = tauri::async_runtime::block_on(run(
+        &runtime,
+        async {
+            // The stop arrives after the message was stored but before sending.
+            assert!(runtime.cancel());
+            Ok((
+                plan(Provider::Openai, "http://127.0.0.1:1"),
+                vec![Turn {
+                    role: "user",
+                    content: "hi".into(),
+                }],
+                (),
+            ))
+        },
+        |_| {},
+    ))
+    .unwrap();
+    assert!(outcome.reply.is_none());
+    assert_eq!(outcome.error.as_deref(), Some(STOPPED));
     assert!(!runtime.is_running());
+}
+
+#[test]
+fn an_answer_without_text_reports_an_error() {
+    let plan = plan(Provider::Deepseek, "https://api.deepseek.com");
+    let (outcome, _) = feed_all(
+        &plan,
+        r#"data: {"choices":[{"delta":{"reasoning_content":"long thought"},"finish_reason":"length"}]}
+data: [DONE]"#,
+    );
+    assert!(outcome.reply.is_none());
+    assert!(outcome.error.unwrap().contains("没有返回可显示的内容"));
+}
+
+#[test]
+fn mid_stream_errors_hide_the_key() {
+    let plan = plan(Provider::Anthropic, "https://api.anthropic.com");
+    let (outcome, _) = feed_all(
+        &plan,
+        r#"data: {"type":"error","error":{"message":"bad key sk-chat-secret"}}"#,
+    );
+    let error = outcome.error.unwrap();
+    assert!(error.contains("[已隐藏]"), "{error}");
+    assert!(!error.contains("sk-chat-secret"));
+}
+
+#[test]
+fn history_keeps_the_newest_turns_within_the_budget() {
+    let mut db = database();
+    let pick = choice(Provider::Deepseek, "deepseek-chat");
+    let session = create_session(&db, pick.clone()).unwrap();
+    for round in 0..5 {
+        add_user_message(
+            &mut db,
+            session.id,
+            &format!("q{round}{}", "x".repeat(15_000)),
+            &pick,
+        )
+        .unwrap();
+        let (_, target) = history(&db, session.id, false).unwrap();
+        save_outcome(
+            &mut db,
+            target,
+            reply(&format!("a{round}"), Status::Complete),
+        )
+        .unwrap();
+    }
+    add_user_message(&mut db, session.id, "last", &pick).unwrap();
+    let (turns, _) = history(&db, session.id, false).unwrap();
+    let total: usize = turns.iter().map(|t| t.content.chars().count()).sum();
+    assert!(total <= MAX_HISTORY, "{total}");
+    assert_eq!(turns[0].role, "user");
+    assert_eq!(turns.last().unwrap().content, "last");
+    assert!(
+        turns[0].content.starts_with("q2"),
+        "{}",
+        &turns[0].content[..3]
+    );
+}
+
+#[test]
+fn a_reply_is_not_saved_into_a_replaced_database() {
+    let mut db = database();
+    let pick = choice(Provider::Deepseek, "deepseek-chat");
+    let session = create_session(&db, pick.clone()).unwrap();
+    add_user_message(&mut db, session.id, "hi", &pick).unwrap();
+    let (_, mut target) = history(&db, session.id, false).unwrap();
+    // Same id in another database: its creation time differs.
+    target.created_at = "2020-01-01T00:00:00+00:00".into();
+    let error = save_outcome(&mut db, target, reply("late", Status::Complete)).unwrap_err();
+    assert!(error.contains("已被替换"));
+    assert_eq!(messages(&db, session.id).unwrap().len(), 1);
 }
 
 #[test]

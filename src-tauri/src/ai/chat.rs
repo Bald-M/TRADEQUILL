@@ -12,6 +12,9 @@ pub const DEFAULT_TITLE: &str = "新对话";
 const MAX_TITLE: usize = 80;
 const AUTO_TITLE: usize = 30;
 const MAX_MESSAGE: usize = 20_000;
+/// The history sent with each message is cut to the newest turns within this many
+/// characters, so long sessions do not grow every request without bound.
+const MAX_HISTORY: usize = 60_000;
 /// A reply longer than this stops reading and is kept as truncated.
 const MAX_REPLY_BYTES: usize = 512 * 1024;
 /// Anthropic requires an explicit output limit; the other vendors use their defaults.
@@ -384,7 +387,8 @@ pub fn history(
     connection: &Connection,
     session_id: i64,
     regenerate: bool,
-) -> Result<(Vec<Turn>, Option<i64>), String> {
+) -> Result<(Vec<Turn>, Target), String> {
+    let created_at = session(connection, session_id)?.created_at;
     let mut all = messages(connection, session_id)?;
     let mut replace = None;
     if regenerate && all.last().is_some_and(|m| m.role == "assistant") {
@@ -411,7 +415,28 @@ pub fn history(
             }),
         }
     }
-    Ok((turns, replace))
+    // Keep the newest turns within the budget; the request must start with a user turn.
+    let mut total: usize = turns.iter().map(|t| t.content.chars().count()).sum();
+    while turns.len() > 1 && (total > MAX_HISTORY || turns[0].role != "user") {
+        total -= turns.remove(0).content.chars().count();
+    }
+    Ok((
+        turns,
+        Target {
+            session_id,
+            created_at,
+            replace,
+        },
+    ))
+}
+
+/// Where a reply goes: the session as it was when the request started (so a database
+/// replaced meanwhile cannot receive it) and the reply it replaces, if regenerating.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub session_id: i64,
+    pub created_at: String,
+    pub replace: Option<i64>,
 }
 
 /// A reply as received, before it is stored.
@@ -431,10 +456,14 @@ pub struct Reply {
 /// keeps the old reply.
 pub fn save_outcome(
     connection: &mut Connection,
-    session_id: i64,
-    replace: Option<i64>,
+    target: Target,
     outcome: Outcome,
 ) -> Result<SendResult, String> {
+    let Target {
+        session_id,
+        created_at,
+        replace,
+    } = target;
     let Some(reply) = outcome.reply.filter(|reply| !reply.text.is_empty()) else {
         return Ok(SendResult {
             message: None,
@@ -444,7 +473,9 @@ pub fn save_outcome(
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error)?;
-    session(&transaction, session_id)?;
+    if session(&transaction, session_id)?.created_at != created_at {
+        return Err("本地数据已被替换，这条回复未保存。".into());
+    }
     if let Some(id) = replace {
         transaction
             .execute(
@@ -536,6 +567,7 @@ pub struct Outcome {
 
 /// Accumulates one streamed reply from server-sent event lines.
 struct Stream {
+    key: String,
     reply: Reply,
     finished: bool,
     error: Option<String>,
@@ -544,6 +576,7 @@ struct Stream {
 impl Stream {
     fn new(plan: &TestPlan) -> Self {
         Self {
+            key: plan.key.clone(),
             reply: Reply {
                 provider: plan.provider,
                 model: plan.model.clone(),
@@ -572,7 +605,7 @@ impl Stream {
                 .unwrap_or("未知错误");
             self.error = Some(format!(
                 "服务在生成中途返回错误：{}",
-                super::redact(detail, None)
+                super::redact(detail, Some(&self.key))
             ));
             self.finished = true;
             return None;
@@ -672,6 +705,15 @@ impl Stream {
         if !self.finished && error.is_none() {
             return self.end(Some("连接中断，回复不完整。".into()));
         }
+        if error.is_none() && self.reply.text.is_empty() {
+            return Outcome {
+                reply: None,
+                error: Some(
+                    "模型没有返回可显示的内容（可能输出额度用在了推理上，或被服务过滤），可重新生成或换用其他模型。"
+                        .into(),
+                ),
+            };
+        }
         if error.is_some() && self.reply.status == Status::Complete {
             self.reply.status = Status::Interrupted;
         }
@@ -686,7 +728,7 @@ impl Stream {
     }
 }
 
-const STOPPED: &str = "已停止生成。";
+const STOPPED: &str = "已停止生成（手动停止，或 AI 设置、API Key、本地数据已更改）。";
 
 /// Sends the request and streams the reply, keeping whatever text arrived when the user
 /// stops, the connection drops or a limit is reached.
@@ -771,8 +813,10 @@ async fn stream(
 }
 
 /// Runs one chat request through the chat slot. `prepare` stores the user's message and
-/// reads the history; its errors mean nothing was stored or sent. `on_text` receives
-/// each piece of visible text as it arrives.
+/// reads the history; its errors mean nothing was stored or sent. It is short and runs to
+/// completion even if stopped meanwhile, so a stored message is never reported as unsent;
+/// the stop then takes effect before anything is sent. `on_text` receives each piece of
+/// visible text as it arrives.
 pub async fn run<C>(
     runtime: &AiRuntime,
     prepare: impl std::future::Future<Output = Result<(TestPlan, Vec<Turn>, C), String>>,
@@ -780,11 +824,7 @@ pub async fn run<C>(
 ) -> Result<(Outcome, C), String> {
     let (id, mut cancelled) = runtime.begin()?;
     let result = async {
-        let (plan, turns, context) = tokio::select! {
-            biased;
-            _ = &mut cancelled => return Err(STOPPED.to_string()),
-            prepared = prepare => prepared?,
-        };
+        let (plan, turns, context) = prepare.await?;
         Ok((
             stream(&plan, &turns, &mut cancelled, &mut on_text).await,
             context,

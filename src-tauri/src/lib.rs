@@ -290,6 +290,8 @@ async fn order_report(
 #[tauri::command]
 async fn import_database(app: tauri::AppHandle) -> Result<Option<String>, String> {
     let data_dir = app_data_dir(&app)?;
+    // A reply in flight belongs to the database being replaced.
+    app.state::<ChatRuntime>().0.cancel();
     tauri::async_runtime::spawn_blocking(move || {
         // Parent both dialogs to the main window so it stays blocked while they are open.
         let window = app.get_webview_window("main");
@@ -714,7 +716,7 @@ async fn list_ai_models(
 /// Chat replies use their own request slot, so a long conversation does not block
 /// tests or other generation; changing AI settings or keys stops both.
 #[derive(Default)]
-struct ChatRuntime(ai::AiRuntime);
+pub(crate) struct ChatRuntime(pub(crate) ai::AiRuntime);
 
 async fn chat_task<T: Send + 'static>(
     app: &tauri::AppHandle,
@@ -782,7 +784,7 @@ async fn chat_reply(
     on_text: tauri::ipc::Channel<String>,
 ) -> Result<ai::chat::SendResult, String> {
     let handle = app.clone();
-    let (outcome, replace) = ai::chat::run(
+    let (outcome, target) = ai::chat::run(
         &runtime.0,
         async move {
             let planned = choice.clone();
@@ -790,7 +792,7 @@ async fn chat_reply(
                 ai::chat::plan(&dir, &ai::KeyringStore, planned)
             })
             .await?;
-            let (turns, replace) = chat_task(&handle, move |db| {
+            let (turns, target) = chat_task(&handle, move |db| {
                 let regenerate = match content {
                     Some(content) => {
                         ai::chat::add_user_message(db, session_id, &content, &choice)?;
@@ -804,17 +806,14 @@ async fn chat_reply(
                 ai::chat::history(db, session_id, regenerate)
             })
             .await?;
-            Ok((plan, turns, replace))
+            Ok((plan, turns, target))
         },
         |text| {
             let _ = on_text.send(text.to_string());
         },
     )
     .await?;
-    chat_task(&app, move |db| {
-        ai::chat::save_outcome(db, session_id, replace, outcome)
-    })
-    .await
+    chat_task(&app, move |db| ai::chat::save_outcome(db, target, outcome)).await
 }
 
 #[derive(serde::Deserialize)]

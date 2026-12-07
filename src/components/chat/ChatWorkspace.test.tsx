@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getAiStatus, listAiModels, type AiStatus } from "@/lib/ai";
 import {
+  chatReplyRunning,
   createChatSession,
   deleteChatSession,
   listChatMessages,
@@ -35,6 +36,7 @@ vi.mock("@/lib/ai", async (importOriginal) => {
   return { ...actual, getAiStatus: vi.fn(), listAiModels: vi.fn() };
 });
 vi.mock("@/lib/chat", () => ({
+  chatReplyRunning: vi.fn(),
   createChatSession: vi.fn(),
   deleteChatSession: vi.fn(),
   listChatMessages: vi.fn(),
@@ -117,6 +119,8 @@ beforeEach(() => {
   ]);
   vi.mocked(listChatSessions).mockResolvedValue([session]);
   vi.mocked(listChatMessages).mockResolvedValue([]);
+  vi.mocked(chatReplyRunning).mockResolvedValue(false);
+  vi.mocked(stopChatReply).mockResolvedValue(true);
 });
 afterEach(cleanup);
 
@@ -203,6 +207,10 @@ describe("ChatWorkspace", () => {
     await userEvent.type(input, "hello{Enter}");
     expect(await screen.findByRole("alert")).toHaveTextContent("未启用");
     expect(input).toHaveValue("hello");
+    // Nothing was stored, so there is nothing to retry.
+    expect(
+      screen.queryByRole("button", { name: /重试|重新生成/ }),
+    ).not.toBeInTheDocument();
 
     // Stored, but the vendor failed: the message stays and can be retried.
     vi.mocked(sendChatMessage).mockResolvedValueOnce({
@@ -287,14 +295,40 @@ describe("ChatWorkspace", () => {
     );
     const confirm = screen.getByRole("group", { name: "删除「术语解释」" });
     expect(within(confirm).getByRole("button", { name: "保留" })).toHaveFocus();
-    vi.mocked(listChatSessions).mockResolvedValue([]);
     await userEvent.click(
-      within(confirm).getByRole("button", { name: "删除" }),
+      within(confirm).getByRole("button", { name: "保留" }),
     );
+    expect(
+      screen.getByRole("button", { name: "删除「术语解释」" }),
+    ).toHaveFocus();
+    await userEvent.click(
+      screen.getByRole("button", { name: "删除「术语解释」" }),
+    );
+    vi.mocked(listChatSessions).mockResolvedValue([]);
+    await userEvent.click(screen.getByRole("button", { name: "删除" }));
     expect(deleteChatSession).toHaveBeenCalledWith(1);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "新建对话" })).toHaveFocus(),
+    );
     await waitFor(() =>
       expect(
         screen.queryByRole("button", { name: /术语解释/ }),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it("offers to stop a reply still running from before a remount", async () => {
+    vi.mocked(chatReplyRunning).mockResolvedValue(true);
+    renderChat();
+    expect(await screen.findByText(/之前的一条回复仍在后台生成/)).toBeVisible();
+    const input = screen.getByRole("textbox", { name: "消息" });
+    await userEvent.type(input, "hi{Enter}");
+    expect(sendChatMessage).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "停止" }));
+    expect(stopChatReply).toHaveBeenCalled();
+    await waitFor(() =>
+      expect(
+        screen.queryByText(/之前的一条回复仍在后台生成/),
       ).not.toBeInTheDocument(),
     );
   });
