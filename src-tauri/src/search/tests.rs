@@ -365,3 +365,62 @@ fn lead_queries_send_count_and_country_and_keep_up_to_the_requested_results() {
     assert_eq!(report.results.len(), 20);
     assert_eq!(report.omitted_results, 5);
 }
+
+/// Calls the real Brave Search API through the production request path. Run manually:
+/// `TRADEQUILL_BRAVE_KEY=<key> cargo test live_brave -- --ignored --nocapture`.
+/// Behind a credential-injecting proxy, any placeholder value works.
+fn live_brave(query: Option<WebQuery>) -> SearchReport {
+    let key = std::env::var("TRADEQUILL_BRAVE_KEY").expect("set TRADEQUILL_BRAVE_KEY");
+    let dir = tempfile::tempdir().unwrap();
+    save_settings(
+        dir.path(),
+        SearchSettings {
+            enabled: true,
+            read_pages: false,
+        },
+    )
+    .unwrap();
+    let store = MemoryStore::default();
+    set_credential(&store, &key).unwrap();
+    let runtime = SearchRuntime::default();
+    let prepared = runtime.prepare(dir.path(), &store).unwrap();
+    let report = tauri::async_runtime::block_on(async {
+        match query {
+            None => run_test(&runtime, prepared).await,
+            Some(query) => run_query(&runtime, prepared, query).await,
+        }
+    })
+    .unwrap();
+    assert!(!runtime.is_running());
+    for row in &report.results {
+        assert!(row.url.starts_with("https://"));
+        assert!(!row.title.contains(&key) && !row.description.contains(&key));
+        println!("{} | {}", row.title, row.url);
+    }
+    println!(
+        "results {} omitted {} at {}",
+        report.results.len(),
+        report.omitted_results,
+        report.retrieved_at
+    );
+    report
+}
+
+#[test]
+#[ignore]
+fn live_brave_connection_test() {
+    let report = live_brave(None);
+    assert!(!report.results.is_empty() && report.results.len() <= MAX_RESULTS);
+}
+
+#[test]
+#[ignore]
+fn live_brave_lead_query() {
+    let report = live_brave(Some(WebQuery {
+        q: "\"vacuum flask\" importer Germany -\"amazon\" -\"ebay\"".into(),
+        count: 20,
+        country: Some("DE".into()),
+        web_only: true,
+    }));
+    assert!(!report.results.is_empty() && report.results.len() <= 20);
+}

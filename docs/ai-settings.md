@@ -82,6 +82,6 @@
 ## 未完成与限制
 
 - 公开搜索已用于线索智搜与线索池（见 [线索智搜](lead-search.md)），智搜条件可选由模型从一句话描述中整理（macOS 开发版已用真实模型试用，系统效果尚未验收）；知识问答已接入可选模型预览，已完成部分真实模型固定案例，系统效果尚待完整验收；竞品对比已接入可选差异总结预览（见 [竞品对比](competitor-analysis.md#模型差异总结可选)）；线索评估已接入可选的模型核实要点（见 [线索评估](lead-evaluation.md#模型核实要点可选)，模型不打分）；竞品搜索取证已接入（只发送用户确认的语句，见 [竞品对比](competitor-analysis.md#公开搜索取证)）；网页正文读取已用于竞品对比，macOS 公开示例页面已实测，真实竞品材料及 Windows 系统验收未完成，见[网页读取验收](validation/issue25-page-reading.md)。#18、#17 保持开放。
-- 未使用真实 Brave Search API Key 实测；当前服务端自动测试使用隔离回环响应，不能替代真实搜索服务验收。
+- 2026-12-08 已用用户的真实 Brave Search API Key 走生产请求路径实测连接测试和一条线索查询（云端 Linux，非桌面界面），见[真实 Brave 验收](validation/issue18-brave.md)。实测发现 Brave 未执行 `-"词"` 排除写法，线索智搜的排除词目前不可靠。桌面界面中的 Brave 流程尚未验收。
 - 2026-12-06 已在 macOS arm64 原生验收包，用用户配置的 OpenAI / `gpt-6.1-sol` 实测模型列表、连接、知识问答、线索辅助及竞品总结固定案例；范围、用量、取消、否定句误判修复和关闭 AI 后的本地功能见[真实模型验收](validation/issue17-model.md)。DeepSeek、Anthropic 真实服务，以及更完整的服务故障与系统效果验收仍未完成；回环自动测试不替代这些实测。
-- Windows 凭据管理器的读写只能在 Windows 环境实测确认。
+- Windows：用户已在 Windows x64 实机的设置页保存 DeepSeek Key 并真实对话（见 [AI 对话验收](validation/issue138.md#windows-实机验证)），凭据管理器的写入和读取可用；替换、清除凭据和 Brave 设置尚未在 Windows 实测。

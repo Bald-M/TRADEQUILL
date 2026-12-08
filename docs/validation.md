@@ -4,7 +4,7 @@
 
 本页按阶段保留历史证据。开头的框架结果与待办对应最初框架版本；后续功能以各 Issue 节注明的候选版本和实际平台为准。完整备份恢复的最终候选及安装包结果见下方 #40 节。
 
-增量记录：[Issue #17 当前关闭证据与线索输入保护](validation/issue17.md)及 [2026-12-06 真实模型固定案例](validation/issue17-model.md)（包含竞品模型总结误判修复与复测；Brave 与 Windows 原生验收仍缺）；[Issue #24 本地取材与人工问答草稿](validation/issue24.md)；后续 [可选模型预览](validation/issue24-model.md) 单独记录回环、桌面与真实服务边界。[Issue #25 竞品对比本地人工阶段](validation/issue25.md)与[网页读取整合验收](validation/issue25-page-reading.md)分开记录（不代表真实搜索取证或模型总结的整体验收已完成）。[Issue #21 线索智搜](validation/issue21.md)（未做真实 Brave 搜索；桌面与真实模型只做了部分检查）。[Issue #22 线索评估与转为客户](validation/issue22.md)包含 macOS 合成案例的输入保护、目标筛选与损坏评估恢复；真实搜索和 Windows 桌面仍未验收。[Issue #30 切换页面时保护未保存输入](validation/issue30.md)。[Issue #65 运营界面骨架](validation/issue65.md)（macOS 桌面已验收，Windows 实机未做）。[Issue #138 AI 对话](validation/issue138.md)（macOS 桌面与 DeepSeek、OpenAI 真实对话已验收，Claude 由用户实测通过；Windows 实机用 DeepSeek 验收）。
+增量记录：[Issue #17 当前关闭证据与线索输入保护](validation/issue17.md)及 [2026-12-06 真实模型固定案例](validation/issue17-model.md)（包含竞品模型总结误判修复与复测；Brave 与 Windows 原生验收仍缺）；[Issue #24 本地取材与人工问答草稿](validation/issue24.md)；后续 [可选模型预览](validation/issue24-model.md) 单独记录回环、桌面与真实服务边界。[Issue #25 竞品对比本地人工阶段](validation/issue25.md)与[网页读取整合验收](validation/issue25-page-reading.md)分开记录（不代表真实搜索取证或模型总结的整体验收已完成）。[Issue #18 真实 Brave 搜索](validation/issue18-brave.md)（2026-12-08 云端经生产请求路径实测，非桌面界面；发现排除词未被 Brave 执行）。[Issue #21 线索智搜](validation/issue21.md)（桌面未做真实 Brave 搜索；桌面与真实模型只做了部分检查）。[Issue #22 线索评估与转为客户](validation/issue22.md)包含 macOS 合成案例的输入保护、目标筛选与损坏评估恢复；真实搜索和 Windows 桌面仍未验收。[Issue #30 切换页面时保护未保存输入](validation/issue30.md)。[Issue #65 运营界面骨架](validation/issue65.md)（macOS 桌面已验收，Windows 实机未做）。[Issue #138 AI 对话](validation/issue138.md)（macOS 桌面与 DeepSeek、OpenAI 真实对话已验收，Claude 由用户实测通过；Windows 实机用 DeepSeek 验收）。
 
 ## 已通过
 
