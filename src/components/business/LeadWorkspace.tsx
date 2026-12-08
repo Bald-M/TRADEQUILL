@@ -536,6 +536,8 @@ export function LeadWorkspace() {
               「{search.query}」· 检索于 {formatTime(search.retrievedAt)}
               {search.omittedResults > 0 &&
                 ` · 另有 ${search.omittedResults} 条结果不安全或超出上限，未显示`}
+              {search.excludedResults > 0 &&
+                ` · 另有 ${search.excludedResults} 条结果含排除词，已去掉`}
             </p>
           </div>
           <Button

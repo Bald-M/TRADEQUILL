@@ -58,6 +58,8 @@ export interface LeadSearch {
   retrievedAt: string;
   groups: ResultGroup[];
   omittedResults: number;
+  /** Results dropped by the platform because they contain an exclusion word. */
+  excludedResults: number;
 }
 
 export interface LeadSearchSummary {

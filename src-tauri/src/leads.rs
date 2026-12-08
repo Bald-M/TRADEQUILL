@@ -266,6 +266,8 @@ pub struct SearchView {
     pub retrieved_at: String,
     pub groups: Vec<ResultGroup>,
     pub omitted_results: usize,
+    /// Results removed because they contain an exclusion word (see `excluded_by`).
+    pub excluded_results: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -302,6 +304,7 @@ struct HeldSearch {
     retrieved_at: String,
     results: Vec<SearchResult>,
     omitted_results: usize,
+    excluded_results: usize,
 }
 
 static NEXT_SEARCH: AtomicI64 = AtomicI64::new(1);
@@ -662,6 +665,7 @@ fn search_view(conn: &Connection, search: HeldSearch) -> Result<SearchView, Stri
         retrieved_at,
         results,
         omitted_results,
+        excluded_results,
     } = search;
     let people = customers(conn)?;
     // Keep the search engine's order: groups appear where their first result appeared.
@@ -707,22 +711,53 @@ fn search_view(conn: &Connection, search: HeldSearch) -> Result<SearchView, Stri
         retrieved_at,
         groups,
         omitted_results,
+        excluded_results,
+    })
+}
+
+/// Whether a result's title, link host or summary contains an exclusion word.
+///
+/// Search engines do not reliably honour `-"word"` (Brave returned Amazon and eBay pages
+/// for `-"amazon" -"ebay"` on 2026-12-08), so the platform applies the exclusions itself.
+/// Matching is case-insensitive on the summary text without markup; the page is never fetched.
+fn excluded_by(result: &SearchResult, exclusions: &[String]) -> bool {
+    let host = url::Url::parse(&result.url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_lowercase))
+        .unwrap_or_default();
+    let fields = [
+        evaluation::plain_text(&result.title).to_lowercase(),
+        host,
+        evaluation::plain_text(&result.description).to_lowercase(),
+    ];
+    exclusions.iter().any(|word| {
+        // Same form as the word in the query: quotes removed, surrounding space trimmed.
+        let word = word.replace('"', "").trim().to_lowercase();
+        !word.is_empty() && fields.iter().any(|field| field.contains(&word))
     })
 }
 
 /// Holds a finished search in memory and returns it with duplicate checks.
+/// Results containing an exclusion word are dropped here and only counted.
 pub fn record_search(
     dir: PathBuf,
     criteria: Criteria,
     query: String,
     report: SearchReport,
 ) -> Result<SearchView, String> {
+    let total = report.results.len();
+    let results: Vec<SearchResult> = report
+        .results
+        .into_iter()
+        .filter(|result| !excluded_by(result, &criteria.exclusions))
+        .collect();
     let search = HeldSearch {
         id: NEXT_SEARCH.fetch_add(1, Ordering::Relaxed),
+        excluded_results: total - results.len(),
         criteria,
         query,
         retrieved_at: report.retrieved_at,
-        results: report.results,
+        results,
         omitted_results: report.omitted_results,
     };
     let view = search_view(&open(dir.clone())?, search.clone())?;

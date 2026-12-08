@@ -115,6 +115,81 @@ fn groups_results_by_site_and_keeps_search_order() {
 }
 
 #[test]
+fn drops_results_containing_an_exclusion_word_and_counts_them() {
+    let dir = setup();
+    let mut target = criteria();
+    target.exclusions = vec!["Amazon".into(), "\"eBay\"".into(), "used flask".into()];
+    let summary = |title: &str, url: &str, description: &str| SearchResult {
+        title: title.into(),
+        url: url.into(),
+        description: description.into(),
+    };
+    let view = record_search(
+        dir.path().to_path_buf(),
+        target,
+        "q".into(),
+        report(vec![
+            // The search engine ignored `-"amazon"` and `-"ebay"`.
+            summary("Thermos flasks", "https://www.amazon.de/dp/1", "Buy now"),
+            summary("Flask deals", "https://www.ebay.com/itm/2", "Great prices"),
+            // Case-insensitive in the title, across markup in the summary.
+            summary("AMAZON seller list", "https://lists.de/", "Sellers"),
+            summary(
+                "Alpha",
+                "https://alpha.de/",
+                "<b>Used</b> <b>flask</b> trade",
+            ),
+            // Kept: no field contains a word, even though the path mentions one.
+            summary(
+                "Alpha Trading GmbH",
+                "https://alpha-trading.de/amazon",
+                "Importer",
+            ),
+            summary("Beta Import", "https://beta-import.de/", "Flask importer"),
+        ]),
+    )
+    .unwrap();
+    let domains: Vec<&str> = view.groups.iter().map(|g| g.domain.as_str()).collect();
+    assert_eq!(domains, ["alpha-trading.de", "beta-import.de"]);
+    assert_eq!(view.excluded_results, 4);
+    // Results the search service left out are counted separately.
+    assert_eq!(view.omitted_results, 2);
+    // Reopening the search shows the same filtered results and counts.
+    let again = get_search(dir.path().to_path_buf(), view.id).unwrap();
+    assert_eq!(again.groups.len(), 2);
+    assert_eq!(again.excluded_results, 4);
+    let listed = list_searches(dir.path().to_path_buf()).unwrap();
+    assert_eq!(listed.iter().find(|s| s.id == view.id).unwrap().domains, 2);
+}
+
+#[test]
+fn matches_exclusions_in_title_host_or_summary_only() {
+    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    let hit = |title: &str, url: &str, description: &str, list: &[&str]| {
+        excluded_by(
+            &SearchResult {
+                title: title.into(),
+                url: url.into(),
+                description: description.into(),
+            },
+            &words(list),
+        )
+    };
+    assert!(hit("x", "https://shop.EBAY.co.uk/a", "y", &["ebay"]));
+    assert!(hit("Über Thermos", "https://a.de/", "y", &["über"]));
+    assert!(hit("x", "https://a.de/", "Sold on Amazon", &["amazon"]));
+    assert!(!hit(
+        "x",
+        "https://a.de/amazon?q=ebay",
+        "y",
+        &["amazon", "ebay"]
+    ));
+    // Words that are empty once quotes and spaces go never match everything.
+    assert!(!hit("x", "https://a.de/", "y", &["\"\"", "  "]));
+    assert!(!hit("x", "https://a.de/", "y", &[]));
+}
+
+#[test]
 fn flags_possible_existing_customers_with_reasons_but_never_merges() {
     let dir = setup();
     customer(

@@ -94,6 +94,7 @@ const result: leads.LeadSearch = {
   query: '"vacuum flask" importer Germany',
   retrievedAt: "2026-11-30T03:00:00Z",
   omittedResults: 1,
+  excludedResults: 0,
   groups: [
     {
       domain: "alpha-trading.de",
@@ -184,6 +185,24 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
       "客户邮箱域名 alpha-trading.de 与网站一致",
     );
     expect(screen.getByText(/另有 1 条结果/)).toBeVisible();
+    expect(screen.queryByText(/含排除词/)).not.toBeInTheDocument();
+  });
+
+  it("counts results removed for exclusion words beside the omitted ones", async () => {
+    vi.mocked(leads.searchLeads).mockResolvedValue({
+      ...result,
+      omittedResults: 0,
+      excludedResults: 14,
+    });
+    render(<LeadWorkspace />);
+    await userEvent.type(screen.getByLabelText("产品或服务"), "flask");
+    await userEvent.click(screen.getByRole("button", { name: "生成搜索语句" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "搜索公开企业" }),
+    );
+    expect(await screen.findByText("搜索结果 · 1 个网站")).toBeVisible();
+    expect(screen.getByText(/另有 14 条结果含排除词，已去掉/)).toBeVisible();
+    expect(screen.queryByText(/不安全或超出上限/)).not.toBeInTheDocument();
   });
 
   it("fills the form from a described request only when adopted, and never searches", async () => {
