@@ -2,10 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   BookOpen,
+  Bot,
   BriefcaseBusiness,
   Check,
   ChevronRight,
   CircleAlert,
+  CircleHelp,
   CircleCheck,
   Database,
   Feather,
@@ -37,9 +39,11 @@ import { emptyConversation, rememberConversation } from "@/lib/conversation";
 import { FollowUpWorkspace } from "@/components/business/FollowUpWorkspace";
 import { CatalogWorkspace } from "@/components/catalog/CatalogWorkspace";
 import { AiSettingsCard } from "@/components/settings/AiSettingsCard";
+import { ChatWorkspace } from "@/components/chat/ChatWorkspace";
 import { BackupWorkspace } from "@/components/backup/BackupWorkspace";
 import { SafetyBackupsCard } from "@/components/backup/SafetyBackupsCard";
 import { SearchSettingsCard } from "@/components/settings/SearchSettingsCard";
+import { AgentAccessCard } from "@/components/settings/AgentAccessCard";
 import {
   UnsavedChangesProvider,
   useGuardedNavigation,
@@ -47,6 +51,7 @@ import {
 } from "@/components/ui/unsaved-changes";
 import { useTheme } from "@/hooks/use-theme";
 import { useDailyReminder } from "@/hooks/use-daily-reminder";
+import { ProductTour, useProductTour } from "@/components/tour/ProductTour";
 import {
   getBusinessSnapshot,
   taskBucket,
@@ -67,12 +72,14 @@ import {
   type CommerceRoute,
 } from "@/lib/commerce";
 import "./App.css";
+import { version } from "../package.json";
 
 const workspacePages = [
   { id: "overview", label: "工作台", icon: LayoutDashboard },
   { id: "customers", label: "客户管理", icon: Users },
   { id: "business", label: "业务管理", icon: BriefcaseBusiness },
   { id: "catalog", label: "产品与知识库", icon: BookOpen },
+  { id: "chat", label: "AI 对话", icon: Bot },
 ] as const;
 const systemPages = [
   { id: "data", label: "数据管理", icon: FolderArchive },
@@ -112,6 +119,8 @@ function Workspace() {
     if (next !== page) guard(() => setPageNow(next));
   };
   const [storage, setStorage] = useState<StorageState>({ kind: "loading" });
+  const [chatOpened, setChatOpened] = useState(false);
+  if (page === "chat" && !chatOpened) setChatOpened(true);
   const [business, setBusiness] = useState<BusinessState>({ kind: "idle" });
   const [attempt, setAttempt] = useState(0);
   const [backupBusy, setBackupBusy] = useState(false);
@@ -164,6 +173,7 @@ function Workspace() {
   };
 
   const { dark, toggleTheme } = useTheme();
+  const tour = useProductTour();
   const activePage = pages.find((item) => item.id === page)!;
   const amazonPage = amazonPages.find((item) => item.id === page);
   const workspaceBusy =
@@ -321,6 +331,7 @@ function Workspace() {
           {navGroups.map((group) => (
             <div
               key={group.id}
+              data-tour={`nav-${group.id}`}
               role="group"
               aria-labelledby={`nav-${group.id}`}
               className="space-y-1"
@@ -334,6 +345,7 @@ function Workspace() {
               {group.pages.map(({ id, label, icon: Icon }) => (
                 <Button
                   key={id}
+                  data-tour={`nav-${id}`}
                   variant={page === id ? "secondary" : "ghost"}
                   className="h-11 w-full justify-start gap-3"
                   aria-current={page === id ? "page" : undefined}
@@ -364,7 +376,7 @@ function Workspace() {
             </p>
           </div>
           <p className="pb-1 text-xs text-muted-foreground">
-            TradeQuill <span className="float-right">v0.1.0</span>
+            TradeQuill <span className="float-right">v{version}</span>
           </p>
         </div>
       </aside>
@@ -391,9 +403,19 @@ function Workspace() {
             <span>{activePage.label}</span>
           </div>
           <div className="flex items-center gap-3">
-            <Badge variant="outline">
+            <Badge variant="outline" data-tour="header-status">
               {amazonPage ? "未连接团队" : "本地模式"}
             </Badge>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="功能导览"
+              title="功能导览"
+              data-tour="tour-trigger"
+              onClick={tour.start}
+            >
+              <CircleHelp aria-hidden="true" />
+            </Button>
             <Button
               variant="ghost"
               size="icon"
@@ -428,11 +450,15 @@ function Workspace() {
                     ? "维护产品、供应商、报价、订单与经营测算，安排后续跟进。"
                     : page === "catalog"
                       ? "维护产品档案、确认资料并在本机检索，整理竞品对比。公开搜索和 AI 均为可选，默认关闭。"
-                      : amazonPage
-                        ? page === "ops-overview"
-                          ? "每一步里，人、Agent、平台和数据源各自负责什么。"
-                          : "亚马逊运营模块的规划页面。"
-                        : "一个专注、轻量的本地外贸工作空间。"}
+                      : page === "chat"
+                        ? "向已配置的模型临时提问、改写或整理思路。只发送你输入的内容和本会话历史，记录只存本机。"
+                        : amazonPage
+                          ? page === "ops-overview"
+                            ? "每一步里，人、Agent、平台和数据源各自负责什么。"
+                            : page === "ops-agents"
+                              ? "外部 Agent 经本机 MCP 服务接入，平台连接卖家精灵。"
+                              : "亚马逊运营模块的规划页面。"
+                          : "一个专注、轻量的本地外贸工作空间。"}
             </p>
           </div>
 
@@ -760,9 +786,22 @@ function Workspace() {
             <CatalogWorkspace />
           )}
 
+          {/* Kept mounted once opened, so a reply keeps streaming while other pages are used. */}
+          {chatOpened && storage.kind === "ready" && (
+            <div hidden={page !== "chat"}>
+              <ChatWorkspace
+                key={attempt}
+                active={page === "chat"}
+                onOpenSettings={() => setPage("settings")}
+              />
+            </div>
+          )}
+
           {page === "ops-overview" && <AmazonOpsOverview />}
 
-          {amazonPage && page !== "ops-overview" && (
+          {page === "ops-agents" && <AgentAccessCard />}
+
+          {amazonPage && page !== "ops-overview" && page !== "ops-agents" && (
             <Card className="shadow-none">
               <CardHeader>
                 <CardTitle>{amazonPage.label}尚未实现</CardTitle>
@@ -796,6 +835,17 @@ function Workspace() {
                   <span className="text-sm">外观</span>
                   <Button variant="outline" onClick={toggleTheme}>
                     {dark ? "切换浅色" : "切换深色"}
+                  </Button>
+                </div>
+                <div className="flex items-center justify-between gap-6">
+                  <div>
+                    <span className="text-sm">功能导览</span>
+                    <p className="mt-1 text-sm text-muted-foreground">
+                      逐步介绍各区域的用途，首次启动时自动出现。
+                    </p>
+                  </div>
+                  <Button variant="outline" onClick={tour.start}>
+                    重新查看
                   </Button>
                 </div>
                 <Separator />
@@ -914,6 +964,7 @@ function Workspace() {
           )}
         </main>
       </div>
+      {tour.open && <ProductTour onClose={tour.finish} />}
     </div>
   );
 }

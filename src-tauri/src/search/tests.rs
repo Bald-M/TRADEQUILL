@@ -25,7 +25,14 @@ impl SecretStore for MemoryStore {
 }
 
 fn configured(dir: &Path) -> MemoryStore {
-    save_settings(dir, SearchSettings { enabled: true }).unwrap();
+    save_settings(
+        dir,
+        SearchSettings {
+            enabled: true,
+            read_pages: false,
+        },
+    )
+    .unwrap();
     let store = MemoryStore::default();
     set_credential(&store, "search-test-secret").unwrap();
     store
@@ -69,7 +76,14 @@ fn defaults_closed_and_stores_only_nonsecret_settings() {
         .err()
         .unwrap()
         .contains("未启用"));
-    save_settings(dir.path(), SearchSettings { enabled: true }).unwrap();
+    save_settings(
+        dir.path(),
+        SearchSettings {
+            enabled: true,
+            read_pages: false,
+        },
+    )
+    .unwrap();
     assert!(runtime
         .prepare(dir.path(), &store)
         .err()
@@ -240,7 +254,15 @@ fn disabling_and_clearing_credentials_cancel_even_prepared_requests() {
         .contains("未启用"));
 
     runtime
-        .update(|| save_settings(dir.path(), SearchSettings { enabled: true }))
+        .update(|| {
+            save_settings(
+                dir.path(),
+                SearchSettings {
+                    enabled: true,
+                    read_pages: false,
+                },
+            )
+        })
         .unwrap();
     let old = runtime.prepare(dir.path(), &store).unwrap();
     runtime.update(|| clear_credential(&store)).unwrap();

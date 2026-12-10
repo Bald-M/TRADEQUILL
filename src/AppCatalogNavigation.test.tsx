@@ -145,6 +145,8 @@ vi.mock("@/lib/commerce", async (importOriginal) => {
 });
 afterEach(cleanup);
 beforeEach(() => {
+  // Skip the first-launch tour; ProductTour.test.tsx covers it.
+  localStorage.setItem("tradequill-tour", "done");
   vi.clearAllMocks();
   vi.mocked(getCommerceSnapshot).mockResolvedValue({
     products: [],

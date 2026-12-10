@@ -1,6 +1,6 @@
 [package]
 name = "tradequill"
-version = "0.1.0"
+version = "0.0.1"
 description = "TradeQuill local-first trade workspace"
 edition = "2021"
 
@@ -31,14 +31,26 @@ tauri-plugin-dialog = "=2.7.1"
 tempfile = "3"
 pdf-extract = "0.12"
 sha2 = "0.10"
+subtle = "2.6"
+base64 = "0.22"
+getrandom = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
-tokio = { version = "1", features = ["macros", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+html5ever = "0.38"
+encoding_rs = "0.8"
 url = "2"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 unicode-normalization = "0.1"
 fs2 = "0.4"
 tauri-plugin-clipboard-manager = "=2.3.2"
+uuid = { version = "1", features = ["v7"] }
+rmcp = { version = "3.12", default-features = false, features = ["server", "macros", "transport-streamable-http-server", "client", "transport-streamable-http-client-reqwest"] }
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
+http = "1"
+http-body-util = "0.1"
+tokio-util = "0.7"
 
 
 [workspace]

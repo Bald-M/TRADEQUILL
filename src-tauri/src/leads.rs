@@ -4,23 +4,33 @@
 //! Search results are search-engine summaries only. Result pages are never fetched,
 //! candidates never become customers automatically. An optional model may only fill the
 //! search conditions (see `ai::generation::lead_query`); the query is always built here.
+//!
+//! The search service is used without result-storage rights (#17): results live in this
+//! process only, are never written to SQLite and are gone after a restart. A saved
+//! candidate keeps the user-confirmed name, its domain, the search target and the sources
+//! the user verified and entered by hand.
 
 pub mod evaluation;
 
 use crate::search::{SearchReport, SearchResult, WebQuery};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicI64, Ordering},
+        Mutex,
+    },
+};
 
 /// Brave returns at most 20 web results per request.
 const RESULTS_PER_SEARCH: usize = 20;
-/// Search snapshots are a cache; saved candidates keep their own evidence copy.
-const KEPT_SEARCHES: i64 = 30;
+/// Searches held in memory per workspace; older ones are dropped.
+const KEPT_SEARCHES: usize = 30;
 const MAX_CANDIDATES: i64 = 2000;
 const MAX_EXCLUSIONS: usize = 10;
 const MAX_QUERY_CHARS: usize = 300;
-/// Sources returned per candidate in lists; the rest stay stored.
-const LISTED_EVIDENCE: usize = 3;
 
 /// Countries Brave Search accepts as a `country` filter. 【建议】首批范围，可扩充。
 pub const COUNTRIES: [(&str, &str); 28] = [
@@ -210,8 +220,8 @@ impl CandidateStatus {
     }
 }
 
-/// One source kept as evidence: a search-result line with the time it was found, or a
-/// source the user added by hand (`manual`; `retrieved_at` is the day they saw it).
+/// One source the user verified and added by hand (`retrieved_at` is the day they saw it).
+/// `manual` is always true for stored sources: search results are never kept.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Evidence {
@@ -234,6 +244,8 @@ pub struct ResultGroup {
     pub pool: Option<PoolState>,
     /// A platform or directory site: listed, but not savable as one company.
     pub directory: bool,
+    /// Starting value for the name the user confirms: the first title as plain text.
+    pub suggested_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -241,6 +253,8 @@ pub struct ResultGroup {
 pub struct PoolState {
     pub candidate_id: i64,
     pub status: CandidateStatus,
+    /// Lead name; equal to the domain while no name has been confirmed.
+    pub name: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -270,27 +284,54 @@ pub struct Candidate {
     pub domain: String,
     pub name: String,
     pub status: CandidateStatus,
-    /// The newest few search sources, newest first; `evidence_count` is the full number kept.
-    pub evidence: Vec<Evidence>,
-    pub evidence_count: usize,
     /// Every source the user added by hand, newest first.
     pub manual_sources: Vec<Evidence>,
     pub customer_matches: Vec<CustomerMatch>,
+    /// Target of the search the lead was last saved from; evaluation targets are separate.
+    pub search_profile: Option<Criteria>,
     pub created_at: String,
     pub updated_at: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct StoredResults {
-    results: Vec<StoredResult>,
+/// One finished search, held in memory only.
+#[derive(Debug, Clone)]
+struct HeldSearch {
+    id: i64,
+    criteria: Criteria,
+    query: String,
+    retrieved_at: String,
+    results: Vec<SearchResult>,
     omitted_results: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct StoredResult {
-    title: String,
-    url: String,
-    description: String,
+static NEXT_SEARCH: AtomicI64 = AtomicI64::new(1);
+/// Newest last, per workspace directory.
+static SEARCHES: Mutex<Vec<(PathBuf, HeldSearch)>> = Mutex::new(Vec::new());
+
+fn held_searches() -> std::sync::MutexGuard<'static, Vec<(PathBuf, HeldSearch)>> {
+    SEARCHES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn hold(dir: &Path, search: HeldSearch) {
+    let mut held = held_searches();
+    held.push((dir.to_path_buf(), search));
+    let mine = held.iter().filter(|(d, _)| d == dir).count();
+    let mut excess = mine.saturating_sub(KEPT_SEARCHES);
+    held.retain(|(d, _)| {
+        let drop = d == dir && excess > 0;
+        excess -= usize::from(drop);
+        !drop
+    });
+}
+
+fn held(dir: &Path, id: i64) -> Result<HeldSearch, String> {
+    held_searches()
+        .iter()
+        .find(|(d, s)| d == dir && s.id == id)
+        .map(|(_, s)| s.clone())
+        .ok_or_else(|| "搜索结果只在本次运行中临时显示，已不可用，请重新搜索。".to_string())
 }
 
 pub(crate) fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
@@ -311,6 +352,72 @@ pub(crate) fn migrate(tx: &Transaction<'_>) -> rusqlite::Result<()> {
             created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
             updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
          );",
+    )
+}
+
+/// schema 14: search results are no longer stored (#17). Saved searches are dropped, each
+/// lead keeps the target of the newest search that found it, and only hand-added sources
+/// stay. Evaluations citing search results and model briefs built from them are removed;
+/// candidates, hand-added sources, reviews and customer links are kept.
+pub(crate) fn migrate_without_search_results(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch("ALTER TABLE lead_candidates ADD COLUMN search_profile TEXT;")?;
+    let mut profiles: BTreeMap<String, String> = BTreeMap::new();
+    {
+        let mut statement =
+            tx.prepare("SELECT criteria,results FROM lead_searches ORDER BY id DESC")?;
+        let rows =
+            statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (criteria, results) = row?;
+            let Some(criteria) = serde_json::from_str::<Criteria>(&criteria)
+                .ok()
+                .and_then(|c| normalize_criteria(c).ok())
+                .and_then(|c| serde_json::to_string(&c).ok())
+            else {
+                continue;
+            };
+            let urls = serde_json::from_str::<serde_json::Value>(&results)
+                .ok()
+                .and_then(|v| v.get("results").and_then(|r| r.as_array()).cloned())
+                .unwrap_or_default();
+            for url in urls
+                .iter()
+                .filter_map(|r| r.get("url").and_then(|u| u.as_str()))
+            {
+                if let Some(domain) = domain_of(url) {
+                    profiles.entry(domain).or_insert_with(|| criteria.clone());
+                }
+            }
+        }
+    }
+    let candidates: Vec<(i64, String, String)> = tx
+        .prepare("SELECT id,domain,evidence FROM lead_candidates")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, domain, evidence) in candidates {
+        let all: Vec<serde_json::Value> = serde_json::from_str(&evidence).unwrap_or_default();
+        let had_search = all
+            .iter()
+            .any(|e| e.get("manual").and_then(|m| m.as_bool()) != Some(true));
+        let kept: Vec<&serde_json::Value> = all
+            .iter()
+            .filter(|e| e.get("manual").and_then(|m| m.as_bool()) == Some(true))
+            .collect();
+        tx.execute(
+            "UPDATE lead_candidates SET evidence=?1,search_profile=?2 WHERE id=?3",
+            params![
+                serde_json::to_string(&kept).unwrap_or_else(|_| "[]".into()),
+                profiles.get(&domain),
+                id
+            ],
+        )?;
+        if had_search {
+            tx.execute("DELETE FROM lead_evaluations WHERE candidate_id=?1", [id])?;
+        }
+    }
+    tx.execute_batch(
+        "DELETE FROM lead_briefs;
+         DROP TABLE lead_searches;",
     )
 }
 
@@ -428,7 +535,7 @@ pub(crate) fn is_directory(url: &str) -> bool {
 }
 
 /// One company site is one candidate, whichever subdomain the result came from.
-fn domain_of(url: &str) -> Option<String> {
+pub(crate) fn domain_of(url: &str) -> Option<String> {
     Some(registrable(url::Url::parse(url).ok()?.host_str()?))
 }
 
@@ -505,7 +612,7 @@ fn matches(customers: &[CustomerRow], domain: &str, titles: &[&str]) -> Vec<Cust
                         .iter()
                         .any(|t| format!(" {t} ").contains(&format!(" {name} ")))
                 {
-                    reasons.push(format!("{field}「{value}」出现在搜索结果标题中"));
+                    reasons.push(format!("{field}「{value}」出现在搜索结果标题或线索名称中"));
                 }
             }
             (!reasons.is_empty()).then(|| CustomerMatch {
@@ -523,12 +630,13 @@ fn matches(customers: &[CustomerRow], domain: &str, titles: &[&str]) -> Vec<Cust
 
 fn pool_state(conn: &Connection, domain: &str) -> Result<Option<PoolState>, String> {
     conn.query_row(
-        "SELECT id,status FROM lead_candidates WHERE domain=?1",
+        "SELECT id,status,name FROM lead_candidates WHERE domain=?1",
         [domain],
         |r| {
             Ok(PoolState {
                 candidate_id: r.get(0)?,
                 status: CandidateStatus::parse(&r.get::<_, String>(1)?),
+                name: r.get(2)?,
             })
         },
     )
@@ -536,8 +644,8 @@ fn pool_state(conn: &Connection, domain: &str) -> Result<Option<PoolState>, Stri
     .map_err(db_error)
 }
 
-fn grouped(results: &[StoredResult]) -> BTreeMap<String, Vec<StoredResult>> {
-    let mut groups: BTreeMap<String, Vec<StoredResult>> = BTreeMap::new();
+fn grouped(results: &[SearchResult]) -> BTreeMap<String, Vec<SearchResult>> {
+    let mut groups: BTreeMap<String, Vec<SearchResult>> = BTreeMap::new();
     for result in results {
         if let Some(domain) = domain_of(&result.url) {
             groups.entry(domain).or_default().push(result.clone());
@@ -546,48 +654,48 @@ fn grouped(results: &[StoredResult]) -> BTreeMap<String, Vec<StoredResult>> {
     groups
 }
 
-fn search_view(conn: &Connection, id: i64) -> Result<SearchView, String> {
-    let (criteria, query, retrieved_at, results): (String, String, String, String) = conn
-        .query_row(
-            "SELECT criteria,query,retrieved_at,results FROM lead_searches WHERE id=?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .optional()
-        .map_err(db_error)?
-        .ok_or("这次搜索记录已被清理，请重新搜索。")?;
-    let criteria: Criteria =
-        serde_json::from_str(&criteria).map_err(|_| "搜索记录已损坏。".to_string())?;
-    let stored: StoredResults =
-        serde_json::from_str(&results).map_err(|_| "搜索记录已损坏。".to_string())?;
+fn search_view(conn: &Connection, search: HeldSearch) -> Result<SearchView, String> {
+    let HeldSearch {
+        id,
+        criteria,
+        query,
+        retrieved_at,
+        results,
+        omitted_results,
+    } = search;
     let people = customers(conn)?;
     // Keep the search engine's order: groups appear where their first result appeared.
     let mut order: Vec<String> = Vec::new();
-    for result in &stored.results {
+    for result in &results {
         if let Some(domain) = domain_of(&result.url) {
             if !order.contains(&domain) {
                 order.push(domain);
             }
         }
     }
-    let mut map = grouped(&stored.results);
+    let mut map = grouped(&results);
     let groups = order
         .into_iter()
         .map(|domain| {
             let rows = map.remove(&domain).unwrap_or_default();
             let titles: Vec<&str> = rows.iter().map(|r| r.title.as_str()).collect();
+            let suggested: String = rows
+                .first()
+                .map(|r| evaluation::plain_text(&r.title))
+                .unwrap_or_default()
+                .chars()
+                .take(120)
+                .collect();
             Ok(ResultGroup {
                 customer_matches: matches(&people, &domain, &titles),
+                suggested_name: if suggested.trim().is_empty() {
+                    domain.clone()
+                } else {
+                    suggested.trim().to_string()
+                },
                 pool: pool_state(conn, &domain)?,
                 directory: DIRECTORIES.contains(&domain.as_str()),
-                results: rows
-                    .into_iter()
-                    .map(|r| SearchResult {
-                        title: r.title,
-                        url: r.url,
-                        description: r.description,
-                    })
-                    .collect(),
+                results: rows,
                 domain,
             })
         })
@@ -598,96 +706,63 @@ fn search_view(conn: &Connection, id: i64) -> Result<SearchView, String> {
         query,
         retrieved_at,
         groups,
-        omitted_results: stored.omitted_results,
+        omitted_results,
     })
 }
 
-/// Stores a finished search as a snapshot and returns it with duplicate checks.
+/// Holds a finished search in memory and returns it with duplicate checks.
 pub fn record_search(
     dir: PathBuf,
     criteria: Criteria,
     query: String,
     report: SearchReport,
 ) -> Result<SearchView, String> {
-    let stored = StoredResults {
-        results: report
-            .results
-            .into_iter()
-            .map(|r| StoredResult {
-                title: r.title,
-                url: r.url,
-                description: r.description,
-            })
-            .collect(),
+    let search = HeldSearch {
+        id: NEXT_SEARCH.fetch_add(1, Ordering::Relaxed),
+        criteria,
+        query,
+        retrieved_at: report.retrieved_at,
+        results: report.results,
         omitted_results: report.omitted_results,
     };
-    let mut conn = open(dir)?;
-    let tx = conn.transaction().map_err(db_error)?;
-    tx.execute(
-        "INSERT INTO lead_searches(criteria,query,retrieved_at,results) VALUES(?1,?2,?3,?4)",
-        params![
-            serde_json::to_string(&criteria).map_err(|_| "无法保存搜索记录。")?,
-            query,
-            report.retrieved_at,
-            serde_json::to_string(&stored).map_err(|_| "无法保存搜索记录。")?,
-        ],
-    )
-    .map_err(db_error)?;
-    let id = tx.last_insert_rowid();
-    tx.execute(
-        "DELETE FROM lead_searches WHERE id NOT IN
-         (SELECT id FROM lead_searches ORDER BY id DESC LIMIT ?1)",
-        [KEPT_SEARCHES],
-    )
-    .map_err(db_error)?;
-    let view = search_view(&tx, id)?;
-    tx.commit().map_err(db_error)?;
+    let view = search_view(&open(dir.clone())?, search.clone())?;
+    hold(&dir, search);
     Ok(view)
 }
 
+/// Searches of this run, newest first; nothing survives a restart.
 pub fn list_searches(dir: PathBuf) -> Result<Vec<SearchSummary>, String> {
-    let conn = open(dir)?;
-    let rows = conn
-        .prepare("SELECT id,query,retrieved_at,results FROM lead_searches ORDER BY id DESC")
-        .map_err(db_error)?
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-            ))
-        })
-        .map_err(db_error)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(db_error)?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, query, retrieved_at, results)| SearchSummary {
-            id,
-            query,
-            retrieved_at,
-            domains: serde_json::from_str::<StoredResults>(&results)
-                .map(|s| grouped(&s.results).len())
-                .unwrap_or(0),
+    Ok(held_searches()
+        .iter()
+        .rev()
+        .filter(|(d, _)| *d == dir)
+        .map(|(_, s)| SearchSummary {
+            id: s.id,
+            query: s.query.clone(),
+            retrieved_at: s.retrieved_at.clone(),
+            domains: grouped(&s.results).len(),
         })
         .collect())
 }
 
 pub fn get_search(dir: PathBuf, id: i64) -> Result<SearchView, String> {
-    search_view(&open(dir)?, id)
+    let search = held(&dir, id)?;
+    search_view(&open(dir)?, search)
 }
 
-/// Saves or ignores one domain from a search. Evidence accumulates; status is the user's.
+/// Saves or ignores one domain from a search. Only the user-confirmed name, the domain
+/// and the search target are written; the search results themselves are not.
 pub fn mark_candidate(
     dir: PathBuf,
     search_id: i64,
     domain: String,
     status: CandidateStatus,
+    name: Option<String>,
 ) -> Result<Candidate, String> {
+    let search = held(&dir, search_id)?;
     let mut conn = open(dir)?;
     let tx = conn.transaction().map_err(db_error)?;
-    let view = search_view(&tx, search_id)?;
+    let view = search_view(&tx, search)?;
     let group = view
         .groups
         .iter()
@@ -698,54 +773,28 @@ pub fn mark_candidate(
             "这是平台或目录网站，不能作为单个企业保存；请从具体企业的官网结果保存。".into(),
         );
     }
-    let fresh: Vec<Evidence> = group
-        .results
-        .iter()
-        .map(|r| Evidence {
-            title: r.title.clone(),
-            url: r.url.clone(),
-            description: r.description.clone(),
-            retrieved_at: view.retrieved_at.clone(),
-            query: view.query.clone(),
-            manual: false,
-        })
-        .collect();
-    let existing: Option<(i64, String)> = tx
-        .query_row(
-            "SELECT id,evidence FROM lead_candidates WHERE domain=?1",
-            [&domain],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(db_error)?;
-    let id = match existing {
-        Some((id, evidence)) => {
-            let mut evidence: Vec<Evidence> = serde_json::from_str(&evidence)
-                .map_err(|_| "线索的来源记录已损坏，未做修改。".to_string())?;
-            for item in fresh {
-                if !evidence.iter().any(|e| !e.manual && e.url == item.url) {
-                    evidence.push(item);
-                }
-            }
-            // Keep the newest 50 search sources; what the user added by hand stays.
-            let found = evidence.iter().filter(|e| !e.manual).count();
-            let mut excess = found.saturating_sub(50);
-            evidence.retain(|e| {
-                let drop = !e.manual && excess > 0;
-                excess -= usize::from(drop);
-                !drop
-            });
+    let profile = serde_json::to_string(&normalize_criteria(view.criteria.clone())?)
+        .map_err(|_| "无法保存线索。")?;
+    let id = match group.pool.clone() {
+        // Ignoring keeps the target the lead was saved with; saving takes this search's.
+        Some(pool) if status == CandidateStatus::Ignored => {
             tx.execute(
-                "UPDATE lead_candidates SET status=?1,evidence=?2,
-                 updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?3",
-                params![
-                    status.as_str(),
-                    serde_json::to_string(&evidence).map_err(|_| "无法保存线索。")?,
-                    id
-                ],
+                "UPDATE lead_candidates SET status=?1,
+                 updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?2",
+                params![status.as_str(), pool.candidate_id],
             )
             .map_err(db_error)?;
-            id
+            pool.candidate_id
+        }
+        Some(pool) => {
+            let name = confirmed_name(pool.name, &domain, name)?;
+            tx.execute(
+                "UPDATE lead_candidates SET status=?1,search_profile=?2,name=?3,
+                 updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?4",
+                params![status.as_str(), profile, name, pool.candidate_id],
+            )
+            .map_err(db_error)?;
+            pool.candidate_id
         }
         None => {
             let count: i64 = tx
@@ -754,15 +803,15 @@ pub fn mark_candidate(
             if count >= MAX_CANDIDATES {
                 return Err("线索池已达 2000 个上限，请先整理不需要的线索。".into());
             }
-            let name: String = group.results[0].title.chars().take(120).collect();
+            let name = match (name, status) {
+                (Some(name), _) => clean(&name, "企业名称", 120, true)?,
+                (None, CandidateStatus::Ignored) => domain.clone(),
+                (None, CandidateStatus::Saved) => return Err("请先确认企业名称。".into()),
+            };
             tx.execute(
-                "INSERT INTO lead_candidates(domain,name,status,evidence) VALUES(?1,?2,?3,?4)",
-                params![
-                    domain,
-                    name,
-                    status.as_str(),
-                    serde_json::to_string(&fresh).map_err(|_| "无法保存线索。")?
-                ],
+                "INSERT INTO lead_candidates(domain,name,status,evidence,search_profile)
+                 VALUES(?1,?2,?3,'[]',?4)",
+                params![domain, name, status.as_str(), profile],
             )
             .map_err(db_error)?;
             tx.last_insert_rowid()
@@ -773,57 +822,79 @@ pub fn mark_candidate(
     Ok(candidate)
 }
 
+/// A site first ignored is named after its domain; saving it needs a name the user
+/// confirms. A name already confirmed is kept.
+fn confirmed_name(stored: String, domain: &str, name: Option<String>) -> Result<String, String> {
+    match name {
+        _ if stored != domain => Ok(stored),
+        Some(name) => clean(&name, "企业名称", 120, true),
+        None => Err("请先确认企业名称。".into()),
+    }
+}
+
 pub fn set_candidate_status(
     dir: PathBuf,
     id: i64,
     status: CandidateStatus,
+    name: Option<String>,
 ) -> Result<Candidate, String> {
     let conn = open(dir)?;
-    let changed = conn
-        .execute(
-            "UPDATE lead_candidates SET status=?1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
-             WHERE id=?2",
-            params![status.as_str(), id],
+    let (stored, domain): (String, String) = conn
+        .query_row(
+            "SELECT name,domain FROM lead_candidates WHERE id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .map_err(db_error)?;
-    if changed == 0 {
-        return Err("线索不存在，请刷新。".into());
-    }
+        .optional()
+        .map_err(db_error)?
+        .ok_or("线索不存在，请刷新。")?;
+    let name = match status {
+        CandidateStatus::Saved => confirmed_name(stored, &domain, name)?,
+        CandidateStatus::Ignored => stored,
+    };
+    conn.execute(
+        "UPDATE lead_candidates SET status=?1,name=?2,
+         updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?3",
+        params![status.as_str(), name, id],
+    )
+    .map_err(db_error)?;
     read_candidate(&conn, id)
 }
 
 fn read_candidate(conn: &Connection, id: i64) -> Result<Candidate, String> {
     let people = customers(conn)?;
     conn.query_row(
-        "SELECT id,domain,name,status,evidence,created_at,updated_at FROM lead_candidates WHERE id=?1",
+        "SELECT id,domain,name,status,evidence,created_at,updated_at,search_profile
+         FROM lead_candidates WHERE id=?1",
         [id],
         |r| candidate_row(r, &people),
     )
     .optional()
     .map_err(db_error)?
-    .ok_or_else(|| "线索不存在，请刷新。".into())
+    .ok_or_else(|| "线索不存在，请刷新。".to_string())
 }
 
 fn candidate_row(r: &rusqlite::Row<'_>, people: &[CustomerRow]) -> rusqlite::Result<Candidate> {
     let domain: String = r.get(1)?;
-    let mut all: Vec<Evidence> = serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default();
-    all.reverse();
-    let (manual_sources, mut evidence): (Vec<_>, Vec<_>) = all.into_iter().partition(|e| e.manual);
-    let titles: Vec<&str> = evidence.iter().map(|e| e.title.as_str()).collect();
-    let customer_matches = matches(people, &domain, &titles);
-    let evidence_count = evidence.len();
-    evidence.truncate(LISTED_EVIDENCE);
+    let name: String = r.get(2)?;
+    let mut manual_sources: Vec<Evidence> =
+        serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default();
+    manual_sources.retain(|e| e.manual);
+    manual_sources.reverse();
+    // The confirmed name; a source's label may name a directory, not the company.
+    let customer_matches = matches(people, &domain, &[name.as_str()]);
     Ok(Candidate {
         id: r.get(0)?,
         customer_matches,
-        evidence_count,
+        search_profile: r
+            .get::<_, Option<String>>(7)?
+            .and_then(|p| serde_json::from_str(&p).ok()),
         manual_sources,
         domain,
-        name: r.get(2)?,
+        name,
         status: CandidateStatus::parse(&r.get::<_, String>(3)?),
         created_at: r.get(5)?,
         updated_at: r.get(6)?,
-        evidence,
     })
 }
 
@@ -832,8 +903,8 @@ pub fn list_candidates(dir: PathBuf) -> Result<Vec<Candidate>, String> {
     let people = customers(&conn)?;
     let mut statement = conn
         .prepare(
-            "SELECT id,domain,name,status,evidence,created_at,updated_at FROM lead_candidates
-             ORDER BY updated_at DESC,id DESC",
+            "SELECT id,domain,name,status,evidence,created_at,updated_at,search_profile
+             FROM lead_candidates ORDER BY updated_at DESC,id DESC",
         )
         .map_err(db_error)?;
     let rows = statement

@@ -28,6 +28,9 @@ vi.mock("@/lib/competitors", async (original) => ({
   previewCompetitorQuery: vi.fn(),
   searchCompetitor: vi.fn(),
   listCompetitorSearches: vi.fn(),
+  listCompetitorPages: vi.fn(),
+  readCompetitorPage: vi.fn(),
+  cancelPageRead: vi.fn(),
 }));
 vi.mock("@/lib/search", async (original) => ({
   ...(await original<typeof import("@/lib/search")>()),
@@ -150,6 +153,9 @@ beforeEach(() => {
   vi.mocked(api.previewCompetitorQuery).mockResolvedValue('"竞品 A" "A-500"');
   vi.mocked(api.listCompetitorSearches).mockResolvedValue([]);
   vi.mocked(api.searchCompetitor).mockReset();
+  vi.mocked(api.listCompetitorPages).mockResolvedValue([]);
+  vi.mocked(api.readCompetitorPage).mockReset();
+  vi.mocked(api.cancelPageRead).mockResolvedValue(true);
   vi.mocked(cancelSearchTest).mockResolvedValue(true);
   vi.mocked(getSearchStatus).mockResolvedValue(searchReady);
 });
@@ -470,7 +476,123 @@ describe("CompetitorWorkspace", { timeout: 15_000 }, () => {
     expect(markdown).not.toContain("未经 AI 生成");
   });
 
-  it("searches with a reviewed query, confirms the website and quotes a snippet as evidence", async () => {
+  describe("page reading", () => {
+    const page: api.CompetitorPage = {
+      id: 8,
+      name: "竞品 A",
+      model: "A-500",
+      company: "",
+      url: "https://competitor-a.example/flask",
+      title: "A flask",
+      text: "A flask\nCapacity 500 mL\n<script>alert(1)</script>",
+      truncated: false,
+      directory: false,
+      retrievedAt: "2026-11-30T04:00:00Z",
+    };
+    const open = async () => {
+      vi.mocked(api.listCompetitorReports).mockResolvedValue([saved]);
+      render(<CompetitorWorkspace products={products} onEditing={vi.fn()} />);
+      await userEvent.click(
+        await screen.findByRole("button", { name: "打开编辑" }),
+      );
+      await userEvent.click(screen.getByRole("button", { name: /500 mL/ }));
+      await userEvent.click(screen.getByText("从网页正文引用"));
+      return screen.findByLabelText("网页网址");
+    };
+
+    it("stays off until enabled in settings", async () => {
+      const url = await open();
+      expect(await screen.findByText(/网页读取未启用/)).toBeVisible();
+      await userEvent.clear(url);
+      await userEvent.type(url, page.url);
+      expect(screen.getByRole("button", { name: "读取网页" })).toBeDisabled();
+      expect(api.readCompetitorPage).not.toHaveBeenCalled();
+    });
+
+    it("reads one reviewed address and quotes the selected text", async () => {
+      vi.mocked(getSearchStatus).mockResolvedValue({
+        ...searchReady,
+        settings: { enabled: false, readPages: true },
+      });
+      vi.mocked(api.readCompetitorPage).mockResolvedValue(page);
+      const url = await open();
+      await userEvent.clear(url);
+      await userEvent.type(url, page.url);
+      expect(api.readCompetitorPage).not.toHaveBeenCalled();
+      const button = screen.getByRole("button", { name: "读取网页" });
+      await userEvent.click(button);
+      expect(api.readCompetitorPage).toHaveBeenCalledWith({
+        requestId: expect.any(String),
+        subject: { name: "竞品 A", model: "A-500", company: "" },
+        url: page.url,
+      });
+      const text =
+        await screen.findByLabelText<HTMLTextAreaElement>("网页正文");
+      expect(text).toHaveValue(page.text);
+      expect(document.querySelector("script")).toBeNull();
+      const cite = screen.getByRole("button", { name: "替换现有来源并引用" });
+      expect(cite).toBeDisabled();
+      const from = page.text.indexOf("Capacity");
+      text.focus();
+      // Starting mid-word, the selection is widened to the whole word.
+      text.setSelectionRange(from + 2, from + "Capacity 500 mL".length);
+      fireEvent.select(text);
+      // A number is not cut at its separator, and a bare caret selects nothing.
+      expect(screen.getByText(/已选 15\/1000/)).toBeVisible();
+      text.setSelectionRange(from + 3, from + 3);
+      fireEvent.select(text);
+      expect(screen.getByText("尚未选中文字。")).toBeVisible();
+      expect(cite).toBeDisabled();
+      text.setSelectionRange(from + 2, from + "Capacity 500 mL".length);
+      fireEvent.select(text);
+      await userEvent.click(cite);
+      expect(screen.getByLabelText("来源摘录")).toHaveValue("Capacity 500 mL");
+      await userEvent.click(screen.getByRole("button", { name: "保存报告" }));
+      const input = vi.mocked(api.saveCompetitorReport).mock.calls[0][0];
+      expect(
+        input.report.cells.find((c) => c.evidence?.kind === "web-page")
+          ?.evidence,
+      ).toEqual({
+        kind: "web-page",
+        source: page.url,
+        excerpt: "Capacity 500 mL",
+        observedOn: api.searchDate(page.retrievedAt),
+        pageId: 8,
+      });
+    });
+
+    it("keeps the address on failure and cancels a running read", async () => {
+      vi.mocked(getSearchStatus).mockResolvedValue({
+        ...searchReady,
+        settings: { enabled: false, readPages: true },
+      });
+      vi.mocked(api.readCompetitorPage).mockRejectedValueOnce(
+        "该网站解析到本机、内网或保留地址，已拒绝访问。",
+      );
+      const url = await open();
+      await userEvent.clear(url);
+      await userEvent.type(url, "https://intranet.example/");
+      await userEvent.click(screen.getByRole("button", { name: "读取网页" }));
+      expect(await screen.findByText(/已拒绝访问/)).toBeVisible();
+      expect(url).toHaveValue("https://intranet.example/");
+
+      vi.mocked(api.readCompetitorPage).mockReturnValue(
+        new Promise(() => undefined),
+      );
+      await userEvent.click(screen.getByRole("button", { name: "读取网页" }));
+      const running = screen.getByRole("button", { name: "正在读取…" });
+      expect(running).toHaveAttribute("aria-disabled", "true");
+      await userEvent.click(screen.getByRole("button", { name: "取消读取" }));
+      expect(api.cancelPageRead).toHaveBeenCalledTimes(1);
+      // Closing the panel stops a read that is still running.
+      await userEvent.click(screen.getByText("从网页正文引用"));
+      await vi.waitFor(() =>
+        expect(api.cancelPageRead).toHaveBeenCalledTimes(2),
+      );
+    });
+  });
+
+  it("searches with a reviewed query and confirms the website, but never cites a snippet", async () => {
     const snapshot: api.CompetitorSearch = {
       id: 5,
       name: "竞品 A",
@@ -501,7 +623,7 @@ describe("CompetitorWorkspace", { timeout: 15_000 }, () => {
       await screen.findByRole("button", { name: "打开编辑" }),
     );
     await userEvent.click(screen.getByRole("button", { name: /500 mL/ }));
-    await userEvent.click(screen.getByText("从公开搜索引用"));
+    await userEvent.click(screen.getByText("用公开搜索找网页（结果不保存）"));
     const query = await screen.findByDisplayValue('"竞品 A" "A-500"');
     // Nothing is sent until the user sends the reviewed query.
     expect(api.searchCompetitor).not.toHaveBeenCalled();
@@ -525,25 +647,12 @@ describe("CompetitorWorkspace", { timeout: 15_000 }, () => {
     expect(
       screen.getAllByRole("button", { name: "设为该对象网址" })[1],
     ).toBeDisabled();
-    // The cell already has a typed source, so citing says it replaces it.
-    await userEvent.click(
-      screen.getAllByRole("button", { name: "替换现有来源并引用" })[0],
-    );
-    expect(
-      screen.getByRole("combobox", { name: "证据类型" }),
-    ).toHaveTextContent("搜索摘要（未读取网站）");
-    expect(screen.getByLabelText("来源摘录")).toHaveValue(
-      "Capacity 500 mL, MOQ 1,000 pcs.",
-    );
+    // Results are not saved, so a snippet cannot become the cell's evidence.
+    expect(screen.queryByRole("button", { name: /引用/ })).toBeNull();
+    expect(screen.getByText(/不保存，也不能直接引用到单元格/)).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "保存报告" }));
     const sent = vi.mocked(api.saveCompetitorReport).mock.calls[0][0].report;
-    expect(sent.cells[0].evidence).toEqual({
-      kind: "search-snippet",
-      source: "https://competitor-a.example/flask",
-      excerpt: "Capacity 500 mL, MOQ 1,000 pcs.",
-      observedOn: api.searchDate("2026-11-30T04:00:00Z"),
-      searchId: 5,
-    });
+    expect(sent.cells[0].evidence?.kind).not.toBe("search-snippet");
     expect(sent.subjects[1].website).toBe("https://competitor-a.example");
   });
 
@@ -597,7 +706,7 @@ describe("CompetitorWorkspace", { timeout: 15_000 }, () => {
       await screen.findByRole("button", { name: "打开编辑" }),
     );
     await userEvent.click(screen.getByRole("button", { name: /500 mL/ }));
-    await userEvent.click(screen.getByText("从公开搜索引用"));
+    await userEvent.click(screen.getByText("用公开搜索找网页（结果不保存）"));
     await screen.findByDisplayValue('"竞品 A" "A-500"');
     await userEvent.click(screen.getByRole("button", { name: "发送搜索" }));
     await userEvent.click(screen.getByRole("button", { name: "取消搜索" }));

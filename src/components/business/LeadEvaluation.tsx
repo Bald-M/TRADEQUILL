@@ -55,7 +55,10 @@ export function LeadEvaluation({
   onChanged: (review: LeadReview) => void;
 }) {
   const [profile, setProfile] = useState<LeadCriteria | null>(
-    review?.evaluation?.profile ?? null,
+    review?.evaluation?.profile ??
+      (review?.evaluationError
+        ? { product: "", country: "", buyerType: "any", exclusions: [] }
+        : null),
   );
   const [rules, setRules] = useState<RuleSet | null>(null);
   const [busy, setBusy] = useState(false);
@@ -187,6 +190,7 @@ export function LeadEvaluation({
       className="min-w-0 space-y-4 rounded-md border bg-muted/30 p-3 text-sm"
     >
       <ErrorNotice message={error} />
+      <ErrorNotice message={review?.evaluationError ?? ""} />
       {message && (
         <p role="status" className="text-muted-foreground">
           {message}
@@ -441,7 +445,7 @@ export function LeadEvaluation({
       {review?.evaluation && (
         <LeadBrief
           candidateId={candidate.id}
-          sourceCount={candidate.evidenceCount}
+          sourceCount={candidate.manualSources.length}
           review={review}
           busy={busy}
           modelBusy={modelBusy}
@@ -614,7 +618,7 @@ function ManualSources({
     <section aria-label="人工补充来源" className="space-y-2">
       <p className="font-medium">人工补充来源</p>
       <p className="text-xs leading-5 text-muted-foreground">
-        补充你自己查到的资料（展会名录、名片、官网等），参与规则评估并标明出处。规则按整词匹配，摘录请照抄原文。平台不打开网址，也不会发送给模型。
+        搜索结果不保存，线索的证据只来自这里：补充你打开网页或其他资料核实到的内容（官网、展会名录、名片等），参与规则评估并标明出处。规则按整词匹配，摘录请照抄原文；来自企业官网域名的来源才算「可核验」。平台不打开网址；生成模型核实要点时会发送这些来源。
       </p>
       {candidate.manualSources.map((s) => {
         const key = JSON.stringify(s);
@@ -874,16 +878,16 @@ function LeadBrief({
           catalogVersion={noCatalogVersion}
           disabled={busy}
           canReview
-          intro="可选：让已配置的模型根据这条线索已保存的搜索摘要，列出摘要提到的内容、来源之间的不一致和下一步核实事项。发送：线索名称与网站域名、评估用的产品/国家/买家类型、各维度的规则结论（不含分数、分级和权重）、最新 40 条以内已保存搜索结果的标题、链接、摘要和检索时间。不发送人工补充的来源、人工优先级、理由、备注、客户资料或其他线索，不访问网站，不调用搜索。模型不打分，也不替你决定是否跟进。"
+          intro="可选：让已配置的模型根据这条线索的人工补充来源，列出来源摘录提到的内容、来源之间的不一致和下一步核实事项。发送：线索名称与网站域名、评估用的产品/国家/买家类型、各维度的规则结论（不含分数、分级和权重）、最新 40 条以内人工补充来源的名称、网址、摘录和日期。不发送人工优先级、理由、备注、客户资料或其他线索，不访问网站，不调用搜索。模型不打分，也不替你决定是否跟进。"
           scope={
             <p>
               将发送这条线索最近一次评估（{formatTime(evaluation.evaluatedAt)}
-              ）所用的画像，以及已保存的 {sourceCount} 条搜索摘要中最新的{" "}
+              ）所用的画像，以及 {sourceCount} 条人工补充来源中最新的{" "}
               {Math.min(sourceCount, 40)} 条。
             </p>
           }
-          limits="最多 48 KiB 上下文、8192 输出 token（含推理模型的推理部分）、90 秒，不自动重试。平台检查：观察须逐字摘录所引摘要，数字须出自来源；来源里没有的联系方式或链接、成交概率/信用/评分之类判断、是否跟进之类决定，都会使整个结果被拒绝。平台不检查模型对摘要的理解是否正确。"
-          sendLabel="发送搜索摘要并生成核实要点"
+          limits="最多 48 KiB 上下文、8192 输出 token（含推理模型的推理部分）、90 秒，不自动重试。平台检查：观察须逐字摘录所引来源，数字须出自来源；来源里没有的联系方式或链接、成交概率/信用/评分之类判断、是否跟进之类决定，都会使整个结果被拒绝。平台不检查模型对来源的理解是否正确。"
+          sendLabel="发送人工来源并生成核实要点"
           kept="已保存的核实要点未更改"
           target="模型核实要点"
           adoptLabel={

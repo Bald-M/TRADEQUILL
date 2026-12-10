@@ -1,6 +1,6 @@
 [package]
 name = "amazon-core"
-version = "0.1.0"
+version = "0.0.1"
 description = "亚马逊运营模块的平台核心：纯计算，无 IO、无 AI"
 edition = "2021"
 publish = false

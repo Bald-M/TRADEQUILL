@@ -130,16 +130,22 @@ pub trait SecretStore: Send + Sync {
 
 pub struct KeyringStore;
 
-impl KeyringStore {
-    fn entry(account: &str) -> Result<keyring::Entry, String> {
-        keyring::Entry::new(KEYRING_SERVICE, account)
+/// Keychain store under a caller-chosen service name (the agent-access
+/// tokens use their own service, separate from the AI credentials).
+pub struct NamedKeyring {
+    pub service: &'static str,
+}
+
+impl NamedKeyring {
+    fn entry(&self, account: &str) -> Result<keyring::Entry, String> {
+        keyring::Entry::new(self.service, account)
             .map_err(|_| "无法访问系统钥匙串，请检查系统凭据服务后重试。".to_string())
     }
 }
 
-impl SecretStore for KeyringStore {
+impl SecretStore for NamedKeyring {
     fn get(&self, account: &str) -> Result<Option<String>, String> {
-        match Self::entry(account)?.get_password() {
+        match self.entry(account)?.get_password() {
             Ok(secret) => Ok(Some(secret)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(_) => Err("读取系统钥匙串失败，请检查系统凭据服务后重试。".into()),
@@ -147,19 +153,40 @@ impl SecretStore for KeyringStore {
     }
 
     fn set(&self, account: &str, secret: &str) -> Result<(), String> {
-        Self::entry(account)?
+        self.entry(account)?
             .set_password(secret)
             .map_err(|_| "无法写入系统钥匙串，凭据未保存。".to_string())
     }
 
     fn delete(&self, account: &str) -> Result<(), String> {
-        match Self::entry(account)?.delete_credential() {
+        match self.entry(account)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(_) => Err("无法从系统钥匙串删除凭据，请重试。".into()),
         }
     }
 }
 
+impl KeyringStore {
+    const INNER: NamedKeyring = NamedKeyring {
+        service: KEYRING_SERVICE,
+    };
+}
+
+impl SecretStore for KeyringStore {
+    fn get(&self, account: &str) -> Result<Option<String>, String> {
+        Self::INNER.get(account)
+    }
+
+    fn set(&self, account: &str, secret: &str) -> Result<(), String> {
+        Self::INNER.set(account, secret)
+    }
+
+    fn delete(&self, account: &str) -> Result<(), String> {
+        Self::INNER.delete(account)
+    }
+}
+
+pub mod chat;
 pub mod generation;
 
 /// Connection tests and answer generation share one cancellable request slot.

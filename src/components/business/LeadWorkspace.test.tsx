@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as leads from "@/lib/leads";
@@ -21,6 +28,7 @@ vi.mock("@/lib/leads", async (original) => ({
   setLeadCandidateStatus: vi.fn(),
   listLeadCandidates: vi.fn(),
   listLeadReviews: vi.fn(),
+  getLeadDefaultProfile: vi.fn(),
   parseLeadRequest: vi.fn(),
   addLeadSource: vi.fn(),
 }));
@@ -97,6 +105,7 @@ const result: leads.LeadSearch = {
         },
       ],
       directory: false,
+      suggestedName: "Alpha Trading GmbH",
       customerMatches: [
         {
           customerId: 1,
@@ -114,15 +123,8 @@ const candidate: leads.LeadCandidate = {
   domain: "alpha-trading.de",
   name: "Alpha Trading GmbH",
   status: "saved",
-  evidence: [
-    {
-      ...result.groups[0].results[0],
-      retrievedAt: result.retrievedAt,
-      query: result.query,
-    },
-  ],
-  evidenceCount: 1,
   manualSources: [],
+  searchProfile: null,
   customerMatches: [],
   createdAt: "2026-11-30T03:01:00Z",
   updatedAt: "2026-11-30T03:01:00Z",
@@ -137,6 +139,7 @@ beforeEach(() => {
   vi.mocked(leads.listLeadSearches).mockResolvedValue([]);
   vi.mocked(leads.listLeadCandidates).mockResolvedValue([]);
   vi.mocked(leads.listLeadReviews).mockResolvedValue([]);
+  vi.mocked(leads.getLeadDefaultProfile).mockResolvedValue(null);
   vi.mocked(leads.markLeadCandidate).mockResolvedValue(candidate);
   vi.mocked(leads.setLeadCandidateStatus).mockResolvedValue({
     ...candidate,
@@ -365,7 +368,7 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     render(<LeadWorkspace />);
     expect(await screen.findByText(/公开搜索未启用/)).toBeVisible();
     expect(
-      await screen.findByText(/alpha-trading\.de · 1 条来源/),
+      await screen.findByText(/alpha-trading\.de · 0 条人工来源/),
     ).toBeVisible();
     await userEvent.type(screen.getByLabelText("产品或服务"), "flask");
     await userEvent.click(screen.getByRole("button", { name: "生成搜索语句" }));
@@ -411,13 +414,17 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     await userEvent.click(
       await screen.findByRole("button", { name: "搜索公开企业" }),
     );
-    await userEvent.click(
-      await screen.findByRole("button", { name: "保存到线索池" }),
-    );
+    // A new lead is saved under the name the user confirms, not the result title.
+    const name = await screen.findByLabelText("企业名称（保存前确认）");
+    await userEvent.clear(name);
+    expect(screen.getByRole("button", { name: "保存到线索池" })).toBeDisabled();
+    await userEvent.type(name, "Alpha Trading GmbH");
+    await userEvent.click(screen.getByRole("button", { name: "保存到线索池" }));
     expect(leads.markLeadCandidate).toHaveBeenCalledWith(
       3,
       "alpha-trading.de",
       "saved",
+      "Alpha Trading GmbH",
     );
     expect(await screen.findByText(/未创建客户/)).toBeVisible();
     expect(screen.getByText("已在线索池")).toBeVisible();
@@ -425,7 +432,11 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     // The last ignore button belongs to the pool card (the result card keeps its own).
     const ignore = await screen.findAllByRole("button", { name: "忽略" });
     await userEvent.click(ignore[ignore.length - 1]);
-    expect(leads.setLeadCandidateStatus).toHaveBeenCalledWith(9, "ignored");
+    expect(leads.setLeadCandidateStatus).toHaveBeenCalledWith(
+      9,
+      "ignored",
+      undefined,
+    );
   });
 
   it("filters the pool and separates saved from ignored", async () => {
@@ -441,15 +452,42 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     ]);
     render(<LeadWorkspace />);
     expect(
-      await screen.findByText(/alpha-trading\.de · 1 条来源/),
+      await screen.findByText(/alpha-trading\.de · 0 条人工来源/),
     ).toBeVisible();
     expect(screen.queryByText(/beta\.de/)).not.toBeInTheDocument();
     await userEvent.type(screen.getByLabelText("检索线索池"), "zzz");
     expect(screen.getByText("没有符合检索条件的线索。")).toBeVisible();
     await userEvent.clear(screen.getByLabelText("检索线索池"));
     await userEvent.click(screen.getByRole("button", { name: /已忽略/ }));
-    expect(screen.getByText(/beta\.de · 1 条来源/)).toBeVisible();
+    expect(screen.getByText(/beta\.de · 0 条人工来源/)).toBeVisible();
     expect(screen.getByRole("button", { name: "恢复到已保存" })).toBeVisible();
+  });
+  it("asks for a name before restoring a site that was ignored unnamed", async () => {
+    vi.mocked(leads.listLeadCandidates).mockResolvedValue([
+      {
+        ...candidate,
+        id: 10,
+        domain: "beta.de",
+        name: "beta.de",
+        status: "ignored",
+      },
+    ]);
+    render(<LeadWorkspace />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: /已忽略/ }),
+    );
+    const restore = screen.getByRole("button", { name: "恢复到已保存" });
+    expect(restore).toBeDisabled();
+    await userEvent.type(
+      screen.getByLabelText("企业名称（恢复前确认）"),
+      "Beta GmbH",
+    );
+    await userEvent.click(restore);
+    expect(leads.setLeadCandidateStatus).toHaveBeenCalledWith(
+      10,
+      "saved",
+      "Beta GmbH",
+    );
   });
   it("does not get stuck when a snapshot is opened during a search", async () => {
     let finish: (value: leads.LeadSearch) => void = () => undefined;
@@ -499,7 +537,10 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     vi.mocked(leads.searchLeads).mockResolvedValue({
       ...result,
       groups: [
-        { ...result.groups[0], pool: { candidateId: 9, status: "saved" } },
+        {
+          ...result.groups[0],
+          pool: { candidateId: 9, status: "saved", name: "Alpha Trading GmbH" },
+        },
         {
           domain: "linkedin.com",
           results: [
@@ -512,6 +553,7 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
           customerMatches: [],
           pool: null,
           directory: true,
+          suggestedName: "Acme",
         },
       ],
     });
@@ -537,6 +579,7 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     vi.mocked(leads.listLeadReviews).mockResolvedValue([
       {
         candidateId: 9,
+        evaluationError: null,
         review: null,
         brief: null,
         link: null,
@@ -568,9 +611,9 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     render(<LeadWorkspace />);
     expect(await screen.findByText(/规则：B 级/)).toBeVisible();
     await chooseSelectOption("评估分级", "有待核实项");
-    expect(screen.getByText(/alpha-trading\.de · 1 条来源/)).toBeVisible();
+    expect(screen.getByText(/alpha-trading\.de · 0 条人工来源/)).toBeVisible();
     await chooseSelectOption("评估分级", "A 级");
-    expect(screen.queryByText(/alpha-trading\.de · 1 条来源/)).toBeNull();
+    expect(screen.queryByText(/alpha-trading\.de · 0 条人工来源/)).toBeNull();
     await chooseSelectOption("评估分级", "全部");
 
     await userEvent.click(
@@ -596,6 +639,7 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
       candidate: { ...candidate, manualSources: [source] },
       review: {
         candidateId: 9,
+        evaluationError: null,
         evaluation: null,
         review: null,
         brief: null,
@@ -604,7 +648,7 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     });
     render(<LeadWorkspace />);
     expect(
-      await screen.findByText(/alpha-trading\.de · 1 条来源 · 更新于/),
+      await screen.findByText(/alpha-trading\.de · 0 条人工来源 · 更新于/),
     ).toBeVisible();
     await userEvent.click(
       screen.getByRole("button", { name: "评估与转为客户" }),
@@ -616,9 +660,7 @@ describe("LeadWorkspace", { timeout: 15_000 }, () => {
     await userEvent.type(screen.getByLabelText("原文摘录"), "Importer");
     await userEvent.type(screen.getByLabelText("看到的日期"), "2026-11-29");
     await userEvent.click(screen.getByRole("button", { name: "保存补充来源" }));
-    expect(
-      await screen.findByText(/1 条来源 \+ 1 条人工补充 · 更新于/),
-    ).toBeVisible();
+    expect(await screen.findByText(/· 1 条人工来源 · 更新于/)).toBeVisible();
   });
 });
 
@@ -676,4 +718,310 @@ it("locks lead input and prevents repeated ignore or collapse while status is be
   await user.type(screen.getByLabelText("人工备注"), "失败后继续复核");
   await user.click(screen.getByRole("button", { name: "收起评估" }));
   expect(screen.getByRole("dialog")).toBeVisible();
+});
+
+function profileReview(
+  id: number,
+  profile: leads.LeadCriteria,
+  stale = false,
+): leads.LeadReview {
+  return {
+    candidateId: id,
+    evaluationError: null,
+    review: null,
+    brief: null,
+    link: null,
+    evaluation: {
+      profile,
+      stale,
+      evaluatedAt: "2026-12-05T00:00:00Z",
+      assessment: {
+        ruleVersion: "lead-rules-v1",
+        matchScore: 50,
+        evidenceScore: 50,
+        grade: "b",
+        findings: [],
+        conflicts: [],
+        nextSteps: [],
+      },
+    },
+  };
+}
+
+it("combines evaluation or retained search targets without guessing unknown profiles", async () => {
+  const user = userEvent.setup();
+  const names = [
+    "alpha-trading.de",
+    "beta.co.uk",
+    "gamma.de",
+    "unknown.example",
+    "any.example",
+    "searched.example",
+  ];
+  vi.mocked(leads.getLeadCountries).mockResolvedValue([
+    ["DE", "Germany"],
+    ["GB", "United Kingdom"],
+  ]);
+  vi.mocked(leads.listLeadCandidates).mockResolvedValue(
+    names.map((domain, index) => ({
+      ...candidate,
+      id: index + 1,
+      domain,
+      name: domain,
+      searchProfile:
+        index === 0
+          ? {
+              product: "other product",
+              country: "GB",
+              buyerType: "retailer",
+              exclusions: [],
+            }
+          : index === 5
+            ? {
+                product: "vacuum flask",
+                country: "DE",
+                buyerType: "manufacturer",
+                exclusions: [],
+              }
+            : null,
+    })),
+  );
+  vi.mocked(leads.listLeadReviews).mockResolvedValue([
+    profileReview(1, {
+      product: "vacuum flask",
+      country: "DE",
+      buyerType: "importer",
+      exclusions: [],
+    }),
+    profileReview(
+      2,
+      {
+        product: "vacuum flask",
+        country: "GB",
+        buyerType: "importer",
+        exclusions: [],
+      },
+      true,
+    ),
+    profileReview(3, {
+      product: "lunch box",
+      country: "DE",
+      buyerType: "distributor",
+      exclusions: [],
+    }),
+    profileReview(5, {
+      product: "vacuum flask",
+      country: "",
+      buyerType: "any",
+      exclusions: [],
+    }),
+  ]);
+  render(<LeadWorkspace />);
+  const row = (domain: string) =>
+    screen.queryByText(
+      new RegExp(`^${domain.replace(/\./g, "\\.")} · 0 条人工来源`),
+    );
+  expect(
+    await screen.findByText(/^unknown\.example · 0 条人工来源/),
+  ).toBeVisible();
+  await user.type(screen.getByLabelText("按目标产品筛选"), " VACUUM ");
+  expect(row("alpha-trading.de")).toBeVisible();
+  expect(row("searched.example")).toBeVisible(); // A retained search target works without an evaluation.
+  expect(row("beta.co.uk")).toBeVisible(); // An expired evaluation still records its original target.
+  expect(row("gamma.de")).toBeNull();
+  expect(row("unknown.example")).toBeNull();
+  await chooseSelectOption("按目标国家筛选", "Germany（DE）");
+  expect(row("alpha-trading.de")).toBeVisible();
+  expect(row("beta.co.uk")).toBeNull();
+  await chooseSelectOption("按目标买家类型筛选", "分销商");
+  expect(screen.getByText("没有符合检索条件的线索。")).toBeVisible();
+  await chooseSelectOption("按目标买家类型筛选", "全部目标买家类型");
+  await chooseSelectOption("按目标国家筛选", "不限国家的画像");
+  expect(row("any.example")).toBeVisible();
+  expect(row("unknown.example")).toBeNull(); // Unknown is different from explicitly unconstrained.
+  await chooseSelectOption("按目标国家筛选", "全部目标国家");
+  await user.clear(screen.getByLabelText("按目标产品筛选"));
+  await chooseSelectOption("按目标买家类型筛选", "不限");
+  expect(row("any.example")).toBeVisible();
+  expect(row("alpha-trading.de")).toBeNull();
+  await chooseSelectOption("按目标买家类型筛选", "全部目标买家类型");
+  expect(row("unknown.example")).toBeVisible();
+  await chooseSelectOption("按目标买家类型筛选", "生产商");
+  expect(row("searched.example")).toBeVisible();
+  expect(row("alpha-trading.de")).toBeNull();
+  expect(leads.searchLeads).not.toHaveBeenCalled();
+  expect(getAiStatus).not.toHaveBeenCalled();
+});
+
+it("keeps a draft visible when target filters exclude it, then applies filters after guarded collapse", async () => {
+  const user = userEvent.setup();
+  vi.mocked(leads.getLeadCountries).mockResolvedValue([
+    ["DE", "Germany"],
+    ["GB", "United Kingdom"],
+  ]);
+  vi.mocked(leads.listLeadCandidates).mockResolvedValue([candidate]);
+  vi.mocked(leads.listLeadReviews).mockResolvedValue([
+    profileReview(candidate.id, {
+      product: "vacuum flask",
+      country: "DE",
+      buyerType: "importer",
+      exclusions: [],
+    }),
+  ]);
+  render(
+    <UnsavedChangesProvider>
+      <LeadWorkspace />
+    </UnsavedChangesProvider>,
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "评估与转为客户" }),
+  );
+  await user.type(screen.getByLabelText("人工备注"), "不要丢失");
+  await chooseSelectOption("按目标国家筛选", "United Kingdom（GB）");
+  expect(screen.getByLabelText("人工备注")).toHaveValue("不要丢失");
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "收起评估" }));
+  expect(screen.getByRole("dialog")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "放弃并离开" }));
+  expect(screen.getByText("没有符合检索条件的线索。")).toBeVisible();
+  expect(screen.queryByLabelText("人工备注")).not.toBeInTheDocument();
+});
+
+it("does not replace an unreadable evaluation with a different search target and can retry without losing filters", async () => {
+  const user = userEvent.setup();
+  vi.mocked(leads.getLeadCountries).mockResolvedValue([
+    ["DE", "Germany"],
+    ["GB", "United Kingdom"],
+  ]);
+  vi.mocked(leads.listLeadCandidates).mockResolvedValue([
+    {
+      ...candidate,
+      searchProfile: {
+        product: "vacuum flask",
+        country: "GB",
+        buyerType: "importer",
+        exclusions: [],
+      },
+    },
+  ]);
+  vi.mocked(leads.listLeadReviews)
+    .mockRejectedValueOnce("评估读取失败")
+    .mockResolvedValueOnce([
+      {
+        ...profileReview(candidate.id, {
+          product: "vacuum flask",
+          country: "DE",
+          buyerType: "importer",
+          exclusions: [],
+        }),
+        review: {
+          priority: "high",
+          reason: "保存的复核理由",
+          note: "不能清空的原备注",
+          updatedAt: "2026-12-05T00:00:00Z",
+        },
+      },
+    ]);
+  render(<LeadWorkspace />);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "评估状态尚未确认",
+  );
+  const expand = screen.getByRole("button", { name: "评估与转为客户" });
+  expect(expand).toBeDisabled();
+  await user.click(expand);
+  expect(screen.queryByLabelText("人工备注")).not.toBeInTheDocument();
+  await chooseSelectOption("按目标国家筛选", "United Kingdom（GB）");
+  expect(
+    screen.queryByText(/^alpha-trading\.de · 0 条人工来源/),
+  ).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "重试读取线索与评估" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument(),
+  );
+  expect(
+    screen.getByRole("combobox", { name: "按目标国家筛选" }),
+  ).toHaveTextContent("United Kingdom（GB）");
+  expect(
+    screen.queryByText(/^alpha-trading\.de · 0 条人工来源/),
+  ).not.toBeInTheDocument();
+  await chooseSelectOption("按目标国家筛选", "Germany（DE）");
+  expect(
+    await screen.findByText(/^alpha-trading\.de · 0 条人工来源/),
+  ).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "评估与转为客户" }));
+  expect(screen.getByLabelText("人工备注")).toHaveValue("不能清空的原备注");
+  expect(screen.getByLabelText("调整理由")).toHaveValue("保存的复核理由");
+  expect(
+    within(screen.getByRole("group", { name: "人工复核" })).getByRole(
+      "combobox",
+      { name: "人工优先级" },
+    ),
+  ).toHaveTextContent("优先跟进");
+  await user.click(screen.getByRole("button", { name: "收起评估" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+it("keeps an unreadable saved assessment distinct from never evaluated and preserves manual review", async () => {
+  const user = userEvent.setup();
+  vi.mocked(leads.getLeadCountries).mockResolvedValue([
+    ["DE", "Germany"],
+    ["GB", "United Kingdom"],
+  ]);
+  vi.mocked(leads.listLeadCandidates).mockResolvedValue([
+    {
+      ...candidate,
+      searchProfile: {
+        product: "vacuum flask",
+        country: "GB",
+        buyerType: "importer",
+        exclusions: [],
+      },
+    },
+  ]);
+  vi.mocked(leads.listLeadReviews).mockResolvedValue([
+    {
+      candidateId: candidate.id,
+      evaluation: null,
+      evaluationError: "已有评估记录无法读取；请重新确认画像。",
+      brief: null,
+      link: null,
+      review: {
+        priority: "high",
+        reason: "保存的理由",
+        note: "保留原备注",
+        updatedAt: "2026-12-05T00:00:00Z",
+      },
+    },
+  ]);
+  render(
+    <UnsavedChangesProvider>
+      <LeadWorkspace />
+    </UnsavedChangesProvider>,
+  );
+  expect(await screen.findByText(/有 1 条已有评估无法读取/)).toBeVisible();
+  await chooseSelectOption("按目标国家筛选", "United Kingdom（GB）");
+  expect(
+    screen.queryByText(/^alpha-trading\.de · 0 条人工来源/),
+  ).not.toBeInTheDocument();
+  expect(screen.getByText(/有 1 条已有评估无法读取/)).toBeVisible();
+  await chooseSelectOption("按目标国家筛选", "全部目标国家");
+  await chooseSelectOption("评估分级", "未评估");
+  expect(
+    screen.queryByText(/^alpha-trading\.de · 0 条人工来源/),
+  ).not.toBeInTheDocument();
+  await chooseSelectOption("评估分级", "有待核实项");
+  expect(
+    await screen.findByText(/^alpha-trading\.de · 0 条人工来源/),
+  ).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "评估与转为客户" }));
+  expect(
+    within(screen.getByRole("group", { name: "目标客户画像" })).getByLabelText(
+      "产品或服务",
+    ),
+  ).toHaveValue("");
+  expect(leads.getLeadDefaultProfile).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("人工备注")).toHaveValue("保留原备注");
+  expect(screen.getByLabelText("调整理由")).toHaveValue("保存的理由");
+  await user.click(screen.getByRole("button", { name: "收起评估" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });

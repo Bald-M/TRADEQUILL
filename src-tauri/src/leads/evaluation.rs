@@ -5,8 +5,8 @@
 //! as unknown, never as a mismatch, and nothing here is a credit or deal-probability score.
 
 use super::{
-    customers, db_error, matches, open, read_candidate, registrable, BuyerType, Candidate,
-    Criteria, CustomerMatch, Evidence, COUNTRIES, DIRECTORIES,
+    customers, db_error, domain_of, matches, open, read_candidate, BuyerType, Candidate, Criteria,
+    CustomerMatch, Evidence, COUNTRIES, DIRECTORIES,
 };
 use crate::storage::CustomerInput;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
-pub const RULE_VERSION: &str = "lead-rules-v1";
+/// v2: only hand-added sources count; search results are no longer kept (#17).
+pub const RULE_VERSION: &str = "lead-rules-v2";
 /// Placeholder for the required customer name when no real contact is known.
 pub const UNKNOWN_CONTACT: &str = "联系人未知";
 
@@ -188,6 +189,8 @@ pub struct StoredEvaluation {
 pub struct LeadReview {
     pub candidate_id: i64,
     pub evaluation: Option<StoredEvaluation>,
+    /// A saved row exists but its payload cannot be read; this is not "never evaluated".
+    pub evaluation_error: Option<String>,
     pub review: Option<Review>,
     /// A model-drafted verification brief the user adopted; kept apart from the
     /// human note and never part of the rule score.
@@ -335,13 +338,9 @@ const BUYER_WORDS: [(BuyerType, &[&str]); 5] = [
 
 const STOP_WORDS: [&str; 8] = ["and", "for", "the", "with", "of", "pro", "new", "set"];
 
-/// What the source itself says. The name of a manual source is the user's own label.
+/// What the source itself says: the user's excerpt, not the label they gave it.
 fn source_words(evidence: &Evidence) -> String {
-    if evidence.manual {
-        evidence.description.clone()
-    } else {
-        format!("{} {}", evidence.title, evidence.description)
-    }
+    evidence.description.clone()
 }
 
 fn text_of(evidence: &Evidence) -> String {
@@ -415,14 +414,6 @@ fn cite(index: usize, evidence: &Evidence, needle: &str) -> Citation {
     }
 }
 
-fn origin(evidence: &Evidence) -> &'static str {
-    if evidence.manual {
-        "人工补充来源"
-    } else {
-        "搜索摘要"
-    }
-}
-
 /// ccTLD for a country code; GB sites use `.uk`.
 fn country_tld(code: &str) -> String {
     if code == "GB" {
@@ -451,11 +442,9 @@ fn finding(
 /// Pure, recomputable rule evaluation of one candidate's evidence against a profile.
 pub fn assess(profile: &Criteria, domain: &str, evidence: &[Evidence]) -> Assessment {
     let texts: Vec<String> = evidence.iter().map(text_of).collect();
-    let checked = if evidence.iter().any(|e| e.manual) {
-        "现有摘要和人工补充来源"
-    } else {
-        "现有摘要"
-    };
+    let checked = "现有人工来源";
+    // A source whose link is on the lead's own site.
+    let own_site = |e: &Evidence| domain_of(&e.url).is_some_and(|d| d == domain);
     let mut findings = Vec::new();
 
     // Product: most profile terms appear in one evidence item.
@@ -475,7 +464,7 @@ pub fn assess(profile: &Criteria, domain: &str, evidence: &[Evidence]) -> Assess
         (false, Some((i, hits))) => finding(
             Dimension::Product,
             FindingStatus::Matched,
-            format!("{}提到 {}。", origin(&evidence[i]), hits.join("、")),
+            format!("人工来源提到 {}。", hits.join("、")),
             vec![cite(i, &evidence[i], &hits[0])],
         ),
         (false, None) => finding(
@@ -505,19 +494,19 @@ pub fn assess(profile: &Criteria, domain: &str, evidence: &[Evidence]) -> Assess
             .find(|(c, _)| *c != profile.country && country_tld(c) == tld)
             .map(|(_, n)| *n);
         let mention = texts.iter().position(|t| contains_phrase(t, name));
-        // The domain itself is the evidence for domain-based conclusions.
+        // The domain itself is the evidence; a source on the site is cited when there is one.
         let site = |explanation: String, status| {
             let citations = evidence
                 .iter()
                 .enumerate()
-                .find(|(_, e)| !e.manual)
+                .find(|(_, e)| own_site(e))
                 .map(|(i, e)| Citation {
                     evidence_index: i,
                     title: e.title.clone(),
                     url: e.url.clone(),
                     retrieved_at: e.retrieved_at.clone(),
                     excerpt: format!("网站域名：{domain}"),
-                    manual: false,
+                    manual: e.manual,
                 })
                 .into_iter()
                 .collect();
@@ -531,7 +520,7 @@ pub fn assess(profile: &Criteria, domain: &str, evidence: &[Evidence]) -> Assess
             (false, Some(i), _) => finding(
                 Dimension::Market,
                 FindingStatus::Matched,
-                format!("{}提到 {name}。", origin(&evidence[i])),
+                format!("人工来源提到 {name}。"),
                 vec![cite(i, &evidence[i], &name.to_lowercase())],
             ),
             (false, None, Some(other)) => site(
@@ -569,7 +558,7 @@ pub fn assess(profile: &Criteria, domain: &str, evidence: &[Evidence]) -> Assess
                     Some((i, word)) => finding(
                         Dimension::BuyerType,
                         FindingStatus::Matched,
-                        format!("{}出现「{word}」。", origin(&evidence[i])),
+                        format!("人工来源出现「{word}」。"),
                         vec![cite(i, &evidence[i], word)],
                     ),
                     None => finding(
@@ -583,24 +572,24 @@ pub fn assess(profile: &Criteria, domain: &str, evidence: &[Evidence]) -> Assess
         },
     );
 
-    // Verifiable: an own company site with a described page; only a search finds that.
+    // Verifiable: the user recorded what a page on the company's own site says.
     let described = evidence
         .iter()
-        .position(|e| !e.manual && !e.description.trim().is_empty());
+        .position(|e| own_site(e) && !e.description.trim().is_empty());
     findings.push(match (DIRECTORIES.contains(&domain), described) {
         (false, Some(i)) => finding(
             Dimension::Verifiable,
             FindingStatus::Matched,
             format!(
-                "有企业网站 {domain}，共 {} 条搜索来源。",
-                evidence.iter().filter(|e| !e.manual).count()
+                "有企业网站 {domain} 的人工核实来源，共 {} 条。",
+                evidence.iter().filter(|e| own_site(e)).count()
             ),
             vec![cite(i, &evidence[i], "")],
         ),
         _ => finding(
             Dimension::Verifiable,
             FindingStatus::Unknown,
-            "缺少可核验的企业网站描述。".into(),
+            format!("缺少来自企业网站 {domain} 的人工核实来源。"),
             vec![],
         ),
     });
@@ -697,37 +686,9 @@ fn evidence_hash(evidence: &[Evidence]) -> String {
     format!("{:x}", Sha256::digest(json.as_bytes()))
 }
 
-/// The conditions of the newest stored search that found this site, if still kept.
+/// The target of the search the lead was last saved from, if any.
 pub fn default_profile(dir: PathBuf, candidate_id: i64) -> Result<Option<Criteria>, String> {
-    let conn = open(dir)?;
-    let (domain, _) = all_evidence(&conn, candidate_id)?;
-    let mut statement = conn
-        .prepare("SELECT criteria,results FROM lead_searches ORDER BY id DESC")
-        .map_err(db_error)?;
-    let rows = statement
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-        .map_err(db_error)?;
-    for row in rows {
-        let (criteria, results) = row.map_err(db_error)?;
-        let urls: Vec<String> = serde_json::from_str::<serde_json::Value>(&results)
-            .ok()
-            .and_then(|v| v.get("results").cloned())
-            .and_then(|v| serde_json::from_value::<Vec<serde_json::Value>>(v).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|r| r.get("url").and_then(|u| u.as_str()).map(str::to_string))
-            .collect();
-        let found = urls.iter().any(|u| {
-            url::Url::parse(u)
-                .ok()
-                .and_then(|u| u.host_str().map(registrable))
-                .is_some_and(|d| d == domain)
-        });
-        if found {
-            return Ok(serde_json::from_str(&criteria).ok());
-        }
-    }
-    Ok(None)
+    Ok(read_candidate(&open(dir)?, candidate_id)?.search_profile)
 }
 
 pub fn evaluate(dir: PathBuf, candidate_id: i64, profile: Criteria) -> Result<LeadReview, String> {
@@ -761,7 +722,7 @@ pub fn evaluate(dir: PathBuf, candidate_id: i64, profile: Criteria) -> Result<Le
 
 fn review_view(conn: &Connection, candidate_id: i64) -> Result<LeadReview, String> {
     let (_, evidence) = all_evidence(conn, candidate_id)?;
-    let evaluation = conn
+    let saved_evaluation = conn
         .query_row(
             "SELECT profile,evidence_hash,rule_version,result,evaluated_at FROM lead_evaluations
              WHERE candidate_id=?1",
@@ -777,17 +738,19 @@ fn review_view(conn: &Connection, candidate_id: i64) -> Result<LeadReview, Strin
             },
         )
         .optional()
-        .map_err(db_error)?
-        // An unreadable record (e.g. an older rule format) never blocks the lead pool;
-        // it simply shows as not evaluated and can be evaluated again.
-        .and_then(|(profile, hash, version, result, evaluated_at)| {
-            Some(StoredEvaluation {
-                profile: serde_json::from_str(&profile).ok()?,
-                assessment: serde_json::from_str(&result).ok()?,
-                stale: hash != evidence_hash(&evidence) || version != RULE_VERSION,
-                evaluated_at,
-            })
-        });
+        .map_err(db_error)?;
+    let had_evaluation = saved_evaluation.is_some();
+    let evaluation = saved_evaluation.and_then(|(profile, hash, version, result, evaluated_at)| {
+        Some(StoredEvaluation {
+            profile: super::normalize_criteria(serde_json::from_str(&profile).ok()?).ok()?,
+            assessment: serde_json::from_str(&result).ok()?,
+            stale: hash != evidence_hash(&evidence) || version != RULE_VERSION,
+            evaluated_at,
+        })
+    });
+    let evaluation_error = (had_evaluation && evaluation.is_none()).then(|| {
+        "已有评估记录无法读取；原记录与人工复核已保留，请重新确认目标画像后评估。".to_string()
+    });
     let review = conn
         .query_row(
             "SELECT priority,reason,note,updated_at FROM lead_reviews WHERE candidate_id=?1",
@@ -838,6 +801,7 @@ fn review_view(conn: &Connection, candidate_id: i64) -> Result<LeadReview, Strin
     Ok(LeadReview {
         candidate_id,
         evaluation,
+        evaluation_error,
         review,
         brief,
         link: link_of(conn, candidate_id)?,
@@ -976,9 +940,8 @@ pub fn prepare_brief(
     if evaluation.stale || evaluation.evaluated_at != expected_evaluated_at {
         return Err("线索的证据或评估已变化，请重新评估后再生成核实要点。".into());
     }
-    let (domain, mut evidence) = all_evidence(&conn, candidate_id)?;
-    // What the user added by hand is never sent to a model.
-    evidence.retain(|e| !e.manual);
+    // Only the sources the user verified and entered; search results are never kept.
+    let (domain, evidence) = all_evidence(&conn, candidate_id)?;
     let lead: String = conn
         .query_row(
             "SELECT name FROM lead_candidates WHERE id=?1",
@@ -1003,7 +966,7 @@ pub fn prepare_brief(
             })
             .collect(),
         total_sources: evidence.len(),
-        // Newest first, so a long history drops its oldest snippets.
+        // Newest first, so a long history drops its oldest sources.
         sources: evidence
             .iter()
             .rev()
@@ -1259,18 +1222,14 @@ pub fn preview_conversion(dir: PathBuf, candidate_id: i64) -> Result<ConversionP
         country,
         source: "线索智搜".into(),
         notes: format!(
-            "网站：{}（来自线索智搜，共 {} 条搜索来源；联系人未知，未读取网站）",
-            candidate.domain, candidate.evidence_count
+            "网站：{}（来自线索智搜，共 {} 条人工核实来源；联系人未知）",
+            candidate.domain,
+            candidate.manual_sources.len()
         ),
     };
     let people = customers(&conn)?;
-    let titles: Vec<&str> = candidate
-        .evidence
-        .iter()
-        .map(|e| e.title.as_str())
-        .collect();
     Ok(ConversionPreview {
-        duplicates: matches(&people, &candidate.domain, &titles),
+        duplicates: matches(&people, &candidate.domain, &[candidate.name.as_str()]),
         link: link_of(&conn, candidate_id)?,
         candidate,
         draft,

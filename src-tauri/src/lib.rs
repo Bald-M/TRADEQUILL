@@ -1,10 +1,13 @@
+mod agents;
 mod ai;
 mod amazon_ops_commands;
 mod backup_commands;
 mod catalog;
 mod leads;
+mod pages;
 mod quote_pdf;
 mod search;
+mod sources;
 mod storage;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
@@ -289,6 +292,8 @@ async fn order_report(
 #[tauri::command]
 async fn import_database(app: tauri::AppHandle) -> Result<Option<String>, String> {
     let data_dir = app_data_dir(&app)?;
+    // A reply in flight belongs to the database being replaced.
+    app.state::<ChatRuntime>().0.cancel();
     tauri::async_runtime::spawn_blocking(move || {
         // Parent both dialogs to the main window so it stays blocked while they are open.
         let window = app.get_webview_window("main");
@@ -642,10 +647,12 @@ async fn ai_status(
 async fn save_ai_settings(
     app: tauri::AppHandle,
     runtime: tauri::State<'_, ai::AiRuntime>,
+    chat: tauri::State<'_, ChatRuntime>,
     input: ai::AiSettings,
 ) -> Result<ai::AiSettings, String> {
     let saved = settings_blocking(&app, move |dir| ai::save_settings(&dir, input)).await?;
     runtime.cancel();
+    chat.0.cancel();
     Ok(saved)
 }
 
@@ -653,6 +660,7 @@ async fn save_ai_settings(
 async fn set_ai_credential(
     app: tauri::AppHandle,
     runtime: tauri::State<'_, ai::AiRuntime>,
+    chat: tauri::State<'_, ChatRuntime>,
     provider: ai::Provider,
     key: String,
 ) -> Result<(), String> {
@@ -661,6 +669,7 @@ async fn set_ai_credential(
     })
     .await?;
     runtime.cancel();
+    chat.0.cancel();
     Ok(())
 }
 
@@ -668,6 +677,7 @@ async fn set_ai_credential(
 async fn clear_ai_credential(
     app: tauri::AppHandle,
     runtime: tauri::State<'_, ai::AiRuntime>,
+    chat: tauri::State<'_, ChatRuntime>,
     provider: ai::Provider,
 ) -> Result<(), String> {
     settings_blocking(&app, move |_| {
@@ -675,6 +685,7 @@ async fn clear_ai_credential(
     })
     .await?;
     runtime.cancel();
+    chat.0.cancel();
     Ok(())
 }
 
@@ -704,6 +715,162 @@ async fn list_ai_models(
     ai::fetch_models(provider, provider.endpoint(), &key).await
 }
 
+/// Chat replies use their own request slot, so a long conversation does not block
+/// tests or other generation; changing AI settings or keys stops both.
+#[derive(Default)]
+pub(crate) struct ChatRuntime(pub(crate) ai::AiRuntime);
+
+async fn chat_task<T: Send + 'static>(
+    app: &tauri::AppHandle,
+    operation: impl FnOnce(&mut rusqlite::Connection) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let data_dir = app_data_dir(app)?;
+    storage_task(move || operation(&mut storage::open(data_dir)?))
+        .await
+        .map_err(|_| "本地对话记录任务未完成，请重试。".to_string())?
+}
+
+#[tauri::command]
+async fn list_chat_sessions(app: tauri::AppHandle) -> Result<Vec<ai::chat::Session>, String> {
+    chat_task(&app, |db| ai::chat::list_sessions(db)).await
+}
+
+#[tauri::command]
+async fn create_chat_session(
+    app: tauri::AppHandle,
+    choice: ai::chat::ModelChoice,
+) -> Result<ai::chat::Session, String> {
+    chat_task(&app, move |db| ai::chat::create_session(db, choice)).await
+}
+
+#[tauri::command]
+async fn rename_chat_session(
+    app: tauri::AppHandle,
+    id: i64,
+    title: String,
+) -> Result<ai::chat::Session, String> {
+    chat_task(&app, move |db| ai::chat::rename_session(db, id, &title)).await
+}
+
+#[tauri::command]
+async fn delete_chat_session(app: tauri::AppHandle, id: i64) -> Result<(), String> {
+    chat_task(&app, move |db| ai::chat::delete_session(db, id)).await
+}
+
+#[tauri::command]
+async fn set_chat_session_model(
+    app: tauri::AppHandle,
+    id: i64,
+    choice: ai::chat::ModelChoice,
+) -> Result<ai::chat::Session, String> {
+    chat_task(&app, move |db| ai::chat::set_session_model(db, id, choice)).await
+}
+
+#[tauri::command]
+async fn list_chat_messages(
+    app: tauri::AppHandle,
+    session_id: i64,
+) -> Result<Vec<ai::chat::Message>, String> {
+    chat_task(&app, move |db| ai::chat::messages(db, session_id)).await
+}
+
+/// Sends `content` (or, without it, regenerates the last reply) with `choice`, streaming
+/// visible text to `on_text`. An error means nothing was stored or sent; once the user
+/// message is stored, failures come back in the result with any partial reply saved.
+async fn chat_reply(
+    app: tauri::AppHandle,
+    runtime: &ChatRuntime,
+    session_id: i64,
+    content: Option<String>,
+    choice: ai::chat::ModelChoice,
+    on_text: tauri::ipc::Channel<String>,
+) -> Result<ai::chat::SendResult, String> {
+    let handle = app.clone();
+    let (outcome, target) = ai::chat::run(
+        &runtime.0,
+        async move {
+            let planned = choice.clone();
+            let plan = settings_blocking(&handle, move |dir| {
+                ai::chat::plan(&dir, &ai::KeyringStore, planned)
+            })
+            .await?;
+            let (turns, target) = chat_task(&handle, move |db| {
+                let regenerate = match content {
+                    Some(content) => {
+                        ai::chat::add_user_message(db, session_id, &content, &choice)?;
+                        false
+                    }
+                    None => {
+                        ai::chat::set_session_model(db, session_id, choice)?;
+                        true
+                    }
+                };
+                ai::chat::history(db, session_id, regenerate)
+            })
+            .await?;
+            Ok((plan, turns, target))
+        },
+        |text| {
+            let _ = on_text.send(text.to_string());
+        },
+    )
+    .await?;
+    chat_task(&app, move |db| ai::chat::save_outcome(db, target, outcome)).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatSendInput {
+    session_id: i64,
+    content: String,
+    choice: ai::chat::ModelChoice,
+}
+
+#[tauri::command]
+async fn send_chat_message(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, ChatRuntime>,
+    input: ChatSendInput,
+    on_text: tauri::ipc::Channel<String>,
+) -> Result<ai::chat::SendResult, String> {
+    chat_reply(
+        app,
+        &runtime,
+        input.session_id,
+        Some(input.content),
+        input.choice,
+        on_text,
+    )
+    .await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatRegenerateInput {
+    session_id: i64,
+    choice: ai::chat::ModelChoice,
+}
+
+#[tauri::command]
+async fn regenerate_chat_reply(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, ChatRuntime>,
+    input: ChatRegenerateInput,
+    on_text: tauri::ipc::Channel<String>,
+) -> Result<ai::chat::SendResult, String> {
+    chat_reply(app, &runtime, input.session_id, None, input.choice, on_text).await
+}
+
+#[tauri::command]
+fn stop_chat_reply(runtime: tauri::State<'_, ChatRuntime>) -> bool {
+    runtime.0.cancel()
+}
+
+#[tauri::command]
+fn chat_reply_running(runtime: tauri::State<'_, ChatRuntime>) -> bool {
+    runtime.0.is_running()
+}
+
 #[tauri::command]
 async fn search_status(app: tauri::AppHandle) -> Result<search::SearchStatus, String> {
     let handle = app.clone();
@@ -721,9 +888,14 @@ async fn save_search_settings(
 ) -> Result<search::SearchSettings, String> {
     let handle = app.clone();
     settings_blocking(&app, move |dir| {
-        handle
+        let saved = handle
             .state::<search::SearchRuntime>()
-            .update(|| search::save_settings(&dir, input))
+            .update(|| search::save_settings(&dir, input))?;
+        // A page being read was allowed by the old setting.
+        if !saved.read_pages {
+            handle.state::<pages::PageRuntime>().cancel(None)?;
+        }
+        Ok(saved)
     })
     .await
 }
@@ -826,9 +998,10 @@ async fn mark_lead_candidate(
     search_id: i64,
     domain: String,
     status: leads::CandidateStatus,
+    name: Option<String>,
 ) -> Result<leads::Candidate, String> {
     catalog_task(app, move |dir| {
-        leads::mark_candidate(dir, search_id, domain, status)
+        leads::mark_candidate(dir, search_id, domain, status, name)
     })
     .await
 }
@@ -838,9 +1011,10 @@ async fn set_lead_candidate_status(
     app: tauri::AppHandle,
     candidate_id: i64,
     status: leads::CandidateStatus,
+    name: Option<String>,
 ) -> Result<leads::Candidate, String> {
     catalog_task(app, move |dir| {
-        leads::set_candidate_status(dir, candidate_id, status)
+        leads::set_candidate_status(dir, candidate_id, status, name)
     })
     .await
 }
@@ -920,6 +1094,60 @@ async fn list_competitor_searches(
     app: tauri::AppHandle,
 ) -> Result<Vec<catalog::competitors::search::Snapshot>, String> {
     catalog_task(app, catalog::competitors::search::list).await
+}
+
+#[tauri::command]
+async fn read_competitor_page(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, pages::PageRuntime>,
+    input: catalog::competitors::pages::PageInput,
+) -> Result<catalog::competitors::pages::PageSnapshot, String> {
+    let subject = input.subject.checked()?;
+    let handle = app.clone();
+    let request_id = input.request_id.clone();
+    let prepared = settings_blocking(&app, move |dir| {
+        handle
+            .state::<pages::PageRuntime>()
+            .prepare(&dir, &request_id)
+    })
+    .await?;
+    let read = pages::read(&runtime, prepared, &input.url).await?;
+    let read_id = read.id();
+    let handle = app.clone();
+    let result = catalog_task(app, move |dir| {
+        catalog::competitors::pages::record_read(
+            dir,
+            subject,
+            read,
+            &handle.state::<pages::PageRuntime>(),
+        )
+    })
+    .await;
+    // Also release the request if the data gate refused the task before its closure ran.
+    runtime.finish(read_id);
+    result
+}
+
+#[tauri::command]
+async fn cancel_page_read(app: tauri::AppHandle, request_id: String) -> Result<bool, String> {
+    let handle = app.clone();
+    settings_blocking(&app, move |_| {
+        handle
+            .state::<pages::PageRuntime>()
+            .cancel(Some(&request_id))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn list_competitor_pages(
+    app: tauri::AppHandle,
+    subject: catalog::competitors::search::SubjectInput,
+) -> Result<Vec<catalog::competitors::pages::PageSnapshot>, String> {
+    catalog_task(app, move |dir| {
+        catalog::competitors::pages::list(dir, subject)
+    })
+    .await
 }
 
 #[derive(serde::Deserialize)]
@@ -1097,6 +1325,156 @@ async fn convert_lead(
     .await
 }
 
+fn agent_keys() -> ai::NamedKeyring {
+    ai::NamedKeyring {
+        service: agents::registry::TOKEN_SERVICE,
+    }
+}
+
+fn source_keys() -> ai::NamedKeyring {
+    ai::NamedKeyring {
+        service: sources::SERVICE,
+    }
+}
+
+#[tauri::command]
+async fn agent_overview(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, agents::server::AgentRuntime>,
+) -> Result<agents::AgentOverview, String> {
+    let service = runtime.state();
+    settings_blocking(&app, move |dir| {
+        let port = agents::server::load_settings(&dir)
+            .map(|s| s.port)
+            .unwrap_or(agents::server::DEFAULT_PORT);
+        let conn = agents::store::open(&dir)?;
+        Ok(agents::AgentOverview {
+            service,
+            port,
+            platform: agents::Platform::current(),
+            agents: agents::store::list_agents(&conn)?,
+            audit: agents::store::recent_audit(&conn, 20)?,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn start_agent_service(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, agents::server::AgentRuntime>,
+) -> Result<agents::server::ServiceState, String> {
+    Ok(runtime.start(app_data_dir(&app)?).await)
+}
+
+#[tauri::command]
+async fn stop_agent_service(
+    runtime: tauri::State<'_, agents::server::AgentRuntime>,
+) -> Result<agents::server::ServiceState, String> {
+    Ok(runtime.stop().await)
+}
+
+#[tauri::command]
+async fn set_agent_port(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, agents::server::AgentRuntime>,
+    port: u16,
+) -> Result<agents::server::ServiceState, String> {
+    let dir = app_data_dir(&app)?;
+    let save_dir = dir.clone();
+    settings_blocking(&app, move |_| {
+        agents::server::save_settings(&save_dir, agents::server::AgentSettings { port })
+    })
+    .await?;
+    if matches!(
+        runtime.state(),
+        agents::server::ServiceState::Running { .. }
+    ) {
+        return Ok(runtime.start(dir).await);
+    }
+    Ok(runtime.state())
+}
+
+#[tauri::command]
+async fn create_agent(
+    app: tauri::AppHandle,
+    input: agents::registry::NewAgentInput,
+) -> Result<agents::registry::CreatedAgent, String> {
+    let handle = app.clone();
+    settings_blocking(&app, move |dir| {
+        let conn = agents::store::open(&dir)?;
+        let runtime = handle.state::<agents::server::AgentRuntime>();
+        agents::registry::create(&conn, &agent_keys(), runtime.index(), input)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_agent_status(
+    app: tauri::AppHandle,
+    id: String,
+    status: agents::AgentStatus,
+) -> Result<agents::AgentRecord, String> {
+    let handle = app.clone();
+    settings_blocking(&app, move |dir| {
+        let conn = agents::store::open(&dir)?;
+        let runtime = handle.state::<agents::server::AgentRuntime>();
+        agents::registry::set_status(&conn, runtime.index(), &id, status)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn reset_agent_token(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<agents::registry::CreatedAgent, String> {
+    let handle = app.clone();
+    settings_blocking(&app, move |dir| {
+        let conn = agents::store::open(&dir)?;
+        let runtime = handle.state::<agents::server::AgentRuntime>();
+        agents::registry::reset_token(&conn, &agent_keys(), runtime.index(), &id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn test_agent_connection(
+    app: tauri::AppHandle,
+    runtime: tauri::State<'_, agents::server::AgentRuntime>,
+    id: String,
+) -> Result<agents::probe::ProbeReport, String> {
+    let agents::server::ServiceState::Running { port } = runtime.state() else {
+        return Err("MCP 服务未启动。".into());
+    };
+    let token = settings_blocking(&app, move |_| {
+        agents::registry::get_token(&agent_keys(), &id)
+    })
+    .await?
+    .ok_or("未找到该 Agent 的令牌，请重置令牌后重试。")?;
+    agents::probe::run(port, token).await
+}
+
+#[tauri::command]
+async fn source_status(app: tauri::AppHandle) -> Result<sources::SourceStatus, String> {
+    settings_blocking(&app, |_| Ok(sources::status(&source_keys()))).await
+}
+
+#[tauri::command]
+async fn set_source_credential(app: tauri::AppHandle, key: String) -> Result<(), String> {
+    settings_blocking(&app, move |_| sources::set_credential(&source_keys(), &key)).await
+}
+
+#[tauri::command]
+async fn clear_source_credential(app: tauri::AppHandle) -> Result<(), String> {
+    settings_blocking(&app, |_| sources::clear_credential(&source_keys())).await
+}
+
+#[tauri::command]
+async fn test_source_connection() -> Result<sources::ToolsReport, String> {
+    sources::test(&source_keys(), sources::ENDPOINT).await
+}
+
 pub fn run() {
     if catalog::maybe_run_pdf_worker() {
         return;
@@ -1106,8 +1484,21 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(ai::AiRuntime::default())
+        .manage(ChatRuntime::default())
         .manage(storage::restore::RestoreRuntime::default())
         .manage(search::SearchRuntime::default())
+        .manage(pages::PageRuntime::default())
+        .manage(agents::server::AgentRuntime::default())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                if let Ok(dir) = app_data_dir(&handle) {
+                    let runtime = handle.state::<agents::server::AgentRuntime>();
+                    runtime.start(dir).await;
+                }
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             workspace_status,
             backup_commands::create_backup,
@@ -1172,6 +1563,16 @@ pub fn run() {
             test_ai_connection,
             cancel_ai_test,
             list_ai_models,
+            list_chat_sessions,
+            create_chat_session,
+            rename_chat_session,
+            delete_chat_session,
+            set_chat_session_model,
+            list_chat_messages,
+            send_chat_message,
+            regenerate_chat_reply,
+            stop_chat_reply,
+            chat_reply_running,
             search_status,
             save_search_settings,
             set_search_credential,
@@ -1193,6 +1594,9 @@ pub fn run() {
             preview_competitor_query,
             search_competitor,
             list_competitor_searches,
+            read_competitor_page,
+            cancel_page_read,
+            list_competitor_pages,
             parse_lead_request,
             analyze_conversation,
             generate_lead_brief,
@@ -1203,6 +1607,18 @@ pub fn run() {
             save_lead_review,
             preview_lead_conversion,
             convert_lead,
+            agent_overview,
+            start_agent_service,
+            stop_agent_service,
+            set_agent_port,
+            create_agent,
+            set_agent_status,
+            reset_agent_token,
+            test_agent_connection,
+            source_status,
+            set_source_credential,
+            clear_source_credential,
+            test_source_connection,
             amazon_ops_commands::list_ops_tasks,
             amazon_ops_commands::create_ops_task,
             amazon_ops_commands::update_ops_task,

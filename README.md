@@ -22,7 +22,7 @@
 
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/LICENSE-APACHE%202.0-06b6d4?style=for-the-badge&amp;labelColor=525252" alt="许可证：Apache 2.0"></a>
-    <img src="https://img.shields.io/badge/VERSION-0.1.0-0284c7?style=for-the-badge&amp;labelColor=525252" alt="版本：0.1.0">
+    <img src="https://img.shields.io/badge/VERSION-0.0.1-0284c7?style=for-the-badge&amp;labelColor=525252" alt="版本：0.0.1">
     <img src="https://img.shields.io/badge/STATUS-IN%20DEVELOPMENT-16a34a?style=for-the-badge&amp;labelColor=525252" alt="状态：开发中">
   </p>
   <p>
@@ -44,7 +44,9 @@ TradeQuill 已提供第一条本地业务主线：客户档案、询盘统一归
 
 数据管理提供完整备份的创建、校验与整体恢复；CSV / Excel 导入导出仍未实现。第一版不接入 AI、云端同步、遥测或远程字体，不需要数据库服务器；完全退出应用后不会在后台发送提醒。
 
-后续版本在设置页增加可选的 AI 模型服务（DeepSeek、ChatGPT/OpenAI、Claude/Anthropic 三家厂商，分页签保存各自 API Key 并从厂商模型列表中选择模型），默认关闭，目前提供模型配置、凭据保存、连接测试与知识问答的可选模型预览，以及独立启用的 Brave Search API 搜索连接测试（固定公开查询，展示真实来源摘要，不读取网页正文）。客户管理中的「线索智搜」可按产品、国家、买家类型生成可编辑的搜索语句（条件可选由模型从一句话描述中整理，采用后才填入表单），经 Brave 搜索公开企业，按网站归组、与已有客户查重并保存到本地线索池，不读取网站、不自动建客户，见 [线索智搜规则](docs/lead-search.md)。线索池中的线索可按公开规则评估（匹配度与证据充分度分开、每项附来源），记录人工优先级，确认后关联或创建客户；可选让模型根据已保存的搜索摘要列出待核实事项（逐字摘录、不打分、不做跟进决定），采用后与人工备注分开保存，见 [线索评估规则](docs/lead-evaluation.md)。竞品搜索取证的真实 Brave 搜索与 Windows 尚待验收；模型问答、竞品总结、线索核实要点与智搜条件整理的效果尚待系统验收。客户管理中的「沟通分析」可粘贴一段对话，由模型整理带原文引用的客户诉求和待澄清问题，内容不写入磁盘，见 [沟通分析](docs/conversation-analysis.md)。数据流与限制见 [AI 服务设置](docs/ai-settings.md)。
+后续版本在设置页增加可选的 AI 模型服务（DeepSeek、ChatGPT/OpenAI、Claude/Anthropic 三家厂商，分页签保存各自 API Key 并从厂商模型列表中选择模型），默认关闭，目前提供模型配置、凭据保存、连接测试与知识问答的可选模型预览，以及独立启用的 Brave Search API 搜索连接测试（固定公开查询，展示真实来源摘要，不读取网页正文）。客户管理中的「线索智搜」可按产品、国家、买家类型生成可编辑的搜索语句（条件可选由模型从一句话描述中整理，采用后才填入表单），经 Brave 搜索公开企业，按网站归组、与已有客户查重，确认企业名称后保存到本地线索池；搜索结果只在本次运行中临时显示、不写入数据库，不读取网站、不自动建客户，见 [线索智搜规则](docs/lead-search.md)。线索池中的线索可按公开规则评估（匹配度与证据充分度分开、每项附来源），记录人工优先级，确认后关联或创建客户；证据只来自用户核实后补充的来源，可选让模型根据这些来源列出待核实事项（逐字摘录、不打分、不做跟进决定），采用后与人工备注分开保存，见 [线索评估规则](docs/lead-evaluation.md)。竞品对比可另行启用网页读取（默认关闭），按用户填写的网址读取一个公开网页的文字并引用原文。竞品公开搜索只用来找企业和网页，结果不保存也不能直接引用，真实 Brave 搜索尚待验收；网页读取已在 macOS 用公开示例页面实测，真实竞品材料的系统效果与 Windows 原生界面仍待验收，见[网页读取验收](docs/validation/issue25-page-reading.md)；模型问答、竞品总结、线索核实要点与智搜条件整理的效果尚待系统验收。侧栏「AI 对话」可在已配置的 DeepSeek、ChatGPT、Claude 之间切换模型多轮提问，回复流式显示，可停止、重新生成和复制；只发送输入内容和本会话历史，会话记录只存本机，见 [AI 服务设置](docs/ai-settings.md#ai-对话的数据流)。客户管理中的「沟通分析」可粘贴一段对话，由模型整理带原文引用的客户诉求和待澄清问题，内容不写入磁盘，见 [沟通分析](docs/conversation-analysis.md)。数据流与限制见 [AI 服务设置](docs/ai-settings.md)。
+
+亚马逊运营侧栏的「Agent 与数据源」页提供外部 Agent 接入：登记 Claude Code、Codex、DeepSeek Harness，经本机 MCP 服务（仅监听 127.0.0.1，目前只有 `whoami`）和复制式配置片段连接，并可保存卖家精灵 MCP 授权做连接测试；真实客户端连接待桌面验收，见 [Agent 接入](docs/agent-access.md)。
 
 ## 开发环境
 
@@ -113,7 +115,7 @@ Tauri 按 `com.tradequill.desktop` 标识确定应用数据目录，设置页显
 - macOS：`~/Library/Application Support/com.tradequill.desktop/`。
 - Windows：`%APPDATA%/com.tradequill.desktop/`。
 
-目录内包含 `tradequill.sqlite3`、`attachments/`，以及加载数据库时生成的 `safety-backups/`（恢复前安全备份，`.tqbackup` 格式的未加密完整副本，保留最近 3 份）。schema 12 保留客户、询盘、报价、样品进度、跟进任务和每日提醒去重记录，包含产品档案、轻量知识库、供应商、报价版本、订单及成本历史，并追加独立保存的问答与引用快照、竞品对比报告，以及线索池、线索评估、人工复核、模型核实要点与客户关联；竞品公开搜索的摘要快照也保存在本机。亚马逊运营的任务、证据、指标、参数、计算记录与审计表已建立但尚无界面使用，见 [运营本机存储](docs/amazon-ops-storage.md)。知识资料原件、解析文本与版本保存在 SQLite 中，未改变的内容由版本共享引用，元数据修订不重复占用内容容量；资料删除只清除无引用内容。存储、迁移与回退规则见 [内容复用方案](docs/knowledge-content-storage.md)。迁移通过事务和 `PRAGMA user_version` 控制；高于当前支持版本的数据会被拒绝，不做降级覆盖。再次启动不会清空数据。当前数据库没有应用层加密。
+目录内包含 `tradequill.sqlite3`、`attachments/`，以及加载数据库时生成的 `safety-backups/`（恢复前安全备份，`.tqbackup` 格式的未加密完整副本，保留最近 3 份）。schema 15 保留客户、询盘、报价、样品进度、跟进任务和每日提醒去重记录，包含产品档案、轻量知识库、供应商、报价版本、订单及成本历史，并追加独立保存的问答与引用快照、竞品对比报告，以及线索池、线索评估、人工复核、模型核实要点与客户关联；读取的网页正文快照也保存在本机；线索和竞品的公开搜索结果不保存（schema 14 删除了之前保存的搜索结果并覆写其占用的空间；升级前已有的备份文件仍含旧结果，需要时自行删除）。AI 对话的会话与消息（schema 15 新增）也保存在本机。亚马逊运营的任务、证据、指标、参数、计算记录与审计表已建立但尚无界面使用，见 [运营本机存储](docs/amazon-ops-storage.md)。知识资料原件、解析文本与版本保存在 SQLite 中，未改变的内容由版本共享引用，元数据修订不重复占用内容容量；资料删除只清除无引用内容。存储、迁移与回退规则见 [内容复用方案](docs/knowledge-content-storage.md)。迁移通过事务和 `PRAGMA user_version` 控制；高于当前支持版本的数据会被拒绝，不做降级覆盖。再次启动不会清空数据。当前数据库没有应用层加密。
 
 主题偏好存于本机 WebView localStorage，不纳入备份；业务数据只经 Rust 访问 SQLite。完整备份使用 `.tqbackup`，包含数据库和 `attachments/`，覆盖客户、交易、资料原件、版本与提醒去重记录，不包含系统钥匙串中的密钥。CSV / Excel 导出不能替代完整备份。
 

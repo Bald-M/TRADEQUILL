@@ -61,9 +61,17 @@ const candidate: leads.LeadCandidate = {
   domain: "alpha-trading.de",
   name: "Alpha Trading",
   status: "saved",
-  evidence: [],
-  evidenceCount: 1,
-  manualSources: [],
+  manualSources: [
+    {
+      title: "Alpha about page",
+      url: "https://alpha-trading.de/about",
+      description: "Vacuum flask importer",
+      retrievedAt: "2026-11-30",
+      query: "",
+      manual: true,
+    },
+  ],
+  searchProfile: null,
   customerMatches: [],
   createdAt: "2026-11-30T03:01:00Z",
   updatedAt: "2026-11-30T03:01:00Z",
@@ -78,6 +86,7 @@ const profile: leads.LeadCriteria = {
 
 const evaluated: leads.LeadReview = {
   candidateId: 9,
+  evaluationError: null,
   evaluation: {
     profile,
     evaluatedAt: "2026-11-30T04:00:00Z",
@@ -95,7 +104,7 @@ const evaluated: leads.LeadReview = {
           label: "产品/用途匹配",
           weight: 40,
           status: "matched",
-          explanation: "搜索摘要提到 vacuum、flask。",
+          explanation: "人工来源提到 vacuum、flask。",
           citations: [
             {
               evidenceIndex: 0,
@@ -254,12 +263,10 @@ describe("LeadEvaluation", { timeout: 15_000 }, () => {
     await userEvent.click(
       await screen.findByRole("button", { name: "查看模型与发送范围" }),
     );
-    expect(
-      await screen.findByText(/已保存的 1 条搜索摘要中最新的/),
-    ).toBeVisible();
+    expect(await screen.findByText(/1 条人工补充来源中最新的/)).toBeVisible();
     expect(leads.generateLeadBrief).not.toHaveBeenCalled();
     await userEvent.click(
-      screen.getByRole("button", { name: "发送搜索摘要并生成核实要点" }),
+      screen.getByRole("button", { name: "发送人工来源并生成核实要点" }),
     );
     expect(leads.generateLeadBrief).toHaveBeenCalledWith({
       candidateId: 9,
@@ -668,7 +675,7 @@ it("protects an adopted model brief and saves it on request before leaving", asy
   protectedEvaluation(evaluated);
   await user.click(screen.getByRole("button", { name: "查看模型与发送范围" }));
   await user.click(
-    await screen.findByRole("button", { name: "发送搜索摘要并生成核实要点" }),
+    await screen.findByRole("button", { name: "发送人工来源并生成核实要点" }),
   );
   await user.click(
     await screen.findByRole("button", { name: "采用为核实要点" }),

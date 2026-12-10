@@ -17,6 +17,8 @@ vi.mock("@/lib/workspace", () => ({
 }));
 
 beforeEach(() => {
+  // Skip the first-launch tour; ProductTour.test.tsx covers it.
+  localStorage.setItem("tradequill-tour", "done");
   vi.mocked(getWorkspaceStatus).mockRejectedValue(new Error("需要桌面环境"));
 });
 afterEach(cleanup);
@@ -33,6 +35,7 @@ it("groups navigation into workspace, Amazon operations and system", () => {
     "客户管理",
     "业务管理",
     "产品与知识库",
+    "AI 对话",
   ]);
   expect(labels("亚马逊运营 · 团队")).toEqual(
     amazonPages.map(({ label }) => label),
@@ -49,7 +52,7 @@ it("shows the team space as not connected only on operations pages", async () =>
   expect(header).toHaveTextContent("个人空间工作台本地模式");
 
   const entry = screen.getByRole("button", { name: "运营总览" });
-  for (let index = 0; index < 6; index += 1) await user.tab(); // 跳转链接与工作空间 4 项
+  for (let index = 0; index < 7; index += 1) await user.tab(); // 跳转链接与工作空间 5 项
   expect(entry).toHaveFocus();
   await user.keyboard("{Enter}");
   expect(entry).toHaveAttribute("aria-current", "page");
@@ -96,13 +99,25 @@ it("explains the six-step split and hard thresholds on the overview", async () =
   expect(screen.getByRole("note")).toHaveTextContent("尚未实现");
 });
 
-it.each(amazonPages.slice(1))(
-  "marks $label as not implemented",
-  async ({ label }) => {
-    const user = userEvent.setup();
-    render(<App />);
-    await user.click(screen.getByRole("button", { name: label }));
-    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(label);
-    expect(screen.getByText(`${label}尚未实现`)).toBeInTheDocument();
-  },
-);
+it.each(
+  amazonPages.filter(({ id }) => id !== "ops-overview" && id !== "ops-agents"),
+)("marks $label as not implemented", async ({ label }) => {
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: label }));
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(label);
+  expect(screen.getByText(`${label}尚未实现`)).toBeInTheDocument();
+});
+
+it("shows agent access on the Agent 与数据源 page, not in settings", async () => {
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: "Agent 与数据源" }));
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+    "Agent 与数据源",
+  );
+  expect(screen.queryByText("Agent 与数据源尚未实现")).not.toBeInTheDocument();
+  expect(screen.getByText("接入与数据源设置")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "设置" }));
+  expect(screen.queryByText("接入与数据源设置")).not.toBeInTheDocument();
+});
