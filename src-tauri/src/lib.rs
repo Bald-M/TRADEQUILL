@@ -1447,6 +1447,8 @@ pub fn run() {
             amazon_ops_commands::list_ops_tasks,
             amazon_ops_commands::create_ops_task,
             amazon_ops_commands::update_ops_task,
+            amazon_ops_commands::list_ops_board,
+            amazon_ops_commands::estimate_ops_task_quota,
             amazon_ops_commands::list_ops_task_runs,
             amazon_ops_commands::list_ops_candidates,
             amazon_ops_commands::get_ops_evidence,

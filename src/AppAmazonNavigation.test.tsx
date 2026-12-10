@@ -99,13 +99,22 @@ it("explains the six-step split and hard thresholds on the overview", async () =
   expect(screen.getByRole("note")).toHaveTextContent("尚未实现");
 });
 
-it.each(amazonPages.slice(1))(
-  "marks $label as not implemented",
-  async ({ label }) => {
-    const user = userEvent.setup();
-    render(<App />);
-    await user.click(screen.getByRole("button", { name: label }));
-    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(label);
-    expect(screen.getByText(`${label}尚未实现`)).toBeInTheDocument();
-  },
-);
+it("opens the task board instead of a placeholder", async () => {
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: "任务看板" }));
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+    "任务看板",
+  );
+  expect(screen.queryByText("任务看板尚未实现")).toBeNull();
+});
+
+it.each(
+  amazonPages.filter(({ id }) => id !== "ops-overview" && id !== "ops-board"),
+)("marks $label as not implemented", async ({ label }) => {
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: label }));
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(label);
+  expect(screen.getByText(`${label}尚未实现`)).toBeInTheDocument();
+});

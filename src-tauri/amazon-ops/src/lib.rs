@@ -56,6 +56,11 @@ pub fn migrate(transaction: &Transaction<'_>) -> rusqlite::Result<()> {
     transaction.execute_batch(include_str!("schema.sql"))
 }
 
+/// schema 16：选品任务看板的挂起与指定 Agent（#66）。在 [`migrate`] 之后执行。
+pub fn migrate_board(transaction: &Transaction<'_>) -> rusqlite::Result<()> {
+    transaction.execute_batch(include_str!("board.sql"))
+}
+
 fn new_id() -> String {
     uuid::Uuid::now_v7().to_string()
 }

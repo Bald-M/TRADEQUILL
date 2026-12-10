@@ -1,5 +1,6 @@
-//! 亚马逊运营的业务 IPC（#62）。界面只能读取，以及以本机操作人身份新建/修改任务、保存参数和
-//! 处理建议；证据、指标、计算记录、用量和审计只由 Rust 端写入。
+//! 亚马逊运营的业务 IPC（#62、#66）。界面只能读取，以及以本机操作人身份新建任务、在看板上
+//! 指派/暂停/继续/取消/重跑/处理异常、保存参数和处理建议；状态推进、证据、指标、计算记录、
+//! 用量和审计只由 Rust 端写入。
 
 use crate::{app_data_dir, storage, storage_task};
 use amazon_ops::{audit, candidates, evidence, params, suggestions, tasks, Actor};
@@ -33,12 +34,23 @@ pub(crate) async fn create_ops_task(
 #[tauri::command]
 pub(crate) async fn update_ops_task(
     app: tauri::AppHandle,
-    input: tasks::TaskUpdate,
+    input: tasks::TaskAction,
 ) -> Result<tasks::Task, String> {
-    ops_task(app, |conn| {
-        tasks::update(conn, &Actor::local_human(), input)
-    })
-    .await
+    ops_task(app, |conn| tasks::act(conn, &Actor::local_human(), input)).await
+}
+
+#[tauri::command]
+pub(crate) async fn list_ops_board(app: tauri::AppHandle) -> Result<Vec<tasks::BoardCard>, String> {
+    ops_task(app, |conn| tasks::board(conn)).await
+}
+
+#[tauri::command]
+pub(crate) async fn estimate_ops_task_quota(
+    app: tauri::AppHandle,
+    source: tasks::Source,
+) -> Result<tasks::QuotaEstimate, String> {
+    let today = chrono::Local::now().date_naive();
+    ops_task(app, move |conn| tasks::estimate_quota(conn, source, today)).await
 }
 
 #[tauri::command]
