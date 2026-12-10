@@ -10,6 +10,10 @@
 
 - 外部 Agent 接入（#76）：在运营侧栏的「Agent 与数据源」页登记 Claude Code、Codex、DeepSeek Harness，本机 MCP 服务（127.0.0.1:47823，Streamable HTTP，仅 `whoami`）按请求校验 Host、Origin 与令牌；令牌只显示一次、存系统钥匙串，Agent 身份与审计放在独立本机库，可停用、重置；提供按客户端分开的环境变量接入片段（仅复制，不改客户端配置）与真实连接测试；新增卖家精灵 MCP 授权保存与连接测试（只做初始化和工具清单）。Claude Code、Codex、DeepSeek Harness 与卖家精灵已在 macOS 真实连接验收，Windows 钥匙串与客户端待桌面验收，见 [Agent 接入](docs/agent-access.md)。
 
+### Changed
+
+- Issue 约定改为每单独立：不建 Epic、父 Issue 或 sub-issue，共同验收写进每一条，只保留 blocked-by 依赖。
+
 ## [0.0.1] - 2026-12-07
 
 首个发布版本，对应 Sprint 1（#139）。线索智搜与评估、竞品分析、知识问答模型预览、沟通分析、AI 服务设置和亚马逊运营界面骨架为预览，尚未完成真实服务与 Windows 验收。
