@@ -43,6 +43,7 @@ import { ChatWorkspace } from "@/components/chat/ChatWorkspace";
 import { BackupWorkspace } from "@/components/backup/BackupWorkspace";
 import { SafetyBackupsCard } from "@/components/backup/SafetyBackupsCard";
 import { SearchSettingsCard } from "@/components/settings/SearchSettingsCard";
+import { AgentAccessCard } from "@/components/settings/AgentAccessCard";
 import {
   UnsavedChangesProvider,
   useGuardedNavigation,
@@ -91,7 +92,11 @@ const navGroups = [
   { id: "system", label: "系统", pages: systemPages },
 ] as const;
 const pages = [...workspacePages, ...amazonPages, ...systemPages];
-const implementedAmazonPages = new Set<string>(["ops-overview", "ops-board"]);
+const implementedAmazonPages = new Set<string>([
+  "ops-overview",
+  "ops-board",
+  "ops-agents",
+]);
 type Page = (typeof pages)[number]["id"];
 type StorageState =
   | { kind: "loading" }
@@ -458,7 +463,9 @@ function Workspace() {
                             ? "每一步里，人、Agent、平台和数据源各自负责什么。"
                             : page === "ops-board"
                               ? "建选品任务，按状态跟进进度，处理暂停、异常和重跑。"
-                              : "亚马逊运营模块的规划页面。"
+                              : page === "ops-agents"
+                                ? "外部 Agent 经本机 MCP 服务接入，平台连接卖家精灵。"
+                                : "亚马逊运营模块的规划页面。"
                           : "一个专注、轻量的本地外贸工作空间。"}
             </p>
           </div>
@@ -803,6 +810,8 @@ function Workspace() {
           {page === "ops-board" && storage.kind === "ready" && (
             <TaskBoard key={attempt} />
           )}
+
+          {page === "ops-agents" && <AgentAccessCard />}
 
           {amazonPage && !implementedAmazonPages.has(page) && (
             <Card className="shadow-none">

@@ -91,7 +91,8 @@ export function AmazonOpsOverview() {
         role="note"
         className="rounded-lg border bg-muted/40 p-4 text-sm leading-6"
       >
-        以下是规划中的选品流程与分工说明。除本页外，其余运营功能尚未实现，目前不读取也不保存运营数据。
+        以下是规划中的选品流程与分工说明。除本页和「Agent
+        与数据源」外，其余运营功能尚未实现，目前不读取也不保存运营数据。
       </p>
       <div
         role="region"
