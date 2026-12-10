@@ -219,6 +219,40 @@ fn numbers_are_compared_by_value_not_spelling() {
 }
 
 #[test]
+fn unsupported_price_claim_is_not_a_ranking_but_asserted_rankings_are_rejected() {
+    let p = plan(Provider::Openai, "http://localhost:1/v1");
+    let output = |text: &str| {
+        reply(serde_json::json!({
+            "points":[{"kind":"suggestion","text":text,"cells":[3,4]}],"gaps":[]
+        }))
+    };
+    for text in [
+        "两者公开价格条件不同。",
+        "不支持价格优势。",
+        "不支持宣传价格优势",
+        // Captured from the real model acceptance case with incomparable prices.
+        "建议先统一报价币种、计价单位、起订数量及税费和运费口径，再形成价格定位；现有材料不支持宣传价格优势。",
+    ] {
+        parse(&p, &context(), &output(text)).expect(text);
+    }
+    for text in [
+        "现有材料支持宣传价格优势。",
+        "现有材料不支持宣传价格优势，但本方更便宜。",
+        "现有材料不支持宣传价格优势。本方价格更低。",
+        "现有材料不是不支持宣传价格优势。",
+        "现有材料并非不支持宣传价格优势。",
+        "我们不能不支持宣传价格优势。",
+        "我们不得不支持宣传价格优势。",
+        "没有理由不支持宣传价格优势。",
+        "现有材料并不是完全不支持宣传价格优势。",
+        "现有材料不支持宣传价格优势的说法并不成立。",
+        "现有材料不支持宣传价格优势。这种说法不成立。",
+    ] {
+        assert!(parse(&p, &context(), &output(text)).is_err(), "{text}");
+    }
+}
+
+#[test]
 fn anthropic_requests_put_instructions_in_system() {
     let request = request(&plan(Provider::Anthropic, "http://localhost:1"), &context());
     assert_eq!(request["system"], SYSTEM);

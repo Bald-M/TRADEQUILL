@@ -359,6 +359,7 @@ async fn run_with<C, T>(
 
 mod checks;
 pub mod competitor;
+pub mod conversation;
 pub mod lead;
 pub mod lead_query;
 

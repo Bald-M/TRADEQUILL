@@ -2,6 +2,8 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 
 export interface SearchSettings {
   enabled: boolean;
+  /** Reading public pages; a separate choice that needs no search key. */
+  readPages?: boolean;
 }
 
 export interface SearchStatus {

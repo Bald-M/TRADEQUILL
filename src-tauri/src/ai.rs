@@ -186,6 +186,7 @@ impl SecretStore for KeyringStore {
     }
 }
 
+pub mod chat;
 pub mod generation;
 
 /// Connection tests and answer generation share one cancellable request slot.

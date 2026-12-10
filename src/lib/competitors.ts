@@ -14,7 +14,8 @@ export type EvidenceKind =
   | "marketing"
   | "user-material"
   | "product-archive"
-  | "search-snippet";
+  | "search-snippet"
+  | "web-page";
 export type CellFlag = "ok" | "stale" | "archive-changed";
 
 export interface Subject {
@@ -36,8 +37,11 @@ export interface Evidence {
   source: string;
   excerpt: string;
   observedOn: string;
-  /** The saved search a "search-snippet" excerpt was quoted from. */
+  /** The search a "search-snippet" excerpt was quoted from; only in reports saved before
+   *  search results stopped being stored. New snippet citations are refused. */
   searchId?: number | null;
+  /** The saved page a "web-page" excerpt was quoted from. */
+  pageId?: number | null;
 }
 
 export interface PriceTier {
@@ -132,7 +136,8 @@ export const evidenceLabels: Record<EvidenceKind, string> = {
   marketing: "营销自述",
   "user-material": "用户材料",
   "product-archive": "本方产品档案",
-  "search-snippet": "搜索摘要（未读取网站）",
+  "search-snippet": "搜索摘要（旧版引用，未读取网站）",
+  "web-page": "网页正文（未核实）",
 };
 
 export const flagLabels: Record<Exclude<CellFlag, "ok">, string> = {
@@ -325,7 +330,7 @@ export async function generateCompetitorSummary(input: {
   });
 }
 
-/** One saved public search; results are plain text and never opened. */
+/** One public search of this run, held in memory only; results are plain text and never opened. */
 export interface CompetitorSearch {
   id: number;
   name: string;
@@ -356,7 +361,7 @@ export async function previewCompetitorQuery(
   return invoke<string>("preview_competitor_query", { subject });
 }
 
-/** Sends the reviewed query to the configured public search and saves the results. */
+/** Sends the reviewed query to the configured public search; results are not saved. */
 export async function searchCompetitor(input: {
   subject: SearchSubject;
   query: string;
@@ -366,6 +371,40 @@ export async function searchCompetitor(input: {
 
 export async function listCompetitorSearches(): Promise<CompetitorSearch[]> {
   return invoke<CompetitorSearch[]>("list_competitor_searches");
+}
+
+/** The text of one public page the user had the app read. */
+export interface CompetitorPage {
+  id: number;
+  name: string;
+  model: string;
+  company: string;
+  url: string;
+  title: string;
+  text: string;
+  truncated: boolean;
+  /** A platform or directory page, not one company's own site. */
+  directory: boolean;
+  retrievedAt: string;
+}
+
+/** Visits the reviewed address and saves the page's text. */
+export async function readCompetitorPage(input: {
+  subject: SearchSubject;
+  url: string;
+  requestId: string;
+}): Promise<CompetitorPage> {
+  return invoke<CompetitorPage>("read_competitor_page", { input });
+}
+
+export async function cancelPageRead(requestId: string): Promise<boolean> {
+  return invoke<boolean>("cancel_page_read", { requestId });
+}
+
+export async function listCompetitorPages(
+  subject: SearchSubject,
+): Promise<CompetitorPage[]> {
+  return invoke<CompetitorPage[]>("list_competitor_pages", { subject });
 }
 
 /** Local calendar date of a search, used as the date of evidence quoted from it. */

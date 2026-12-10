@@ -39,6 +39,10 @@ import {
   type Priority,
 } from "@/lib/leads";
 import { cancelSearchTest, getSearchStatus } from "@/lib/search";
+import {
+  useGuardedNavigation,
+  useUnsavedChanges,
+} from "@/components/ui/unsaved-changes";
 import { LeadEvaluation } from "./LeadEvaluation";
 
 type Readiness =
@@ -47,6 +51,7 @@ type Readiness =
   | { kind: "blocked"; message: string };
 
 export function LeadWorkspace() {
+  const guard = useGuardedNavigation();
   const [readiness, setReadiness] = useState<Readiness>({ kind: "loading" });
   const [countries, setCountries] = useState<[string, string][]>([]);
   const [criteria, setCriteria] = useState<LeadCriteria>(emptyCriteria);
@@ -67,15 +72,26 @@ export function LeadWorkspace() {
   const [poolTab, setPoolTab] = useState<CandidateStatus>("saved");
   const [poolFilter, setPoolFilter] = useState("");
   const [reviews, setReviews] = useState<Map<number, LeadReview>>(new Map());
+  const [reviewsLoaded, setReviewsLoaded] = useState(false);
+  const [reviewsError, setReviewsError] = useState("");
   const [gradeFilter, setGradeFilter] = useState<
     Grade | "none" | "pending" | ""
   >("");
   const [priorityFilter, setPriorityFilter] = useState<Priority | "">("");
+  const [profileProduct, setProfileProduct] = useState("");
+  const [profileCountry, setProfileCountry] = useState("");
+  const [profileBuyer, setProfileBuyer] = useState<BuyerType | "">("");
   const [expanded, setExpanded] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const searchRequest = useRef(0);
   const viewRequest = useRef(0);
+  const writing = useRef(false);
+  useUnsavedChanges({
+    dirty: false,
+    busy: busyDomain !== null,
+    save: async () => true,
+  });
 
   const currentCriteria: LeadCriteria = {
     ...criteria,
@@ -90,14 +106,19 @@ export function LeadWorkspace() {
       listLeadSearches(),
       listLeadCandidates(),
       // Evaluations are secondary: a failure must not hide the pool itself.
-      listLeadReviews().catch(() => null),
+      listLeadReviews().then(
+        (value) => ({ value, error: "" }),
+        (failure) => ({ value: null, error: catalogError(failure) }),
+      ),
     ]);
     // A slower, older refresh must not replace newer lists or a just-saved evaluation.
     if (request !== listRequest.current) return;
     setHistory(nextHistory);
     setPool(nextPool);
-    if (nextReviews)
-      setReviews(new Map(nextReviews.map((r) => [r.candidateId, r])));
+    setReviewsLoaded(nextReviews.value !== null);
+    setReviewsError(nextReviews.error);
+    if (nextReviews.value)
+      setReviews(new Map(nextReviews.value.map((r) => [r.candidateId, r])));
   }, []);
 
   useEffect(() => {
@@ -142,7 +163,7 @@ export function LeadWorkspace() {
     setMessage("");
     try {
       const next = await searchLeads(input);
-      // Show it unless the user opened another snapshot meanwhile; it is in history either way.
+      // Show it unless the user opened another search meanwhile; it is in this run's list either way.
       if (view === viewRequest.current) setSearch(next);
     } catch (failure) {
       // Keep the previous results; a failed or cancelled search adds nothing.
@@ -186,8 +207,13 @@ export function LeadWorkspace() {
         : current,
     );
 
-  const mark = async (group: ResultGroup, status: CandidateStatus) => {
-    if (!search || busyDomain) return;
+  const mark = async (
+    group: ResultGroup,
+    status: CandidateStatus,
+    name?: string,
+  ) => {
+    if (!search || writing.current) return;
+    writing.current = true;
     setBusyDomain(group.domain);
     setError("");
     try {
@@ -195,8 +221,13 @@ export function LeadWorkspace() {
         search.id,
         group.domain,
         status,
+        name,
       );
-      patchResults(group.domain, { candidateId: candidate.id, status });
+      patchResults(group.domain, {
+        candidateId: candidate.id,
+        status,
+        name: candidate.name,
+      });
       setMessage(
         status === "saved"
           ? `已将 ${group.domain} 保存到线索池（未创建客户）。`
@@ -206,27 +237,40 @@ export function LeadWorkspace() {
       setError(catalogError(failure));
       return;
     } finally {
+      // Keep edits locked until the refreshed status can no longer unmount them.
+      await refreshLists().catch((failure) =>
+        setError(`线索池刷新失败：${catalogError(failure)}`),
+      );
+      writing.current = false;
       setBusyDomain(null);
     }
-    refreshLists().catch((failure) =>
-      setError(`已保存，但线索池刷新失败：${catalogError(failure)}`),
-    );
   };
 
   const setStatus = async (
     candidate: LeadCandidate,
     status: CandidateStatus,
+    name?: string,
   ) => {
+    if (writing.current) return;
+    writing.current = true;
+    setBusyDomain(candidate.domain);
     setError("");
     try {
-      const next = await setLeadCandidateStatus(candidate.id, status);
+      const next = await setLeadCandidateStatus(candidate.id, status, name);
       if (next.status !== "saved" && expanded === next.id) setExpanded(null);
       setPool((current) =>
         (current ?? []).map((c) => (c.id === next.id ? next : c)),
       );
-      patchResults(next.domain, { candidateId: next.id, status: next.status });
+      patchResults(next.domain, {
+        candidateId: next.id,
+        status: next.status,
+        name: next.name,
+      });
     } catch (failure) {
       setError(catalogError(failure));
+    } finally {
+      writing.current = false;
+      setBusyDomain(null);
     }
   };
 
@@ -239,31 +283,63 @@ export function LeadWorkspace() {
   ];
   const visiblePool = (pool ?? []).filter((c) => {
     const review = reviews.get(c.id);
+    const profile =
+      reviewsLoaded && !review?.evaluationError
+        ? (review?.evaluation?.profile ?? c.searchProfile)
+        : null;
     const assessment = review?.evaluation?.assessment;
     const grade = assessment?.grade;
-    const pending = Boolean(
-      assessment?.findings.some(
-        (f) => f.status === "unknown" || f.status === "conflict",
-      ),
-    );
+    const pending =
+      Boolean(review?.evaluationError) ||
+      Boolean(
+        assessment?.findings.some(
+          (f) => f.status === "unknown" || f.status === "conflict",
+        ),
+      );
     // The lead being evaluated stays visible even if the result no longer fits the filter.
     if (c.id === expanded && c.status === poolTab) return true;
     return (
       c.status === poolTab &&
+      (reviewsLoaded ||
+        !(
+          gradeFilter ||
+          priorityFilter ||
+          profileProduct.trim() ||
+          profileCountry ||
+          profileBuyer
+        )) &&
       `${c.name} ${c.domain}`
         .toLowerCase()
         .includes(poolFilter.trim().toLowerCase()) &&
       (gradeFilter === "" ||
         (gradeFilter === "none"
-          ? !grade
+          ? !grade && !review?.evaluationError
           : gradeFilter === "pending"
             ? pending
             : grade === gradeFilter)) &&
       (priorityFilter === "" ||
-        (review?.review?.priority ?? "normal") === priorityFilter)
+        (review?.review?.priority ?? "normal") === priorityFilter) &&
+      (!profileProduct.trim() ||
+        profile?.product
+          .toLowerCase()
+          .includes(profileProduct.trim().toLowerCase())) &&
+      (profileCountry === "" ||
+        profile?.country ===
+          (profileCountry === "any" ? "" : profileCountry)) &&
+      (profileBuyer === "" || profile?.buyerType === profileBuyer)
     );
   });
-  const filtering = Boolean(poolFilter.trim() || gradeFilter || priorityFilter);
+  const unreadableReviews = [...reviews.values()].filter(
+    (review) => review.evaluationError,
+  ).length;
+  const filtering = Boolean(
+    poolFilter.trim() ||
+    gradeFilter ||
+    priorityFilter ||
+    profileProduct.trim() ||
+    profileCountry ||
+    profileBuyer,
+  );
 
   return (
     <div className="space-y-6">
@@ -472,6 +548,9 @@ export function LeadWorkspace() {
           >
             用相同语句重新搜索
           </Button>
+          <p className="text-xs leading-5 text-muted-foreground">
+            搜索结果只在本次运行中临时显示，不写入本地数据库，退出后清空。保存线索只记录你确认的企业名称、网站域名和这次的搜索条件；请打开网页核实后，在「评估与转为客户」里补充来源。
+          </p>
           {search.groups.length === 0 ? (
             <p className="rounded-md border border-dashed p-6 text-sm text-muted-foreground">
               没有搜索结果。可以换一种产品说法、放宽国家或买家类型后重试。
@@ -479,11 +558,19 @@ export function LeadWorkspace() {
           ) : (
             <ul className="space-y-3">
               {search.groups.map((group) => (
-                <li key={group.domain}>
+                <li key={`${search.id}-${group.domain}`}>
                   <ResultCard
                     group={group}
-                    busy={busyDomain === group.domain}
-                    onMark={(status) => void mark(group, status)}
+                    busy={busyDomain !== null}
+                    onMark={(status, name) => {
+                      const action = () => void mark(group, status, name);
+                      if (
+                        status === "ignored" &&
+                        group.pool?.candidateId === expanded
+                      )
+                        guard(action);
+                      else action();
+                    }}
                   />
                 </li>
               ))}
@@ -495,7 +582,7 @@ export function LeadWorkspace() {
       {history.length > 0 && (
         <section aria-labelledby="lead-history" className="space-y-2">
           <h3 id="lead-history" className="font-medium">
-            最近搜索（保留 30 次快照）
+            本次运行的搜索（最多 30 次，不保存，退出后清空）
           </h3>
           <ul className="flex flex-wrap gap-2">
             {history.map((item) => (
@@ -525,7 +612,13 @@ export function LeadWorkspace() {
               variant={poolTab === tab ? "default" : "outline"}
               aria-pressed={poolTab === tab}
               size="sm"
-              onClick={() => setPoolTab(tab)}
+              onClick={() => {
+                if (tab !== poolTab)
+                  guard(() => {
+                    setExpanded(null);
+                    setPoolTab(tab);
+                  });
+              }}
             >
               {tab === "saved" ? "已保存" : "已忽略"}（
               {(pool ?? []).filter((c) => c.status === tab).length}）
@@ -581,6 +674,88 @@ export function LeadWorkspace() {
             </Field>
           </div>
         </div>
+        <div className="grid gap-3 lg:grid-cols-3">
+          <Field id="lead-profile-product-filter" label="按目标产品筛选">
+            <Input
+              id="lead-profile-product-filter"
+              value={profileProduct}
+              onChange={(e) => setProfileProduct(e.target.value)}
+            />
+          </Field>
+          <div className="space-y-1.5">
+            <label
+              id="lead-profile-country-filter"
+              className="text-sm font-medium"
+            >
+              按目标国家筛选
+            </label>
+            <SelectField
+              aria-labelledby="lead-profile-country-filter"
+              value={profileCountry}
+              options={[
+                { value: "", label: "全部目标国家" },
+                { value: "any", label: "不限国家的画像" },
+                ...countries.map(([value, name]) => ({
+                  value,
+                  label: `${name}（${value}）`,
+                })),
+              ]}
+              onValueChange={setProfileCountry}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label
+              id="lead-profile-buyer-filter"
+              className="text-sm font-medium"
+            >
+              按目标买家类型筛选
+            </label>
+            <SelectField
+              aria-labelledby="lead-profile-buyer-filter"
+              value={profileBuyer}
+              options={[
+                { value: "", label: "全部目标买家类型" },
+                ...(Object.keys(buyerTypeLabels) as BuyerType[]).map(
+                  (value) => ({ value, label: buyerTypeLabels[value] }),
+                ),
+              ]}
+              onValueChange={(value) =>
+                setProfileBuyer(value as BuyerType | "")
+              }
+            />
+          </div>
+        </div>
+        <p className="text-xs leading-5 text-muted-foreground">
+          按最近一次已保存评估的画像筛选（包括已过期评估）；未评估时使用保存线索时的搜索目标。两者都没有时不猜测画像，启用目标筛选后不匹配。这是搜索或评估的目标，不代表企业实际产品、所在国家或买家身份。正在编辑的线索保持显示，收起后应用筛选。
+        </p>
+        {reviewsLoaded && unreadableReviews > 0 && (
+          <p role="status" className="text-sm">
+            有 {unreadableReviews}{" "}
+            条已有评估无法读取，目标条件筛选不会用搜索目标替代。可清除目标筛选或选择「有待核实项」，重新确认画像并评估；原记录和人工复核保留。
+          </p>
+        )}
+        {reviewsError && (
+          <div
+            role="alert"
+            className="space-y-2 rounded-md border border-destructive/30 p-3 text-sm"
+          >
+            <p>
+              评估信息读取失败：{reviewsError}
+              。评估状态尚未确认，分级、优先级和目标条件筛选暂不可用；不会改用搜索目标替代已保存的评估。线索仍可查看。
+            </p>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                void refreshLists().catch((failure) =>
+                  setError(catalogError(failure)),
+                )
+              }
+            >
+              重试读取线索与评估
+            </Button>
+          </div>
+        )}
         {pool === null ? (
           !error && (
             <p role="status" className="text-sm text-muted-foreground">
@@ -607,49 +782,55 @@ export function LeadWorkspace() {
                           {candidate.name}
                         </p>
                         <p className="break-all text-xs text-muted-foreground">
-                          {candidate.domain} · {candidate.evidenceCount} 条来源
-                          {candidate.manualSources.length > 0 &&
-                            ` + ${candidate.manualSources.length} 条人工补充`}{" "}
-                          · 更新于 {formatTime(candidate.updatedAt)}
+                          {candidate.domain} · {candidate.manualSources.length}{" "}
+                          条人工来源 · 更新于 {formatTime(candidate.updatedAt)}
                         </p>
                       </div>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() =>
-                          void setStatus(
-                            candidate,
-                            candidate.status === "saved" ? "ignored" : "saved",
-                          )
-                        }
-                      >
-                        {candidate.status === "saved" ? "忽略" : "恢复到已保存"}
-                      </Button>
+                      {!needsName(candidate) && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={busyDomain !== null}
+                          onClick={() =>
+                            guard(
+                              () =>
+                                void setStatus(
+                                  candidate,
+                                  candidate.status === "saved"
+                                    ? "ignored"
+                                    : "saved",
+                                ),
+                            )
+                          }
+                        >
+                          {candidate.status === "saved"
+                            ? "忽略"
+                            : "恢复到已保存"}
+                        </Button>
+                      )}
                     </div>
+                    {needsName(candidate) && (
+                      <RestoreWithName
+                        candidate={candidate}
+                        busy={busyDomain !== null}
+                        onRestore={(name) =>
+                          guard(() => void setStatus(candidate, "saved", name))
+                        }
+                      />
+                    )}
                     <ReviewSummary review={reviews.get(candidate.id)} />
                     <Matches matches={candidate.customerMatches} />
-                    {candidate.evidence.map((e, index) => (
-                      <div key={index} className="border-l-2 pl-3">
-                        <p className="break-words">{e.title}</p>
-                        <p className="break-all text-xs text-muted-foreground">
-                          {e.url}
-                        </p>
-                        <p className="break-words text-xs leading-5 text-muted-foreground">
-                          搜索摘要（未读取网站）：{e.description || "无摘要"}
-                        </p>
-                        <p className="text-xs text-muted-foreground">
-                          「{e.query}」· {formatTime(e.retrievedAt)}
-                        </p>
-                      </div>
-                    ))}
                     {candidate.status === "saved" && (
                       <Button
                         variant="ghost"
                         size="sm"
                         aria-expanded={expanded === candidate.id}
+                        disabled={!reviewsLoaded && expanded !== candidate.id}
                         onClick={() =>
-                          setExpanded(
-                            expanded === candidate.id ? null : candidate.id,
+                          guard(() =>
+                            setExpanded(
+                              expanded === candidate.id ? null : candidate.id,
+                            ),
                           )
                         }
                       >
@@ -662,6 +843,7 @@ export function LeadWorkspace() {
                       candidate.status === "saved" && (
                         <LeadEvaluation
                           candidate={candidate}
+                          blocked={busyDomain !== null || !reviewsLoaded}
                           review={reviews.get(candidate.id) ?? null}
                           countries={countries}
                           onCandidate={(next) =>
@@ -709,6 +891,48 @@ function Matches({ matches }: { matches: CustomerMatch[] }) {
   );
 }
 
+/** An ignored site still named after its domain has no confirmed name yet. */
+function needsName(candidate: LeadCandidate) {
+  return candidate.status === "ignored" && candidate.name === candidate.domain;
+}
+
+function RestoreWithName({
+  candidate,
+  busy,
+  onRestore,
+}: {
+  candidate: LeadCandidate;
+  busy: boolean;
+  onRestore: (name: string) => void;
+}) {
+  const [name, setName] = useState("");
+  const id = `lead-restore-name-${candidate.id}`;
+  return (
+    <div className="flex flex-wrap items-end gap-2">
+      <Field
+        id={id}
+        label="企业名称（恢复前确认）"
+        hint="忽略时以域名作为名称，恢复到已保存前请填写核实后的企业名称。"
+      >
+        <Input
+          id={id}
+          value={name}
+          maxLength={120}
+          onChange={(e) => setName(e.target.value)}
+        />
+      </Field>
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={busy || !name.trim()}
+        onClick={() => onRestore(name)}
+      >
+        恢复到已保存
+      </Button>
+    </div>
+  );
+}
+
 function ResultCard({
   group,
   busy,
@@ -716,8 +940,15 @@ function ResultCard({
 }: {
   group: ResultGroup;
   busy: boolean;
-  onMark: (status: CandidateStatus) => void;
+  onMark: (status: CandidateStatus, name?: string) => void;
 }) {
+  // A lead needs a name the user confirms before it is saved: a new site, or one
+  // ignored earlier (named after its domain). It starts from the first result title.
+  const [name, setName] = useState(group.suggestedName);
+  const isNew =
+    !group.directory &&
+    (!group.pool ||
+      (group.pool.status === "ignored" && group.pool.name === group.domain));
   return (
     <Card className="shadow-none">
       <CardContent className="space-y-2 p-4 text-sm">
@@ -744,13 +975,27 @@ function ResultCard({
             </p>
           </div>
         ))}
+        {isNew && (
+          <Field
+            id={`lead-name-${group.domain}`}
+            label="企业名称（保存前确认）"
+            hint="默认取第一条结果的标题，请改成核实后的企业名称。只保存名称、域名和搜索条件，不保存搜索结果。"
+          >
+            <Input
+              id={`lead-name-${group.domain}`}
+              value={name}
+              maxLength={120}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </Field>
+        )}
         <div className="flex flex-wrap gap-2">
           {!group.directory && group.pool?.status !== "saved" && (
             <Button
               size="sm"
               variant="outline"
-              disabled={busy}
-              onClick={() => onMark("saved")}
+              disabled={busy || (isNew && !name.trim())}
+              onClick={() => onMark("saved", isNew ? name : undefined)}
             >
               {group.pool?.status === "ignored"
                 ? "恢复并保存到线索池"
@@ -779,6 +1024,9 @@ function ReviewSummary({ review }: { review: LeadReview | undefined }) {
   const assessment = review.evaluation?.assessment;
   return (
     <p className="flex flex-wrap gap-2 text-xs">
+      {review.evaluationError && (
+        <span role="status">{review.evaluationError}</span>
+      )}
       {assessment && (
         <Badge variant="outline">
           规则：{gradeLabels[assessment.grade]} · 匹配 {assessment.matchScore} ·

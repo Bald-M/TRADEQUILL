@@ -39,6 +39,7 @@ type TestState =
 export function SearchSettingsCard() {
   const [status, setStatus] = useState<SearchStatus | null>(null);
   const [enabled, setEnabled] = useState(false);
+  const [readPages, setReadPages] = useState(false);
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -53,7 +54,10 @@ export function SearchSettingsCard() {
       const next = await getSearchStatus();
       if (id !== generation.current) return;
       setStatus(next);
-      if (resetDraft) setEnabled(next.settings.enabled);
+      if (resetDraft) {
+        setEnabled(next.settings.enabled);
+        setReadPages(next.settings.readPages ?? false);
+      }
       setError("");
       setTest(next.testRunning ? { kind: "background" } : { kind: "idle" });
     } catch (failure) {
@@ -69,7 +73,10 @@ export function SearchSettingsCard() {
   }, [load]);
 
   const running = test.kind === "running" || test.kind === "background";
-  const dirty = status !== null && enabled !== status.settings.enabled;
+  const dirty =
+    status !== null &&
+    (enabled !== status.settings.enabled ||
+      readPages !== (status.settings.readPages ?? false));
 
   // Distinguish successful writes from failed refreshes and invalidate late test replies.
   const write = async (
@@ -168,7 +175,8 @@ export function SearchSettingsCard() {
         </div>
         <CardDescription className="leading-6">
           Brave Search
-          API，独立于模型服务，默认关闭。用于连接测试、线索智搜和竞品公开搜索取证；网页正文读取尚未实现。
+          API，独立于模型服务，默认关闭。用于连接测试、线索智搜和竞品公开搜索取证。读取网页正文是另一个默认关闭的开关，不经过
+          Brave，也不需要 Key。
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
@@ -212,12 +220,25 @@ export function SearchSettingsCard() {
                 event.preventDefault();
                 void write(
                   async () => {
-                    const saved = await saveSearchSettings({ enabled });
+                    const saved = await saveSearchSettings({
+                      enabled,
+                      readPages,
+                    });
                     setEnabled(saved.enabled);
+                    setReadPages(saved.readPages ?? false);
                   },
-                  enabled
-                    ? "公开搜索已启用，仅在你主动操作时发出查询。"
-                    : "公开搜索已关闭，进行中的搜索测试已取消。",
+                  [
+                    enabled !== status.settings.enabled &&
+                      (enabled
+                        ? "公开搜索已启用，仅在你主动操作时发出查询。"
+                        : "公开搜索已关闭，进行中的搜索测试已取消。"),
+                    readPages !== (status.settings.readPages ?? false) &&
+                      (readPages
+                        ? "网页读取已启用，仅在你主动操作时访问网页。"
+                        : "网页读取已关闭，进行中的读取（如有）已取消。"),
+                  ]
+                    .filter(Boolean)
+                    .join("") || "搜索设置已保存。",
                 );
               }}
             >
@@ -232,6 +253,21 @@ export function SearchSettingsCard() {
                   <span className="font-medium">启用公开搜索</span>
                   <span className="block text-xs leading-5 text-muted-foreground">
                     取消勾选并保存会停止新查询并取消在途测试；已发送的查询无法撤回。本地业务和本地检索继续可用。
+                  </span>
+                </span>
+              </label>
+              <label className="flex items-start gap-3 text-sm">
+                <Checkbox
+                  className="mt-0.5"
+                  checked={readPages}
+                  disabled={busy}
+                  onChange={(event) => setReadPages(event.target.checked)}
+                />
+                <span>
+                  <span className="font-medium">允许读取网页正文</span>
+                  <span className="block text-xs leading-5 text-muted-foreground">
+                    在竞品对比中按你填写的网址读取一个公开 https
+                    网页的文字，对方网站会看到你的网络地址。不登录、不执行脚本、不访问本机或内网地址；取消勾选并保存会停止正在进行的读取。
                   </span>
                 </span>
               </label>

@@ -41,19 +41,24 @@ import {
 /** Evaluation, human review and customer conversion for one saved lead. */
 export function LeadEvaluation({
   candidate,
+  blocked = false,
   review,
   countries,
   onCandidate,
   onChanged,
 }: {
   candidate: LeadCandidate;
+  blocked?: boolean;
   review: LeadReview | null;
   countries: [string, string][];
   onCandidate: (candidate: LeadCandidate) => void;
   onChanged: (review: LeadReview) => void;
 }) {
   const [profile, setProfile] = useState<LeadCriteria | null>(
-    review?.evaluation?.profile ?? null,
+    review?.evaluation?.profile ??
+      (review?.evaluationError
+        ? { product: "", country: "", buyerType: "any", exclusions: [] }
+        : null),
   );
   const [rules, setRules] = useState<RuleSet | null>(null);
   const [busy, setBusy] = useState(false);
@@ -102,14 +107,16 @@ export function LeadEvaluation({
     setMessage("");
     try {
       const next = await work();
-      if (current !== request.current) return;
+      if (current !== request.current) return false;
       onChanged(next);
       setMessage(label);
+      return true;
     } catch (failure) {
       if (current === request.current) setError(catalogError(failure));
     } finally {
       if (current === request.current) setBusy(false);
     }
+    return false;
   };
 
   const openPreview = async () => {
@@ -128,6 +135,48 @@ export function LeadEvaluation({
     }
   };
 
+  const savedReview = review?.review;
+  const resetReview = () => {
+    setPriority(savedReview?.priority ?? "normal");
+    setReason(savedReview?.reason ?? "");
+    setNote(savedReview?.note ?? "");
+  };
+  const saveReview = () =>
+    act("人工复核已保存。", async () => {
+      const next = await saveLeadReview(candidate.id, {
+        priority,
+        reason,
+        note,
+      });
+      setPriority(next.review?.priority ?? "normal");
+      setReason(next.review?.reason ?? "");
+      setNote(next.review?.note ?? "");
+      return next;
+    });
+  useUnsavedChanges({
+    dirty:
+      priority !== (savedReview?.priority ?? "normal") ||
+      reason !== (savedReview?.reason ?? "") ||
+      note !== (savedReview?.note ?? ""),
+    busy: busy || modelBusy,
+    save: saveReview,
+    discard: resetReview,
+  });
+  useUnsavedChanges({
+    dirty:
+      !link &&
+      draft !== null &&
+      preview !== null &&
+      JSON.stringify(draft) !== JSON.stringify(preview.draft),
+    busy,
+    // Customer creation always requires its own explicit confirmation, even on navigation.
+    save: async () => {
+      setError("请先核对转客户预览并点击「确认创建客户」，或选择放弃并离开。");
+      return false;
+    },
+    discard: () => setDraft(preview?.draft ?? null),
+  });
+
   const profileChanged =
     profile !== null &&
     evaluation !== null &&
@@ -136,15 +185,23 @@ export function LeadEvaluation({
       profile.buyerType !== evaluation.profile.buyerType);
 
   return (
-    <div className="space-y-4 rounded-md border bg-muted/30 p-3 text-sm">
+    <fieldset
+      disabled={blocked}
+      className="min-w-0 space-y-4 rounded-md border bg-muted/30 p-3 text-sm"
+    >
       <ErrorNotice message={error} />
+      <ErrorNotice message={review?.evaluationError ?? ""} />
       {message && (
         <p role="status" className="text-muted-foreground">
           {message}
         </p>
       )}
 
-      <section aria-label="目标客户画像" className="space-y-3">
+      <fieldset
+        disabled={busy || modelBusy}
+        aria-label="目标客户画像"
+        className="space-y-3"
+      >
         <p className="font-medium">目标客户画像</p>
         {profile ? (
           <div className="grid gap-3 lg:grid-cols-3">
@@ -245,7 +302,7 @@ export function LeadEvaluation({
             <p>评估只看企业业务匹配，不是成交概率，也不是信用评分。</p>
           </div>
         )}
-      </section>
+      </fieldset>
 
       <ManualSources
         candidate={candidate}
@@ -329,7 +386,11 @@ export function LeadEvaluation({
         </section>
       )}
 
-      <section aria-label="人工复核" className="space-y-2">
+      <fieldset
+        disabled={busy || modelBusy}
+        aria-label="人工复核"
+        className="space-y-2"
+      >
         <p className="font-medium">人工复核（与规则结果分开保存）</p>
         <div className="grid gap-3 lg:grid-cols-2">
           <div className="space-y-1.5">
@@ -375,20 +436,16 @@ export function LeadEvaluation({
           size="sm"
           variant="outline"
           disabled={busy || modelBusy}
-          onClick={() =>
-            void act("人工复核已保存。", () =>
-              saveLeadReview(candidate.id, { priority, reason, note }),
-            )
-          }
+          onClick={() => void saveReview()}
         >
           保存人工复核
         </Button>
-      </section>
+      </fieldset>
 
       {review?.evaluation && (
         <LeadBrief
           candidateId={candidate.id}
-          sourceCount={candidate.evidenceCount}
+          sourceCount={candidate.manualSources.length}
           review={review}
           busy={busy}
           modelBusy={modelBusy}
@@ -397,7 +454,11 @@ export function LeadEvaluation({
         />
       )}
 
-      <section aria-label="转为客户" className="space-y-2">
+      <fieldset
+        disabled={busy || modelBusy}
+        aria-label="转为客户"
+        className="space-y-2"
+      >
         <p className="font-medium">转为客户</p>
         {link ? (
           <p role="status">
@@ -502,8 +563,8 @@ export function LeadEvaluation({
             </Button>
           </div>
         )}
-      </section>
-    </div>
+      </fieldset>
+    </fieldset>
   );
 }
 
@@ -525,7 +586,7 @@ function ManualSources({
   change: (
     label: string,
     work: () => Promise<LeadSourceChange>,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
 }) {
   const [draft, setDraft] = useState(emptySource);
   const [deleting, setDeleting] = useState("");
@@ -557,7 +618,7 @@ function ManualSources({
     <section aria-label="人工补充来源" className="space-y-2">
       <p className="font-medium">人工补充来源</p>
       <p className="text-xs leading-5 text-muted-foreground">
-        补充你自己查到的资料（展会名录、名片、官网等），参与规则评估并标明出处。规则按整词匹配，摘录请照抄原文。平台不打开网址，也不会发送给模型。
+        搜索结果不保存，线索的证据只来自这里：补充你打开网页或其他资料核实到的内容（官网、展会名录、名片等），参与规则评估并标明出处。规则按整词匹配，摘录请照抄原文；来自企业官网域名的来源才算「可核验」。平台不打开网址；生成模型核实要点时会发送这些来源。
       </p>
       {candidate.manualSources.map((s) => {
         const key = JSON.stringify(s);
@@ -619,7 +680,7 @@ function ManualSources({
         <summary ref={summary} className="cursor-pointer text-sm font-medium">
           补充一条来源
         </summary>
-        <div className="mt-3 space-y-3">
+        <fieldset disabled={busy || saving} className="mt-3 space-y-3">
           <div className="grid gap-3 lg:grid-cols-3">
             <Field id={`${id}-title`} label="来源名称">
               <Input
@@ -669,7 +730,7 @@ function ManualSources({
           >
             保存补充来源
           </Button>
-        </div>
+        </fieldset>
       </details>
     </section>
   );
@@ -703,7 +764,7 @@ function LeadBrief({
   /** A brief is being generated; saving or clearing waits for it. */
   modelBusy: boolean;
   onBusy: (busy: boolean) => void;
-  act: (label: string, work: () => Promise<LeadReview>) => Promise<void>;
+  act: (label: string, work: () => Promise<LeadReview>) => Promise<boolean>;
 }) {
   const saved = review.brief;
   const [adopted, setAdopted] = useState<Adopted | null>(null);
@@ -715,9 +776,29 @@ function LeadBrief({
   }, [saved?.body, saved?.updatedAt]);
 
   const evaluation = review.evaluation;
-  if (!evaluation) return null;
   const shown = adopted ?? saved;
   const changed = adopted !== null || text !== (saved?.body ?? "");
+  const save = async () => {
+    if (!shown) return false;
+    return act("模型核实要点已保存。", () =>
+      saveLeadBrief(candidateId, {
+        body: text,
+        generation: shown.generation,
+        evaluatedAt: shown.evaluatedAt,
+        adoptedDigest: adopted?.adoptedDigest ?? null,
+      }),
+    );
+  };
+  useUnsavedChanges({
+    dirty: changed,
+    busy: busy || modelBusy,
+    save,
+    discard: () => {
+      setAdopted(null);
+      setText(saved?.body ?? "");
+    },
+  });
+  if (!evaluation) return null;
 
   return (
     <section aria-label="模型核实要点" className="space-y-2">
@@ -744,6 +825,7 @@ function LeadBrief({
           )}
           <Textarea
             aria-label="模型核实要点内容"
+            disabled={busy || modelBusy}
             rows={8}
             value={text}
             onChange={(e) => setText(e.target.value)}
@@ -753,17 +835,7 @@ function LeadBrief({
               size="sm"
               variant="outline"
               disabled={busy || modelBusy || !changed || !text.trim()}
-              onClick={() =>
-                void act("模型核实要点已保存。", () =>
-                  saveLeadBrief(candidateId, {
-                    body: text,
-                    generation: shown.generation,
-                    evaluatedAt: shown.evaluatedAt,
-                    // Saving edits keeps the digest of what was adopted.
-                    adoptedDigest: adopted?.adoptedDigest ?? null,
-                  }),
-                )
-              }
+              onClick={() => void save()}
             >
               保存核实要点
             </Button>
@@ -806,16 +878,16 @@ function LeadBrief({
           catalogVersion={noCatalogVersion}
           disabled={busy}
           canReview
-          intro="可选：让已配置的模型根据这条线索已保存的搜索摘要，列出摘要提到的内容、来源之间的不一致和下一步核实事项。发送：线索名称与网站域名、评估用的产品/国家/买家类型、各维度的规则结论（不含分数、分级和权重）、最新 40 条以内已保存搜索结果的标题、链接、摘要和检索时间。不发送人工补充的来源、人工优先级、理由、备注、客户资料或其他线索，不访问网站，不调用搜索。模型不打分，也不替你决定是否跟进。"
+          intro="可选：让已配置的模型根据这条线索的人工补充来源，列出来源摘录提到的内容、来源之间的不一致和下一步核实事项。发送：线索名称与网站域名、评估用的产品/国家/买家类型、各维度的规则结论（不含分数、分级和权重）、最新 40 条以内人工补充来源的名称、网址、摘录和日期。不发送人工优先级、理由、备注、客户资料或其他线索，不访问网站，不调用搜索。模型不打分，也不替你决定是否跟进。"
           scope={
             <p>
               将发送这条线索最近一次评估（{formatTime(evaluation.evaluatedAt)}
-              ）所用的画像，以及已保存的 {sourceCount} 条搜索摘要中最新的{" "}
+              ）所用的画像，以及 {sourceCount} 条人工补充来源中最新的{" "}
               {Math.min(sourceCount, 40)} 条。
             </p>
           }
-          limits="最多 48 KiB 上下文、8192 输出 token（含推理模型的推理部分）、90 秒，不自动重试。平台检查：观察须逐字摘录所引摘要，数字须出自来源；来源里没有的联系方式或链接、成交概率/信用/评分之类判断、是否跟进之类决定，都会使整个结果被拒绝。平台不检查模型对摘要的理解是否正确。"
-          sendLabel="发送搜索摘要并生成核实要点"
+          limits="最多 48 KiB 上下文、8192 输出 token（含推理模型的推理部分）、90 秒，不自动重试。平台检查：观察须逐字摘录所引来源，数字须出自来源；来源里没有的联系方式或链接、成交概率/信用/评分之类判断、是否跟进之类决定，都会使整个结果被拒绝。平台不检查模型对来源的理解是否正确。"
+          sendLabel="发送人工来源并生成核实要点"
           kept="已保存的核实要点未更改"
           target="模型核实要点"
           adoptLabel={
