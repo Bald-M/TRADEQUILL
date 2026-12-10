@@ -289,6 +289,18 @@ impl ParamSnapshot {
             }),
         }
     }
+
+    /// 取 JSON 参数，并返回它的引用以便写进计算明细。
+    pub fn json(&self, key: &ParamKey) -> Result<(&serde_json::Value, ParamRef), CoreError> {
+        let record = self.get(key)?;
+        match &record.value {
+            ParamValue::Json(value) => Ok((value, record.reference())),
+            ParamValue::Number(_) => Err(CoreError::InvalidParamValue {
+                key: key.clone(),
+                reason: "需要 JSON，实际为数值".into(),
+            }),
+        }
+    }
 }
 
 #[cfg(test)]
