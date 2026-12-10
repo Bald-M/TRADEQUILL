@@ -161,7 +161,7 @@ pub fn sensitivity(
     let base = economics(input, rate, &Shocks::NONE)?;
     let stressed = economics(input, rate, &shocks)?;
 
-    let mut stressed_refs = refs;
+    let mut stressed_refs = refs.clone();
     stressed_refs.push(rate_ref.clone());
     let lines = vec![
         line(
@@ -174,7 +174,35 @@ pub fn sensitivity(
             "基准月利润",
             base.monthly_profit.amount,
             "USD",
-            vec![rate_ref],
+            vec![rate_ref.clone()],
+        ),
+        line(
+            "压力售价",
+            stressed.price.amount,
+            "USD",
+            vec![refs[0].clone()],
+        ),
+        line(
+            "压力汇率",
+            stressed.exchange_rate,
+            "CNY/USD",
+            vec![rate_ref.clone(), refs[5].clone()],
+        ),
+        line(
+            "压力单件成本（佣金、配送、广告、退货、其他、采购与头程）",
+            stressed.unit_cost.amount,
+            "USD",
+            refs[..6]
+                .iter()
+                .cloned()
+                .chain([rate_ref.clone()])
+                .collect(),
+        ),
+        line(
+            "压力月销量",
+            stressed.monthly_units,
+            "件",
+            vec![refs[6].clone()],
         ),
         line(
             "压力单件利润",
@@ -259,10 +287,13 @@ mod tests {
         let params = snapshot_with("sensitivity_volume_change", ParamValue::Number(d("-0.5")));
         let r = sensitivity(&input(), &params).unwrap();
         assert_eq!(r.result.stressed.monthly_units, d("500"));
-        assert!(r.breakdown.lines[2]
-            .params
+        let units = r
+            .breakdown
+            .lines
             .iter()
-            .any(|p| p.id == "sensitivity_volume_change.new"));
+            .find(|l| l.item == "压力月销量")
+            .unwrap();
+        assert_eq!(units.params[0].id, "sensitivity_volume_change.new");
     }
 
     #[test]

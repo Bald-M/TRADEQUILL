@@ -157,6 +157,7 @@ pub fn cpc(input: &CpcInput, params: &ParamSnapshot) -> Result<Calculation<CpcRe
     let cpc = require_usd("suggested_cpc", input.suggested_cpc)?;
     let mut lines = Vec::new();
 
+    lines.push(line("建议 CPC", cpc, "USD", Vec::new()));
     let mut multiple_refs = Vec::new();
     let multiple = rule_number(params, "cpc_price_multiple", &mut multiple_refs)?;
     let cpc_multiple = cpc * multiple;
@@ -168,7 +169,9 @@ pub fn cpc(input: &CpcInput, params: &ParamSnapshot) -> Result<Calculation<CpcRe
     let low_price_max = rule_number(params, "cpc_low_price_max_usd", &mut cap_refs)?;
     let low_price_cap_applies = price < low_price_below;
     let within_low_price_cap = !low_price_cap_applies || cpc <= low_price_max;
-    lines.push(line("低价品 CPC 上限", low_price_max, "USD", cap_refs));
+    if low_price_cap_applies {
+        lines.push(line("低价品 CPC 上限", low_price_max, "USD", cap_refs));
+    }
 
     let status = if within_price && within_low_price_cap {
         RuleStatus::Pass

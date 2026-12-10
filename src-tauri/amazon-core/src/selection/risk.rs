@@ -1,5 +1,7 @@
 //! 6.4 风险排除 P0–P3。风险代码属于哪一级由参数 `risk_levels` 决定。
 
+use std::collections::BTreeMap;
+
 use super::{invalid, rule_key, RuleStatus};
 use crate::calc::{Breakdown, BreakdownLine, Calculation};
 use crate::error::CoreError;
@@ -64,15 +66,39 @@ pub struct RiskResult {
     pub status: RuleStatus,
 }
 
-fn level_of(levels: &serde_json::Value, code: &str) -> Option<RiskLevel> {
-    [RiskLevel::P0, RiskLevel::P1, RiskLevel::P2, RiskLevel::P3]
-        .into_iter()
-        .find(|level| {
-            levels
-                .get(level.code())
-                .and_then(|codes| codes.as_array())
-                .is_some_and(|codes| codes.iter().any(|c| c.as_str() == Some(code)))
-        })
+/// 解析 `risk_levels`：`{"P0": [代码…], …}`，每个代码只能属于一个级别。
+fn parse_levels(levels: &serde_json::Value) -> Result<BTreeMap<String, RiskLevel>, CoreError> {
+    let bad = |reason: String| CoreError::InvalidParamValue {
+        key: rule_key("risk_levels"),
+        reason,
+    };
+    let object = levels
+        .as_object()
+        .ok_or_else(|| bad("需要以 P0–P3 为键的对象".into()))?;
+    let mut map = BTreeMap::new();
+    for level in [RiskLevel::P0, RiskLevel::P1, RiskLevel::P2, RiskLevel::P3] {
+        let Some(codes) = object.get(level.code()) else {
+            continue;
+        };
+        let codes = codes
+            .as_array()
+            .ok_or_else(|| bad(format!("{} 需要代码数组", level.code())))?;
+        for code in codes {
+            let code = code
+                .as_str()
+                .ok_or_else(|| bad(format!("{} 的代码必须是字符串", level.code())))?;
+            if map.insert(code.to_string(), level).is_some() {
+                return Err(bad(format!("风险代码 {code} 出现在多个级别")));
+            }
+        }
+    }
+    if let Some(other) = object
+        .keys()
+        .find(|k| !["P0", "P1", "P2", "P3"].contains(&k.as_str()))
+    {
+        return Err(bad(format!("未知级别 {other}")));
+    }
+    Ok(map)
 }
 
 fn item_status(
@@ -104,10 +130,11 @@ pub fn risk_screen(
 ) -> Result<Calculation<RiskResult>, CoreError> {
     let key = rule_key("risk_levels");
     let (levels, reference) = params.json(&key)?;
+    let levels = parse_levels(levels)?;
     let mut items = Vec::new();
     let mut lines = Vec::new();
     for flag in flags {
-        let level = level_of(levels, &flag.code).ok_or_else(|| {
+        let level = levels.get(&flag.code).copied().ok_or_else(|| {
             invalid(
                 &format!("risk.{}", flag.code),
                 "参数 risk_levels 中没有该风险代码",
@@ -205,6 +232,27 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(r.status, RuleStatus::Exclude);
+    }
+
+    #[test]
+    fn rejects_malformed_risk_levels() {
+        use crate::params::ParamValue;
+        use crate::selection::tests::snapshot_with;
+        let flags = [RiskFlag {
+            code: "baby".into(),
+            decision: Undecided,
+        }];
+        for bad in [
+            serde_json::json!(["baby"]),
+            serde_json::json!({ "P0": ["baby"], "P2": ["baby"] }),
+            serde_json::json!({ "P5": ["baby"] }),
+        ] {
+            let params = snapshot_with("risk_levels", ParamValue::Json(bad));
+            assert!(matches!(
+                risk_screen(&flags, &params),
+                Err(CoreError::InvalidParamValue { .. })
+            ));
+        }
     }
 
     #[test]

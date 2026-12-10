@@ -62,7 +62,7 @@ pub struct DimensionResult {
 pub struct ScoreResult {
     pub total: Decimal,
     pub dimensions: Vec<DimensionResult>,
-    /// 档位。有维度低于最低分时最高只到「补证或降级」。
+    /// 按总分定的档位；维度最低分只影响 G8
     pub band: ScoreBand,
     /// G8 进入测品：总分达到有条件通过线且各维度不低于最低分
     pub g8_pass: bool,
@@ -109,6 +109,12 @@ pub fn score(
         })?;
         let max = json_decimal(entry, "max")?;
         let min = json_decimal(entry, "min")?;
+        if min < Decimal::ZERO || min > max {
+            return Err(CoreError::InvalidParamValue {
+                key: key.clone(),
+                reason: format!("维度 {code} 的最低分 {min} 须在 0–{max} 之间"),
+            });
+        }
         let mut matching = scores.iter().filter(|s| s.code == code);
         let given = matching
             .next()
@@ -152,7 +158,7 @@ pub fn score(
     let conditional_min = rule_number(params, "score_conditional_min", &mut band_refs)?;
     let evidence_min = rule_number(params, "score_evidence_min", &mut band_refs)?;
     let all_meet_min = dimensions.iter().all(|d| d.meets_min);
-    let mut band = if total >= strong_min {
+    let band = if total >= strong_min {
         ScoreBand::Strong
     } else if total >= conditional_min {
         ScoreBand::Conditional
@@ -161,9 +167,6 @@ pub fn score(
     } else {
         ScoreBand::Eliminated
     };
-    if !all_meet_min {
-        band = band.min(ScoreBand::NeedsEvidence);
-    }
     let g8_pass = total >= conditional_min && all_meet_min;
     lines.push(line("综合评分", total, "分", band_refs));
 
@@ -300,12 +303,12 @@ mod tests {
 
     #[test]
     fn dimension_minimum_boundaries() {
-        // 总分 ≥ 85，但一项刚好低于最低分：G8 不通过，档位降到补证或降级。
+        // 总分 ≥ 85，但一项刚好低于最低分：档位仍按总分，G8 不通过。
         let below = run(["11.9", "15", "15", "20", "20", "10"]);
         assert_eq!(below.total, d("91.9"));
         assert!(!below.dimensions[0].meets_min);
         assert!(!below.g8_pass);
-        assert_eq!(below.band, ScoreBand::NeedsEvidence);
+        assert_eq!(below.band, ScoreBand::Strong);
         let at_min = run(["12", "15", "15", "20", "20", "10"]);
         assert!(at_min.g8_pass);
         assert_eq!(at_min.band, ScoreBand::Strong);

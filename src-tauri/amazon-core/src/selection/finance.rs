@@ -72,13 +72,18 @@ pub fn micro_finance(
         });
     }
 
-    let mut margin_refs = Vec::new();
-    let gross_min = rule_number(params, "micro_gross_margin_min", &mut margin_refs)?;
-    let net_min = rule_number(params, "micro_net_margin_min", &mut margin_refs)?;
+    let mut gross_refs = Vec::new();
+    let gross_min = rule_number(params, "micro_gross_margin_min", &mut gross_refs)?;
+    let mut net_refs = Vec::new();
+    let net_min = rule_number(params, "micro_net_margin_min", &mut net_refs)?;
     let mut evaluate = |name: &str, margin: &MarginInput| -> Result<MarginResult, CoreError> {
         let gross = margin.revenue.checked_sub(margin.gross_cost)?;
-        // 净利润与收入也必须同币种。
-        margin.net_profit.checked_add(margin.revenue)?;
+        if margin.net_profit.currency != margin.revenue.currency {
+            return Err(CoreError::CurrencyMismatch {
+                left: margin.revenue.currency,
+                right: margin.net_profit.currency,
+            });
+        }
         let field = format!("{name}.revenue");
         let gross_margin = ratio(&field, gross.amount, margin.revenue.amount)?;
         let net_margin = ratio(&field, margin.net_profit.amount, margin.revenue.amount)?;
@@ -86,13 +91,13 @@ pub fn micro_finance(
             &format!("{name}毛利率"),
             gross_margin,
             "比例",
-            margin_refs.clone(),
+            gross_refs.clone(),
         ));
         breakdown.lines.push(line(
             &format!("{name}净利率"),
             net_margin,
             "比例",
-            margin_refs.clone(),
+            net_refs.clone(),
         ));
         Ok(MarginResult {
             gross_margin,
@@ -118,8 +123,7 @@ pub fn micro_finance(
             input.payback_days
         ));
     }
-    let status = match (workflow.passes, break_even.passes) {
-        _ if !payback_ok => RuleStatus::Exclude,
+    let margin_status = match (workflow.passes, break_even.passes) {
         (true, true) => RuleStatus::Pass,
         (false, false) => {
             reasons.push("两种口径的毛利率或净利率都未达标".into());
@@ -129,6 +133,11 @@ pub fn micro_finance(
             reasons.push("两种毛利/净利口径结论不同，口径待确认，需人工判断".into());
             RuleStatus::Review
         }
+    };
+    let status = if payback_ok {
+        margin_status
+    } else {
+        RuleStatus::Exclude
     };
     Ok(Calculation {
         result: FinanceResult {
@@ -201,6 +210,11 @@ mod tests {
         let late = run(&input(ok.clone(), ok, "61"));
         assert_eq!(late.payback_ok, Some(false));
         assert_eq!(late.status, RuleStatus::Exclude);
+        // 回款超限时，利润未达标的原因也要列出。
+        let poor = margin("100", "60", "10");
+        let both = run(&input(poor.clone(), poor, "61"));
+        assert_eq!(both.status, RuleStatus::Exclude);
+        assert_eq!(both.reasons.len(), 2);
     }
 
     #[test]
