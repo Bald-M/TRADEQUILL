@@ -107,6 +107,12 @@ pub fn score(
                 reason: "每个维度需要字符串字段 code".into(),
             }
         })?;
+        if dimensions.iter().any(|d: &DimensionResult| d.code == code) {
+            return Err(CoreError::InvalidParamValue {
+                key: key.clone(),
+                reason: format!("维度 {code} 重复配置"),
+            });
+        }
         let max = json_decimal(entry, "max")?;
         let min = json_decimal(entry, "min")?;
         if min < Decimal::ZERO || min > max {
@@ -191,13 +197,17 @@ pub struct Conclusion {
     pub band: ScoreBand,
     /// 结论为排除的门禁
     pub failed_gates: Vec<Gate>,
-    /// 待人判断或待处理的门禁
+    /// 待人判断或待处理的门禁；评分算出 G8 未通过时也列入 G8
     pub open_gates: Vec<Gate>,
 }
 
 pub fn conclude(gates: &[(Gate, RuleStatus)], score: &ScoreResult) -> Conclusion {
     let mut failed_gates = Vec::new();
     let mut open_gates = Vec::new();
+    if !score.g8_pass {
+        // G8 未通过不能进测品，但 60–74 分按规格是补证或降级，不算淘汰。
+        open_gates.push(Gate::G8);
+    }
     for (gate, status) in gates {
         match status {
             RuleStatus::Exclude => failed_gates.push(*gate),
@@ -331,6 +341,22 @@ mod tests {
             score: d("1"),
         });
         assert!(score(&unknown, &snapshot).is_err());
+        let duplicated = crate::selection::tests::snapshot_with(
+            "score_dimensions",
+            crate::params::ParamValue::Json(serde_json::json!([
+                { "code": "market_top5", "max": 20, "min": 12 },
+                { "code": "market_top5", "max": 20, "min": 12 },
+                { "code": "demand_keywords", "max": 15, "min": 10 },
+                { "code": "competition_entry", "max": 15, "min": 10 },
+                { "code": "product_differentiation", "max": 20, "min": 12 },
+                { "code": "economics_cash", "max": 20, "min": 12 },
+                { "code": "execution_compliance", "max": 10, "min": 7 }
+            ])),
+        );
+        assert!(matches!(
+            score(&scores(["20", "15", "15", "20", "20", "10"]), &duplicated),
+            Err(CoreError::InvalidParamValue { .. })
+        ));
         assert!(score(&scores(["20.1", "15", "15", "20", "20", "10"]), &snapshot).is_err());
         assert!(score(&scores(["-1", "15", "15", "20", "20", "10"]), &snapshot).is_err());
     }
@@ -345,6 +371,11 @@ mod tests {
         );
         assert_eq!(passed.band, ScoreBand::Strong);
         assert_eq!(passed.open_gates, vec![Gate::G4]);
+        // 总分强推荐但有维度低于最低分：G8 未通过会出现在结论里。
+        let below_min = run(["11.9", "15", "15", "20", "20", "10"]);
+        let blocked = conclude(&[(Gate::G1, RuleStatus::Pass)], &below_min);
+        assert_eq!(blocked.open_gates, vec![Gate::G8]);
+        assert!(blocked.failed_gates.is_empty());
         let failed = conclude(
             &[
                 (Gate::G1, RuleStatus::Pass),
