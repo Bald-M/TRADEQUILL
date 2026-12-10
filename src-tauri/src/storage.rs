@@ -20,7 +20,7 @@ pub use restore::import_database;
 const DATABASE: &str = "tradequill.sqlite3";
 const ATTACHMENTS: &str = "attachments";
 
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 const FOLLOW_UP_STAGES: [&str; 6] = ["new", "contacted", "quoted", "sampling", "won", "paused"];
 const SAMPLE_STAGES: [&str; 6] = [
     "requested",
@@ -493,6 +493,11 @@ fn initialize_database(data_dir: &Path) -> Result<WorkspaceStatus, String> {
         if version == 14 {
             crate::ai::chat::migrate(&transaction)?;
             transaction.pragma_update(None, "user_version", 15)?;
+            version = 15;
+        }
+        if version == 15 {
+            amazon_ops::migrate_board(&transaction)?;
+            transaction.pragma_update(None, "user_version", 16)?;
         }
         transaction.commit()?;
         Ok(WorkspaceStatus {
@@ -517,9 +522,24 @@ fn configured_connection(path: &Path) -> rusqlite::Result<Connection> {
     Ok(connection)
 }
 
-/// Lets migration tests rebuild a database from before schema 15: the chat tables go.
+/// Lets migration tests rebuild a database from before schema 16: the task board columns go.
+#[cfg(test)]
+pub(crate) fn undo_schema_16(connection: &Connection) {
+    connection
+        .execute_batch(
+            "ALTER TABLE ops_tasks DROP COLUMN agent;
+             ALTER TABLE ops_tasks DROP COLUMN hold;
+             ALTER TABLE ops_tasks DROP COLUMN hold_reason;
+             ALTER TABLE ops_tasks DROP COLUMN hold_note;",
+        )
+        .unwrap();
+}
+
+/// Lets migration tests rebuild a database from before schema 15 (and so before 16): the chat
+/// tables go.
 #[cfg(test)]
 pub(crate) fn undo_schema_15(connection: &Connection) {
+    undo_schema_16(connection);
     connection
         .execute_batch("DROP TABLE chat_messages; DROP TABLE chat_sessions;")
         .unwrap();

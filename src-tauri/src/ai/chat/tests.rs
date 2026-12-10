@@ -525,7 +525,7 @@ fn schema_fourteen_upgrades_to_fifteen_and_restarts_keep_chats() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 15);
+    assert_eq!(version, 16);
     let kept: String = db
         .query_row("SELECT name FROM customers", [], |r| r.get(0))
         .unwrap();

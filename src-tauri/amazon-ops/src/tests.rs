@@ -6,7 +6,7 @@ use crate::candidates::{MetricInput, NewCandidate, Provenance};
 use crate::evidence::{NewEvidence, NewUsage};
 use crate::params::{Content, ParamInput, Status};
 use crate::suggestions::{Basis, Decision, DecisionInput, NewSuggestion};
-use crate::tasks::{Module, NewTask, TaskUpdate};
+use crate::tasks::{Action, ExceptionKind, Hold, Module, NewTask, Source, Stage, TaskAction};
 use crate::*;
 
 fn db() -> Connection {
@@ -16,6 +16,7 @@ fn db() -> Connection {
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .unwrap();
     migrate(&tx).unwrap();
+    migrate_board(&tx).unwrap();
     tx.commit().unwrap();
     conn
 }
@@ -32,9 +33,9 @@ fn task(conn: &mut Connection) -> String {
     let input = NewTask {
         module: Module::Selection,
         title: "厨房小工具".into(),
-        input: json!({ "keyword": "kitchen" }),
-        status: "待领取".into(),
+        input: json!({ "source": "keyword", "value": "kitchen" }),
         assignee: None,
+        agent: None,
     };
     tasks::create(conn, &human(), input).unwrap().id
 }
@@ -116,14 +117,15 @@ fn ops_tables(conn: &Connection) -> Vec<String> {
 /// 走一遍全部写接口。
 fn write_everything(conn: &mut Connection) {
     let task_id = task(conn);
-    let update = TaskUpdate {
+    let assign = TaskAction {
         id: task_id.clone(),
         version: 1,
-        title: "厨房小工具".into(),
-        status: "初筛中".into(),
-        assignee: Some("甲".into()),
+        action: Action::Assign {
+            assignee: Some("甲".into()),
+            agent: None,
+        },
     };
-    tasks::update(conn, &human(), update).unwrap();
+    tasks::act(conn, &human(), assign).unwrap();
     let run = tasks::start_run(conn, &agent(), &task_id).unwrap();
     let evidence_id = evidence(conn, &task_id);
     let usage = NewUsage {
@@ -464,23 +466,326 @@ fn calculation_only_references_active_params_covering_its_date() {
     assert!(record(&mut conn).unwrap_err().contains("取代"));
 }
 
+fn act(conn: &mut Connection, id: &str, action: Action) -> Result<tasks::Task, String> {
+    let version = tasks::get(conn, id).unwrap().version;
+    let input = TaskAction {
+        id: id.into(),
+        version,
+        action,
+    };
+    tasks::act(conn, &human(), input)
+}
+
+fn advance(
+    conn: &mut Connection,
+    actor: &Actor,
+    id: &str,
+    to: Stage,
+) -> Result<tasks::Task, String> {
+    let version = tasks::get(conn, id).unwrap().version;
+    tasks::advance(conn, actor, id, version, to)
+}
+
 #[test]
 fn stale_task_version_is_rejected() {
     let mut conn = db();
     let id = task(&mut conn);
-    let mut update = |version| {
-        let input = TaskUpdate {
+    let mut assign = |version| {
+        let input = TaskAction {
             id: id.clone(),
             version,
-            title: "改名".into(),
-            status: "待领取".into(),
-            assignee: Some(" ".into()),
+            action: Action::Assign {
+                assignee: Some(" ".into()),
+                agent: Some(" claude ".into()),
+            },
         };
-        tasks::update(&mut conn, &human(), input)
+        tasks::act(&mut conn, &human(), input)
     };
-    let saved = update(1).unwrap();
-    assert_eq!((saved.version, saved.assignee), (2, None));
-    assert!(update(1).unwrap_err().contains("刷新"));
+    let saved = assign(1).unwrap();
+    assert_eq!(
+        (saved.version, saved.assignee, saved.agent.as_deref()),
+        (2, None, Some("claude"))
+    );
+    assert!(assign(1).unwrap_err().contains("刷新"));
+}
+
+#[test]
+fn new_tasks_start_pending_with_a_checked_source() {
+    let mut conn = db();
+    let mut create = |input| {
+        let input = NewTask {
+            module: Module::Selection,
+            title: "竞品".into(),
+            input,
+            assignee: None,
+            agent: Some("codex".into()),
+        };
+        tasks::create(&mut conn, &human(), input)
+    };
+    let created = create(json!({ "source": "asin", "value": " b0abc12345 " })).unwrap();
+    assert_eq!(created.status, Stage::Pending);
+    assert_eq!(
+        created.input,
+        json!({ "source": "asin", "value": "B0ABC12345" })
+    );
+    assert_eq!(created.title, "竞品 ASIN：B0ABC12345");
+    assert!(create(json!({ "source": "asin", "value": "B0-1" }))
+        .unwrap_err()
+        .contains("ASIN"));
+    assert!(create(json!({ "source": "category", "value": " " }))
+        .unwrap_err()
+        .contains("类目"));
+    assert!(create(json!({ "keyword": "kitchen" })).is_err());
+}
+
+#[test]
+fn stages_follow_the_board_and_humans_decide() {
+    let mut conn = db();
+    let id = task(&mut conn);
+    assert!(advance(&mut conn, &agent(), &id, Stage::Reviewing)
+        .unwrap_err()
+        .contains("不能"));
+    for stage in [
+        Stage::Screening,
+        Stage::Pricing,
+        Stage::Shortlisted,
+        Stage::Reporting,
+        Stage::Reviewing,
+    ] {
+        assert_eq!(
+            advance(&mut conn, &agent(), &id, stage).unwrap().status,
+            stage
+        );
+    }
+    for stage in [Stage::Kept, Stage::Dropped, Stage::Undecided] {
+        assert!(advance(&mut conn, &agent(), &id, stage)
+            .unwrap_err()
+            .contains("人确认"));
+    }
+    for stage in [
+        Stage::Undecided,
+        Stage::Kept,
+        Stage::Vetting,
+        Stage::Finalized,
+    ] {
+        advance(&mut conn, &human(), &id, stage).unwrap();
+    }
+    assert!(act(&mut conn, &id, Action::Pause)
+        .unwrap_err()
+        .contains("已结束"));
+    assert!(act(&mut conn, &id, Action::Cancel).is_err());
+    assert!(act(&mut conn, &id, Action::Rerun)
+        .unwrap_err()
+        .contains("评审结论"));
+}
+
+#[test]
+fn decided_tasks_cannot_be_cancelled_and_unchanged_assigns_do_not_write() {
+    let mut conn = db();
+    let id = task(&mut conn);
+    for stage in [
+        Stage::Screening,
+        Stage::Shortlisted,
+        Stage::Reporting,
+        Stage::Reviewing,
+    ] {
+        advance(&mut conn, &agent(), &id, stage).unwrap();
+    }
+    advance(&mut conn, &human(), &id, Stage::Kept).unwrap();
+    assert!(act(&mut conn, &id, Action::Cancel)
+        .unwrap_err()
+        .contains("评审结论"));
+    let audits = count(&conn, "SELECT count(*) FROM ops_audit_log");
+    let same = Action::Assign {
+        assignee: None,
+        agent: Some(" ".into()),
+    };
+    assert_eq!(act(&mut conn, &id, same).unwrap().version, 6);
+    assert_eq!(count(&conn, "SELECT count(*) FROM ops_audit_log"), audits);
+}
+
+#[test]
+fn screening_may_skip_pricing_when_all_prices_are_found() {
+    let mut conn = db();
+    let id = task(&mut conn);
+    advance(&mut conn, &agent(), &id, Stage::Screening).unwrap();
+    let task = advance(&mut conn, &agent(), &id, Stage::Shortlisted).unwrap();
+    assert_eq!(task.status, Stage::Shortlisted);
+}
+
+#[test]
+fn exceptions_hold_the_stage_until_a_human_resolves_them() {
+    let mut conn = db();
+    let id = task(&mut conn);
+    advance(&mut conn, &agent(), &id, Stage::Screening).unwrap();
+    advance(&mut conn, &agent(), &id, Stage::Pricing).unwrap();
+    let version = tasks::get(&conn, &id).unwrap().version;
+    let held = tasks::report_exception(
+        &mut conn,
+        &agent(),
+        &id,
+        version,
+        ExceptionKind::RateExpired,
+        Some("头程报价已过期".into()),
+    )
+    .unwrap();
+    assert_eq!(
+        (held.status, held.hold, held.exception),
+        (
+            Stage::Pricing,
+            Some(Hold::Exception),
+            Some(ExceptionKind::RateExpired)
+        )
+    );
+    assert!(advance(&mut conn, &agent(), &id, Stage::Shortlisted)
+        .unwrap_err()
+        .contains("异常"));
+    let resolve = TaskAction {
+        id: id.clone(),
+        version: held.version,
+        action: Action::ResolveException,
+    };
+    assert!(tasks::act(&mut conn, &agent(), resolve)
+        .unwrap_err()
+        .contains("人确认"));
+    let resolved = act(&mut conn, &id, Action::ResolveException).unwrap();
+    assert_eq!(
+        (
+            resolved.status,
+            resolved.hold,
+            resolved.exception,
+            resolved.hold_note
+        ),
+        (Stage::Pricing, None, None, None)
+    );
+    assert!(act(&mut conn, &id, Action::ResolveException).is_err());
+}
+
+#[test]
+fn pause_cancel_and_rerun() {
+    let mut conn = db();
+    let id = task(&mut conn);
+    assert!(act(&mut conn, &id, Action::Rerun)
+        .unwrap_err()
+        .contains("无需"));
+    assert!(act(&mut conn, &id, Action::Resume).is_err());
+    advance(&mut conn, &agent(), &id, Stage::Screening).unwrap();
+
+    let paused = act(&mut conn, &id, Action::Pause).unwrap();
+    assert_eq!(
+        (paused.status, paused.hold),
+        (Stage::Screening, Some(Hold::Paused))
+    );
+    assert!(advance(&mut conn, &agent(), &id, Stage::Pricing)
+        .unwrap_err()
+        .contains("暂停"));
+    assert_eq!(act(&mut conn, &id, Action::Resume).unwrap().hold, None);
+
+    let cancelled = act(&mut conn, &id, Action::Cancel).unwrap();
+    assert_eq!(cancelled.hold, Some(Hold::Cancelled));
+    assert!(act(&mut conn, &id, Action::Pause)
+        .unwrap_err()
+        .contains("取消"));
+    let rerun = act(&mut conn, &id, Action::Rerun).unwrap();
+    assert_eq!((rerun.status, rerun.hold), (Stage::Pending, None));
+}
+
+#[test]
+fn every_board_change_is_audited_with_before_and_after() {
+    let mut conn = db();
+    let id = task(&mut conn);
+    advance(&mut conn, &agent(), &id, Stage::Screening).unwrap();
+    act(&mut conn, &id, Action::Pause).unwrap();
+    let entries = audit::list(&conn).unwrap();
+    let pause = &entries[0];
+    assert_eq!(
+        (pause.actor.as_str(), pause.entity_version),
+        ("human:local", 3)
+    );
+    let detail = pause.detail.as_ref().unwrap();
+    assert_eq!(detail["before"]["hold"], json!(null));
+    assert_eq!(detail["after"]["hold"], json!("paused"));
+    assert_eq!(entries[1].actor, "agent:a1");
+    assert_eq!(
+        entries[1].detail.as_ref().unwrap()["after"]["status"],
+        json!("screening")
+    );
+}
+
+#[test]
+fn board_counts_candidates_and_pending_p2_reviews() {
+    let mut conn = db();
+    let id = task(&mut conn);
+    candidate(&mut conn, &id);
+    let evidence_id = evidence(&mut conn, &id);
+    for kind in [tasks::P2_REVIEW_KIND, tasks::P2_REVIEW_KIND, "price"] {
+        let input = NewSuggestion {
+            task_id: Some(id.clone()),
+            kind: kind.into(),
+            params: json!({}),
+            basis: Basis {
+                evidence: vec![evidence_id.clone()],
+                calculations: vec![],
+            },
+        };
+        suggestions::create(&mut conn, &agent(), input).unwrap();
+    }
+    let first = suggestions::list(&conn).unwrap().remove(0);
+    let decision = DecisionInput {
+        id: first.id,
+        version: first.version,
+        decision: Decision::Reject,
+        reason: "已核实".into(),
+    };
+    suggestions::decide(&mut conn, &human(), decision).unwrap();
+    let cost = NewTask {
+        module: Module::Cost,
+        title: "费率".into(),
+        input: json!({}),
+        assignee: None,
+        agent: None,
+    };
+    tasks::create(&mut conn, &human(), cost).unwrap();
+
+    let board = tasks::board(&conn).unwrap();
+    assert_eq!(board.len(), 1, "only selection tasks");
+    assert_eq!((board[0].candidates, board[0].p2_pending), (1, 1));
+}
+
+#[test]
+fn quota_estimate_comes_from_the_param_table() {
+    let mut conn = db();
+    let today = "2026-12-10".parse().unwrap();
+    let estimate = |conn: &Connection| tasks::estimate_quota(conn, Source::Keyword, today).unwrap();
+    assert!(matches!(
+        estimate(&conn),
+        tasks::QuotaEstimate::Unavailable { reason } if reason.contains("没有已生效的参数")
+    ));
+    let input = ParamInput {
+        id: None,
+        version: 1,
+        table: tasks::QUOTA_ESTIMATE_TABLE.into(),
+        key: "keyword".into(),
+        content: Content::Number("12.0".into()),
+        effective_from: "2026-12-01".into(),
+        effective_to: None,
+        status: Status::Active,
+        document: None,
+    };
+    let saved = params::save(&mut conn, &human(), input).unwrap();
+    assert_eq!(
+        estimate(&conn),
+        tasks::QuotaEstimate::Ready {
+            units: "12".into(),
+            param_id: saved.id,
+            param_version: 1,
+            effective_from: "2026-12-01".into(),
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(estimate(&conn)).unwrap()["paramVersion"],
+        1
+    );
 }
 
 #[test]

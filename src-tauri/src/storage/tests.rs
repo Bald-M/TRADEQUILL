@@ -549,6 +549,50 @@ fn schema_eleven_upgrade_adds_ops_tables_atomically_and_keeps_data() {
 }
 
 #[test]
+fn schema_fifteen_upgrade_adds_board_columns_atomically_and_keeps_tasks() {
+    let root = TempData::new();
+    initialize(root.0.clone()).unwrap();
+    let connection = configured_connection(&root.0.join(DATABASE)).unwrap();
+    undo_schema_16(&connection);
+    connection
+        .execute_batch(
+            "INSERT INTO ops_tasks(id,module,title,input,status,updated_by,updated_at)
+             VALUES('legacy','selection','x','{}','待领取','human:local','t'),
+                   ('known','selection','y','{}','screening','human:local','t');
+             ALTER TABLE ops_tasks ADD COLUMN hold_note TEXT;
+             PRAGMA user_version = 15;",
+        )
+        .unwrap();
+    assert!(initialize(root.0.clone()).is_err());
+    let count = |sql: &str| -> i64 { connection.query_row(sql, [], |row| row.get(0)).unwrap() };
+    let board_columns =
+        "SELECT count(*) FROM pragma_table_info('ops_tasks') WHERE name IN ('agent','hold','hold_reason')";
+    let status = |id: &str| -> String {
+        connection
+            .query_row("SELECT status FROM ops_tasks WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(count(board_columns), 0, "the failed upgrade rolls back");
+    assert_eq!(count("PRAGMA user_version"), 15);
+    assert_eq!(status("legacy"), "待领取");
+
+    connection
+        .execute_batch("ALTER TABLE ops_tasks DROP COLUMN hold_note;")
+        .unwrap();
+    for _ in 0..2 {
+        initialize(root.0.clone()).unwrap();
+        assert_eq!(count("PRAGMA user_version"), SCHEMA_VERSION);
+        assert_eq!(count(board_columns), 3);
+        assert_eq!(
+            (status("legacy"), status("known")),
+            ("pending".into(), "screening".into())
+        );
+    }
+}
+
+#[test]
 fn failed_migration_rolls_back_schema_and_allows_retry() {
     let root = TempData::new();
     fs::create_dir_all(&root.0).expect("temp directory");

@@ -423,7 +423,7 @@ fn schema_eight_upgrades_to_nine_and_keeps_leads() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 15);
+    assert_eq!(version, 16);
     assert_eq!(count(dir.path(), "lead_candidates"), 1);
     assert_eq!(count(dir.path(), "lead_evaluations"), 0);
 }
@@ -862,7 +862,7 @@ fn schema_nine_upgrades_to_ten_and_keeps_reviews() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 15);
+    assert_eq!(version, 16);
     assert_eq!(count(dir.path(), "lead_reviews"), 1);
     assert_eq!(count(dir.path(), "lead_briefs"), 0);
 }
