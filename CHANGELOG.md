@@ -8,6 +8,7 @@
 
 ### Added
 
+- 外部 Agent 接入（#76）：在运营侧栏的「Agent 与数据源」页登记 Claude Code、Codex、DeepSeek Harness，本机 MCP 服务（127.0.0.1:47823，Streamable HTTP，仅 `whoami`）按请求校验 Host、Origin 与令牌；令牌只显示一次、存系统钥匙串，Agent 身份与审计放在独立本机库，可停用、重置；提供按客户端分开的环境变量接入片段（仅复制，不改客户端配置）与真实连接测试；新增卖家精灵 MCP 授权保存与连接测试（只做初始化和工具清单）。Claude Code、Codex、DeepSeek Harness 与卖家精灵已在 macOS 真实连接验收，Windows 钥匙串与客户端待桌面验收，见 [Agent 接入](docs/agent-access.md)。
 - 选品规则引擎（#60）：`amazon-core` 按需求-01 第 6.1–6.6 节计算市场分层与 Top5 目标、三口径垄断系数、CPC、Amazon 自营、微小市场财务门槛、P0–P3 风险、六维度综合评分与 G1–G9 门禁结论、敏感性测试；阈值全部来自带生效期的 `screen_rule` 参数表，默认值取选品约束 V1.1。毛利/净利口径未统一前两种口径都算，结论不一致时交人判断。尚未接入界面和 Agent 工具。
 
 ## [0.0.1] - 2026-12-07
