@@ -240,7 +240,7 @@ export function TaskBoard() {
         <>
           {loadError && (
             <p role="alert" className="text-sm text-destructive">
-              刷新失败：{loadError}。下面是上次读取的内容。
+              刷新失败：{loadError.replace(/。$/, "")}。下面是上次读取的内容。
             </p>
           )}
           <div
@@ -768,7 +768,7 @@ function CreateTask({
                       setSource(option);
                       setFieldError("");
                     }}
-                    className="size-4 accent-primary"
+                    className="size-4 accent-primary dark:scheme-dark"
                   />
                   {sourceLabels[option]}
                 </label>

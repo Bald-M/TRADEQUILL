@@ -22,10 +22,19 @@
 
 截图：[空看板](issue66/desktop-empty-light-1280.jpg)、[次数预估](issue66/desktop-quota-estimate-light.jpg)、[看板（浅色 1280）](issue66/desktop-board-light-1280.jpg)、[异常与已取消列](issue66/desktop-exception-cancelled-light-1280.jpg)、[取消确认](issue66/desktop-cancel-confirm-light.jpg)、[看板（深色 900 × 600）](issue66/desktop-board-dark-900.jpg)。
 
+## 2026-12-11 补测 macOS 缺口
+
+受测代码 `ef7e4e1`（main）及修复后的工作区，同一独立标识调试应用和临时 HOME，深色主题、1280 × 820。
+
+1. 来源单选框方向键：从「类目节点」输入框按 Shift+Tab 聚焦选中的单选框，按右方向键依次切到「关键词」「竞品 ASIN」，输入框标签、占位与次数预估随之更新；在最后一项再按右方向键停在原处。上次未切换是焦点不在单选框上，不是缺陷。
+2. 发现并修复：深色主题下原生单选框按浅色样式绘制，未选项是白色实心圆、选中项是灰色带点，容易看反。单选框加 `dark:scheme-dark` 后，选中项为浅色带点、未选项为深灰；浅色主题不变。重建应用后复测通过。
+3. 失败状态：在临时库里把 `ops_tasks` 改名制造读取失败。已有内容时点「刷新」，看板保留上次内容并提示失败；提示原为「请重试。。下面是…」双句号，已修复并补组件测试。离开再进入看板时显示「读取任务看板失败」和「重试」；把表改回后点「重试」，看板恢复。`PRAGMA integrity_check` 为 ok，`foreign_key_check` 无输出。
+
+截图：[单选框修复前（深色）](issue66/desktop-source-radios-dark-before.jpg)、[单选框修复后（深色）](issue66/desktop-source-radios-dark-after.jpg)、[刷新失败双句号（修复前）](issue66/desktop-refresh-failure-before.jpg)、[读取失败与重试](issue66/desktop-load-failure-dark.jpg)。
+
 ## 未验证
 
 - Windows 实机：未执行。
-- 桌面失败状态与加载状态：未在应用里人为制造，只由组件测试覆盖。
-- 来源单选框的方向键切换：桌面上按右方向键未改变选择，当时焦点很可能不在单选框上，未复测确认。
+- 加载状态：读取太快，桌面上看不到，只由组件测试覆盖。
 - 状态推进（`advance`）和上报异常（`report_exception`）没有界面入口，桌面上用 sqlite 写入合成状态代替；Agent 接入见 #64、#76，留/砍评审界面见 #68。
 - 团队实时同步（#71）不在本单范围，看板只刷新本机数据。

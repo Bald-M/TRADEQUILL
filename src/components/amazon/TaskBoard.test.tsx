@@ -69,6 +69,20 @@ it("shows loading, then a failure with retry, then the empty board", async () =>
   expect(await screen.findByText(/还没有选品任务/)).toBeInTheDocument();
 });
 
+it("keeps the last board when a refresh fails, without doubling the full stop", async () => {
+  const user = userEvent.setup();
+  vi.mocked(api.listBoard)
+    .mockResolvedValueOnce([card({ id: "a" })])
+    .mockRejectedValueOnce("运营数据操作失败，请重试。");
+  render(<TaskBoard />);
+  await screen.findByRole("region", { name: "任务看板" });
+  await user.click(screen.getByRole("button", { name: "刷新" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    /^刷新失败：运营数据操作失败，请重试。下面是上次读取的内容。$/,
+  );
+  expect(screen.getByRole("region", { name: "任务看板" })).toBeInTheDocument();
+});
+
 it("lays tasks out by status, with exceptions and cancellations in their own columns", async () => {
   vi.mocked(api.listBoard).mockResolvedValue([
     card({ id: "a", input: { source: "keyword", value: "baking mat" } }),
