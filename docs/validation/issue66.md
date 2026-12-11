@@ -46,9 +46,19 @@
 
 截图：[空看板（浅色）](issue66/windows-empty-light.jpg)、[暂停](issue66/windows-paused-light.jpg)、[已取消列](issue66/windows-cancelled-light.jpg)、[新建表单（深色）](issue66/windows-new-task-dark.jpg)、[最小窗口（深色）](issue66/windows-min-dark.jpg)。
 
+### 失败状态与审计补测
+
+同日、同一安装和数据库，深色主题。机器上的 Python 3.13 自带 `sqlite3` 模块，用它只读查库，并在应用运行时临时改表名制造失败。
+
+1. 审计：`ops_audit_log` 有三行，依次是新建（版本 1）、暂停（版本 2，hold 空 → `paused`）、取消（版本 3，hold `paused` → `cancelled`），`updated_by` 都是 `human:local`；`PRAGMA integrity_check` 为 ok，`foreign_key_check` 无输出。
+2. 刷新失败：把 `ops_tasks` 改名后点「刷新」，看板顶部显示「刷新失败：运营数据操作失败，请重试。下面是上次读取的内容。」（单个句号），「已取消」列仍保留原卡片。
+3. 读取失败：离开再进入看板，显示「读取任务看板失败：运营数据操作失败，请重试。」和「重试」，「新建任务」按钮隐藏。
+4. 恢复：把表改回原名（任务 1 条，`integrity_check` 为 ok，`foreign_key_check` 无输出）后点「重试」，看板恢复，失败提示消失。
+
+截图：[刷新失败（深色）](issue66/windows-refresh-failure-dark.jpg)、[读取失败（深色）](issue66/windows-load-failure-dark.jpg)。
+
 ## 未验证
 
-- Windows 上的读取失败、刷新失败状态和审计记录未做（机器上没有 sqlite 工具制造失败或查库），由 macOS 桌面验收和组件测试覆盖。
 - 加载状态：读取太快，桌面上看不到，只由组件测试覆盖。
 - 状态推进（`advance`）和上报异常（`report_exception`）没有界面入口，桌面上用 sqlite 写入合成状态代替；Agent 接入见 #64、#76，留/砍评审界面见 #68。
 - 团队实时同步（#71）不在本单范围，看板只刷新本机数据。
