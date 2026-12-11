@@ -245,3 +245,59 @@ fn inquiries_must_belong_to_the_customer_and_are_sent_only_when_asked() {
     assert!(prepare(path(), &linked(Some(1), None, true)).is_err());
     assert!(prepare(path(), &linked(Some(1), None, false)).is_ok());
 }
+
+#[test]
+fn english_month_dates_may_come_back_as_chinese_months() {
+    let p = plan("http://localhost:1/v1");
+    let dialogue =
+        "Buyer: 3000 pcs for the first order. We need them delivered to Hamburg before March 15.\n\
+Buyer: Samples by end of April, or Sept 3rd at the latest.\n\
+Buyer: Our target price is USD 4.20 per piece.";
+    let ctx = prepare(tempfile::tempdir().unwrap().path().into(), &input(dialogue)).unwrap();
+    let output = |delivery: &str, quote: &str, question: &str| {
+        reply(&serde_json::json!({
+            "needs":[{"text":"3000 件首单","quote":"3000 pcs for the first order."}],
+            "confirmed":[
+                {"kind":"quantity","text":"3000 件","quote":"3000 pcs"},
+                {"kind":"delivery","text":delivery,"quote":quote}
+            ],
+            "unknowns":[],
+            "questions":[question],
+            "inferences":[]
+        }))
+    };
+    for (delivery, quote, question) in [
+        (
+            "3月15日前送达汉堡",
+            "delivered to Hamburg before March 15",
+            "4月底能否寄样？",
+        ),
+        (
+            "３月15日前送达",
+            "before March 15",
+            "最晚9月3日寄样是否可以？",
+        ),
+    ] {
+        let preview = parse(&p, &ctx, &output(delivery, quote, question));
+        assert!(preview.is_ok(), "{delivery} / {question}: {preview:?}");
+    }
+    // Only a month the material names, written as "N月", is exempt.
+    for (delivery, quote, question) in [
+        // A month never mentioned, and a month taken from another line.
+        ("5月15日前送达", "before March 15", "是否需要样品？"),
+        ("4月15日前送达", "before March 15", "是否需要样品？"),
+        // The month name does not license the bare number or other amounts.
+        (
+            "9月3日寄样",
+            "Sept 3rd at the latest",
+            "能否先做 9 件样品？",
+        ),
+        ("3月15日前送达", "before March 15", "能否做 50000 件？"),
+        ("13月前送达", "before March 15", "是否需要样品？"),
+    ] {
+        assert!(
+            parse(&p, &ctx, &output(delivery, quote, question)).is_err(),
+            "{delivery} / {question}"
+        );
+    }
+}
