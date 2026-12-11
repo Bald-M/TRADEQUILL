@@ -32,9 +32,23 @@
 
 截图：[单选框修复前（深色）](issue66/desktop-source-radios-dark-before.jpg)、[单选框修复后（深色）](issue66/desktop-source-radios-dark-after.jpg)、[刷新失败双句号（修复前）](issue66/desktop-refresh-failure-before.jpg)、[读取失败与重试](issue66/desktop-load-failure-dark.jpg)。
 
+## Windows 实机
+
+2026-12-11，Windows 10 x64（19044）。受测代码 `7543c52`，即 main `ac8587d` 只把应用名和标识改为 `TradeQuill QA66` / `com.tradequill.issue66.qa`（临时分支，不合并）；GitHub Actions「Desktop packages」构建的 NSIS 安装包，在 Windows 上用 `certutil` 核对 SHA-256 与 Mac 端一致，静默安装到独立目录，空数据库，未访问正式业务数据。经 UU 远程操作，画面经远程传输有压缩，细节以 macOS 截图为准。
+
+1. 空看板只显示一个「新建任务」按钮。
+2. 新建表单：没有生效参数时显示「暂无法预估次数消耗」及对应参数键；从输入框按 Shift+Tab 回到单选框，右方向键依次切到「关键词」「竞品 ASIN」，标签与参数键随之变化。
+3. 以小写 `b0qa660001` 新建竞品 ASIN 任务，卡片显示为 `B0QA660001`，位于「待领取」。
+4. 暂停后卡片显示「已暂停」，操作变为指派、恢复、重跑、取消任务。
+5. 取消确认：按 Enter 落在「保留」，任务不变、焦点回到「取消任务」；再按 Enter 打开确认并点「确认取消」，卡片移到「已取消」列，显示「原状态：待领取」。
+6. 深色主题：新建表单里选中的单选框为浅色、未选项为深灰，可以区分。
+7. 最小窗口：从默认尺寸拖小，宽度停在约 900、高度不再缩小；筛选器两列换行，看板在自身区域横向滚动，侧栏可滚动，页面无横向溢出。
+
+截图：[空看板（浅色）](issue66/windows-empty-light.jpg)、[暂停](issue66/windows-paused-light.jpg)、[已取消列](issue66/windows-cancelled-light.jpg)、[新建表单（深色）](issue66/windows-new-task-dark.jpg)、[最小窗口（深色）](issue66/windows-min-dark.jpg)。
+
 ## 未验证
 
-- Windows 实机：未执行。
+- Windows 上的读取失败、刷新失败状态和审计记录未做（机器上没有 sqlite 工具制造失败或查库），由 macOS 桌面验收和组件测试覆盖。
 - 加载状态：读取太快，桌面上看不到，只由组件测试覆盖。
 - 状态推进（`advance`）和上报异常（`report_exception`）没有界面入口，桌面上用 sqlite 写入合成状态代替；Agent 接入见 #64、#76，留/砍评审界面见 #68。
 - 团队实时同步（#71）不在本单范围，看板只刷新本机数据。
