@@ -94,6 +94,66 @@ pub(super) fn numbers(text: &str) -> Vec<String> {
     found
 }
 
+/// English month names and abbreviations, January first.
+const MONTHS: [&[&str]; 12] = [
+    &["january", "jan"],
+    &["february", "feb"],
+    &["march", "mar"],
+    &["april", "apr"],
+    &["may"],
+    &["june", "jun"],
+    &["july", "jul"],
+    &["august", "aug"],
+    &["september", "sept", "sep"],
+    &["october", "oct"],
+    &["november", "nov"],
+    &["december", "dec"],
+];
+
+/// Month numbers whose English name appears as a whole word: "before March 15" gives 3.
+pub(super) fn english_months(text: &str) -> Vec<u32> {
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    (1..=12)
+        .filter(|&m| {
+            MONTHS[m as usize - 1]
+                .iter()
+                .any(|name| words.iter().any(|w| w == name))
+        })
+        .collect()
+}
+
+/// Drops the digits of "N月" when month N is in `months`, so a translated date
+/// ("3月15日" for "March 15") is not read as the number 3. Other numbers stay.
+pub(super) fn without_months(text: &str, months: &[u32]) -> String {
+    let text = ascii_digits(text);
+    let chars: Vec<char> = text.chars().collect();
+    let mut kept = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let end = (i..chars.len())
+            .find(|&k| !chars[k].is_ascii_digit())
+            .unwrap_or(chars.len());
+        if end == i {
+            kept.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let digits: String = chars[i..end].iter().collect();
+        let attached = i > 0 && (chars[i - 1].is_ascii_alphanumeric() || chars[i - 1] == '.');
+        let month = !attached
+            && chars.get(end) == Some(&'月')
+            && digits.parse().is_ok_and(|m: u32| months.contains(&m));
+        if !month {
+            kept.push_str(&digits);
+        }
+        i = end;
+    }
+    kept
+}
+
 /// "3.20" and "3.2", "007" and "7" are the same value.
 pub(super) fn normalize_number(value: &str) -> String {
     let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
@@ -147,4 +207,26 @@ pub(super) fn asserts(text: &str, word: &str) -> bool {
             && matches!(suffix, "" | "。");
         !harmless && !price_disclaimer && !NEGATIONS.iter().any(|n| before.contains(n))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn english_months_are_whole_words() {
+        assert_eq!(english_months("before March 15, or Sept 3rd"), [3, 9]);
+        assert_eq!(english_months("end of APRIL; dec."), [4, 12]);
+        // Parts of other words are not months.
+        assert!(english_months("marketing, decent, octopus, junk").is_empty());
+    }
+
+    #[test]
+    fn only_named_months_are_dropped() {
+        assert_eq!(without_months("3月15日前, 共3件", &[3]), "月15日前, 共3件");
+        assert_eq!(without_months("13月", &[3]), "13月");
+        assert_eq!(without_months("A3月", &[3]), "A3月");
+        assert_eq!(without_months("3个月", &[3]), "3个月");
+        assert_eq!(without_months("4月", &[3]), "4月");
+    }
 }

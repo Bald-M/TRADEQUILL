@@ -6,7 +6,7 @@
 //! was sent, and the platform itself lists product, quantity, delivery and budget as
 //! unknown when they were not confirmed. Nothing is saved.
 
-use super::checks::{chinese_quantities, numbers};
+use super::checks::{chinese_quantities, english_months, numbers, without_months};
 use super::*;
 use rusqlite::OptionalExtension;
 use std::path::PathBuf;
@@ -227,12 +227,17 @@ fn parse(plan: &TestPlan, context: &ConversationContext, raw: &str) -> Result<Pr
             .unwrap_or_default()
     );
     let known = numbers(&sent);
+    // An English month in the material may come back as "N月" in Chinese.
+    let sent_months = english_months(&sent);
     let checked = |value: &str| -> Result<String, String> {
         let value = one_line(value);
         if value.is_empty() || value.chars().count() > MAX_TEXT {
             return Err(error.to_string());
         }
-        if let Some(n) = numbers(&value).into_iter().find(|n| !known.contains(n)) {
+        if let Some(n) = numbers(&without_months(&value, &sent_months))
+            .into_iter()
+            .find(|n| !known.contains(n))
+        {
             return Err(format!(
                 "模型写了对话里没有的数字「{n}」，已拒绝整个结果；对话未更改。"
             ));
@@ -284,18 +289,21 @@ fn parse(plan: &TestPlan, context: &ConversationContext, raw: &str) -> Result<Pr
         // A condition stands on its own quote: its numbers come from there, and a
         // quantity or price needs one, so notes or other lines cannot confirm it.
         let in_quote = numbers(&quote);
-        let unsupported = numbers(&text)
-            .into_iter()
-            .find(|n| !in_quote.contains(n))
+        let stated = numbers(&without_months(&text, &english_months(&quote)));
+        let unsupported = stated
+            .iter()
+            .find(|&n| !in_quote.contains(n))
+            .cloned()
             .or_else(|| {
                 chinese_quantities(&text)
                     .into_iter()
                     .find(|q| !quote.contains(q.as_str()))
             });
-        let states_amount = |t: &str| !numbers(t).is_empty() || !chinese_quantities(t).is_empty();
+        let states_amount =
+            |numbers: &[String], t: &str| !numbers.is_empty() || !chinese_quantities(t).is_empty();
         // A quantity or price is confirmed only by an amount the customer stated.
         let needs_number = matches!(item.kind, Kind::Quantity | Kind::Budget)
-            && !(states_amount(&text) && states_amount(&quote));
+            && !(states_amount(&stated, &text) && states_amount(&in_quote, &quote));
         if unsupported.is_some() || needs_number {
             return Err(format!(
                 "模型的已确认{}「{}」与所引原文不符，已拒绝整个结果；对话未更改。",
