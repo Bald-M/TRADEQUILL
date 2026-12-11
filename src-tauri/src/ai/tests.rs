@@ -3,7 +3,7 @@ use std::{
     collections::HashMap,
     io::{Read, Write},
     net::TcpListener,
-    sync::{Arc, Mutex},
+    sync::{mpsc, Arc, Mutex},
     thread,
 };
 
@@ -341,15 +341,20 @@ fn model_lists_use_vendor_auth_and_keep_only_chat_models() {
 
 #[test]
 fn only_one_test_runs_and_cancel_stops_it() {
-    // A listener that accepts but never answers keeps the request in flight.
+    // Every wait is bounded so a slow runner fails with a message instead of hanging CI.
+    const WAIT: Duration = Duration::from_secs(10);
+    // A listener that accepts but never answers keeps the request in flight until released.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!(
         "http://127.0.0.1:{}/v1",
         listener.local_addr().unwrap().port()
     );
+    let (accepted_tx, accepted_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
     let hold = thread::spawn(move || {
         let connection = listener.accept();
-        thread::sleep(Duration::from_secs(2));
+        accepted_tx.send(()).unwrap();
+        let _ = release_rx.recv_timeout(Duration::from_secs(60));
         drop(connection);
     });
     let runtime = Arc::new(AiRuntime::default());
@@ -359,19 +364,26 @@ fn only_one_test_runs_and_cancel_stops_it() {
         let runtime = runtime.clone();
         tauri::async_runtime::spawn(async move { run_test(&runtime, ready(first)).await })
     };
-    while !runtime.is_running() {
-        thread::sleep(Duration::from_millis(10));
-    }
+    // The slot is claimed before connecting, so once the server holds the request the run
+    // is in flight and cannot finish on its own.
+    accepted_rx
+        .recv_timeout(WAIT)
+        .expect("connection test never reached the holding server");
+    assert!(runtime.is_running());
     let second = plan(Provider::Openai, &url);
     let busy = tauri::async_runtime::block_on(run_test(&runtime, ready(second))).unwrap_err();
     assert!(busy.contains("已有模型请求"));
 
     assert!(runtime.cancel());
-    let error = tauri::async_runtime::block_on(task).unwrap().unwrap_err();
+    let error = tauri::async_runtime::block_on(async { tokio::time::timeout(WAIT, task).await })
+        .expect("cancelled connection test did not stop")
+        .unwrap()
+        .unwrap_err();
     assert!(error.contains("已取消"));
     assert!(error.contains("无法撤回"));
     assert!(!runtime.is_running());
     assert!(!runtime.cancel());
+    let _ = release_tx.send(());
     hold.join().unwrap();
 }
 
