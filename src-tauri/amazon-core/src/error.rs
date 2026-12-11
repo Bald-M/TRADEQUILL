@@ -59,6 +59,8 @@ pub enum CoreError {
     InvalidParamValue { key: ParamKey, reason: String },
     /// 头程体积重除数必须为正。
     InvalidFreightDivisor(Decimal),
+    /// 计算输入不合法，如分母为零、负销量、未知风险代码。
+    InvalidInput { field: String, reason: String },
 }
 
 impl fmt::Display for CoreError {
@@ -122,6 +124,7 @@ impl fmt::Display for CoreError {
             Self::InvalidFreightDivisor(divisor) => {
                 write!(f, "头程体积重除数必须为正，实际为 {divisor}")
             }
+            Self::InvalidInput { field, reason } => write!(f, "输入 {field} 无效：{reason}"),
         }
     }
 }

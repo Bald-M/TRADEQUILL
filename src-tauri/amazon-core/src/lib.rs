@@ -12,6 +12,7 @@ mod calc;
 mod error;
 mod money;
 mod params;
+pub mod selection;
 pub mod units;
 
 pub use calc::{Breakdown, BreakdownLine, Calculation};
